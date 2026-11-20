@@ -1,0 +1,73 @@
+<section id="view-quality" class="view-section hidden">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div class="eyebrow mb-1.5">Data completeness monitoring</div>
+      <h1 class="page-title">Data Quality Center</h1>
+      <p class="text-[12px] text-slate-500 mt-1">Deteksi data kosong, format/relasi tidak valid, konflik port/VLAN, serta antrean Needs Review.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button class="btn-secondary permission-report-export" onclick="exportReport('quality')">↓ Export Issues CSV</button>
+      <button class="btn-primary permission-issue-manage" onclick="triggerFullValidation()">✓ Run Full Validation</button>
+    </div>
+  </div>
+
+  <!-- SUMMARY KPI -->
+  <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+    <div class="card p-4"><div class="eyebrow">Complete</div><div id="dqComplete" class="font-display text-2xl font-extrabold mt-1 text-emerald-700">—</div></div>
+    <div class="card p-4"><div class="eyebrow">Incomplete</div><div id="dqIncomplete" class="font-display text-2xl font-extrabold mt-1 text-amber-600">—</div></div>
+    <div class="card p-4"><div class="eyebrow">Invalid</div><div id="dqInvalid" class="font-display text-2xl font-extrabold mt-1 text-rose-700">—</div></div>
+    <div class="card p-4"><div class="eyebrow">Needs Review</div><div id="dqReview" class="font-display text-2xl font-extrabold mt-1 text-violet-700">—</div></div>
+    <div class="card p-4"><div class="eyebrow">Open Issues</div><div id="dqOpenIssues" class="font-display text-2xl font-extrabold mt-1 text-brand">—</div></div>
+  </div>
+
+  <!-- TABS -->
+  <div class="flex flex-wrap items-center gap-2 mb-4">
+    <button class="tab-pill active" id="dqTab-all" onclick="setQualityTab('all')">All Open</button>
+    <button class="tab-pill" id="dqTab-incomplete" onclick="setQualityTab('incomplete')">Incomplete</button>
+    <button class="tab-pill" id="dqTab-invalid" onclick="setQualityTab('invalid')">Invalid</button>
+    <button class="tab-pill" id="dqTab-needs_review" onclick="setQualityTab('needs_review')">Needs Review</button>
+    <button class="tab-pill" id="dqTab-resolved" onclick="setQualityTab('resolved')">Resolved</button>
+  </div>
+
+  <!-- FILTERS -->
+  <div class="card p-4 mb-4">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div>
+        <label class="field-label">Search issue / customer</label>
+        <input id="dqSearch" class="field" placeholder="Nama pelanggan, deskripsi, field..." oninput="loadQualityIssues()">
+      </div>
+      <div>
+        <label class="field-label">Data Center</label>
+        <select id="dqFilterDc" class="field" onchange="loadQualityIssues()">
+          <option value="">Semua Data Center</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Prioritas / Severity</label>
+        <select id="dqFilterSeverity" class="field" onchange="loadQualityIssues()">
+          <option value="">Semua prioritas</option>
+          <option>High</option>
+          <option>Medium</option>
+          <option>Low</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Penanggung Jawab</label>
+        <input id="dqFilterAssignee" class="field" placeholder="ADMIN atau email staff..." oninput="loadQualityIssues()">
+      </div>
+    </div>
+  </div>
+
+  <div class="card overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+      <div>
+        <div class="font-display font-bold text-[13px]">Data Issues Queue</div>
+        <div id="dqResultCount" class="text-[10.5px] text-slate-400 mt-0.5">Loading...</div>
+      </div>
+      <button class="btn-secondary !py-1.5" onclick="loadQuality()">↻ Refresh</button>
+    </div>
+    <div id="qualityTable" class="table-wrap">
+      <div class="p-5"><div class="skeleton h-10"></div></div>
+    </div>
+  </div>
+</section>

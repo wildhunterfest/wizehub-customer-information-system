@@ -1,0 +1,927 @@
+<!-- CONFIRMATION DIALOG MODAL -->
+<div id="confirmModal" class="modal-backdrop modal-top hidden">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Konfirmasi</div>
+        <h2 id="confirmModalTitle" class="font-display font-extrabold text-[16px]">Konfirmasi tindakan</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="resolveConfirmModal(false)">×</button>
+    </div>
+    <div class="p-5">
+      <p id="confirmModalMessage" class="text-[12.5px] text-slate-600 leading-relaxed"></p>
+      <div id="confirmModalDetails" class="hidden mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-[11px] text-amber-900"></div>
+    </div>
+    <div class="modal-footer flex justify-end gap-2">
+      <button type="button" class="btn-secondary" onclick="resolveConfirmModal(false)">Batal</button>
+      <button id="confirmModalOkBtn" type="button" class="btn-primary" onclick="resolveConfirmModal(true)">Lanjutkan</button>
+    </div>
+  </div>
+</div>
+
+<!-- PERMANENT DELETE MODAL (SUPER ADMIN) -->
+<div id="permanentDeleteModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('permanentDeleteModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow text-rose-600 mb-1">Super Admin Procedure</div>
+        <h2 class="font-display font-extrabold text-[16px] text-rose-700">Hapus Permanen Pelanggan</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('permanentDeleteModal')">×</button>
+    </div>
+    <form onsubmit="submitPermanentDelete(event)">
+      <div class="p-5 space-y-4">
+        <input type="hidden" id="permDelCustomerId">
+        <div class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-[11.5px] text-rose-800 leading-relaxed">
+          Tindakan ini akan menghapus data pelanggan beserta seluruh interkoneksi, issue, interaksi, dan notifikasi terkait secara permanen dan tidak dapat dibatalkan.
+        </div>
+        <div>
+          <label class="field-label">Ketik kode konfirmasi: <span id="permDelExpected" class="font-mono text-rose-700"></span> *</label>
+          <input id="permDelConfirmInput" class="field" required placeholder="DELETE CUS-XXXX">
+        </div>
+        <div>
+          <label class="field-label">Alasan penghapusan (dicatat di Audit Log) *</label>
+          <textarea id="permDelReason" class="field" required placeholder="Jelaskan alasan penghapusan permanen..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('permanentDeleteModal')">Batal</button>
+        <button id="permDelBtn" type="submit" class="btn-danger">Hapus Permanen</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- FLAG NEEDS REVIEW MODAL -->
+<div id="needsReviewModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('needsReviewModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Data Governance</div>
+        <h2 class="font-display font-extrabold text-[16px]">Tandai Needs Review</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('needsReviewModal')">×</button>
+    </div>
+    <form onsubmit="submitFlagNeedsReview(event)">
+      <div class="p-5 space-y-4">
+        <input type="hidden" id="nrCustomerId">
+        <div>
+          <label class="field-label">Alasan pemeriksaan manual *</label>
+          <textarea id="nrReason" class="field" required placeholder="Contoh: Perlu verifikasi ulang port/VLAN dengan tim NOC..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('needsReviewModal')">Batal</button>
+        <button id="nrSubmitBtn" type="submit" class="btn-primary">Simpan Review</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ADD INTERACTION / FOLLOW-UP MODAL -->
+<div id="interactionModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('interactionModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Riwayat Komunikasi</div>
+        <h2 class="font-display font-extrabold text-[16px]">Catat Interaksi & Follow-up</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('interactionModal')">×</button>
+    </div>
+    <form onsubmit="submitInteraction(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="intCustomerId">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Tipe Interaksi</label>
+            <select id="intType" class="field">
+              <option>Log Interaksi</option>
+              <option>Follow-up</option>
+              <option>Verifikasi Data</option>
+              <option>Komplain / Support</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Channel</label>
+            <select id="intChannel" class="field">
+              <option>Phone</option>
+              <option>WhatsApp</option>
+              <option>Email</option>
+              <option>On-site Visit</option>
+              <option>Meeting</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Ringkasan Interaksi *</label>
+          <textarea id="intSummary" class="field" required placeholder="Catatan hasil komunikasi dengan pelanggan..."></textarea>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Tanggal Follow-up</label>
+            <input id="intFollowUpDate" type="date" class="field">
+          </div>
+          <div>
+            <label class="field-label">Status Follow-up</label>
+            <select id="intStatus" class="field">
+              <option>Open</option>
+              <option>In Progress</option>
+              <option>Done</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Catatan Internal (Terbatas sesuai role)</label>
+          <input id="intInternalNote" class="field" placeholder="Opsional...">
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('interactionModal')">Batal</button>
+        <button id="intSubmitBtn" type="submit" class="btn-primary">Simpan Interaksi</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- OPERATOR SWITCH MODAL -->
+<div id="operatorSwitchModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('operatorSwitchModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Akses Tanpa Password</div>
+        <h2 class="font-display font-extrabold text-[16px]">Ganti Operator Aktif</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('operatorSwitchModal')">×</button>
+    </div>
+    <div class="p-5 space-y-3">
+      <div class="text-[11.5px] text-slate-500">Pilih operator aktif untuk pencatatan Audit Log dan penyesuaian hak akses RBAC.</div>
+      <div id="operatorSwitchList" class="space-y-2 max-h-[300px] overflow-y-auto"></div>
+    </div>
+    <div class="modal-footer flex justify-between items-center gap-2">
+      <button type="button" class="btn-ghost text-[11.5px]" onclick="switchOperatorTo('')">Reset ke Super Admin Default</button>
+      <button type="button" class="btn-secondary" onclick="closeModal('operatorSwitchModal')">Tutup</button>
+    </div>
+  </div>
+</div>
+
+<!-- USER MODAL -->
+<div id="userModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('userModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">User & RBAC</div>
+        <h2 id="userModalTitle" class="font-display font-extrabold text-[16px]">Tambah Pengguna</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('userModal')">×</button>
+    </div>
+    <form onsubmit="submitUser(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="uId">
+        <div>
+          <label class="field-label">Nama Lengkap *</label>
+          <input id="uName" class="field" required placeholder="Nama pengguna">
+        </div>
+        <div>
+          <label class="field-label">Email *</label>
+          <input id="uEmail" type="email" class="field" required placeholder="nama@perusahaan.com">
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Role *</label>
+            <select id="uRole" class="field" required>
+              <option>Super Admin</option>
+              <option>Admin</option>
+              <option>Staff</option>
+              <option>Viewer</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Status *</label>
+            <select id="uStatus" class="field" required>
+              <option>Active</option>
+              <option>Inactive</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Akses Scope (khusus Staff)</label>
+          <select id="uScope" class="field">
+            <option value="all">Semua Pelanggan</option>
+            <option value="assigned">Hanya Pelanggan Assigned ke Saya</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('userModal')">Batal</button>
+        <button id="uSubmitBtn" type="submit" class="btn-primary">Simpan Pengguna</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MASTER DATA CRUD MODALS -->
+<div id="masterDcModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('masterDcModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between">
+      <div><div class="eyebrow mb-1">Master Data Center</div><h2 id="mDcTitle" class="font-display font-extrabold text-[16px]">Data Center</h2></div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterDcModal')">×</button>
+    </div>
+    <form onsubmit="submitMasterDc(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="mDcId">
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">DC Code *</label><input id="mDcCode" class="field" required placeholder="DC-ALPHA"></div>
+          <div><label class="field-label">Status</label><select id="mDcStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
+        </div>
+        <div><label class="field-label">DC Name *</label><input id="mDcName" class="field" required placeholder="Data Center Alpha"></div>
+        <div><label class="field-label">Location</label><input id="mDcLocation" class="field" placeholder="Kota / Lokasi"></div>
+        <div><label class="field-label">Notes</label><textarea id="mDcNotes" class="field"></textarea></div>
+      </div>
+      <div class="modal-footer flex justify-between items-center gap-2">
+        <button id="mDcDeleteBtn" type="button" class="btn-danger !text-xs hidden" onclick="deleteDataCenterFromModal()">Hapus Data Center</button>
+        <div class="flex justify-end gap-2 ml-auto">
+          <button type="button" class="btn-secondary" onclick="closeModal('masterDcModal')">Batal</button>
+          <button id="mDcSubmitBtn" type="submit" class="btn-primary">Simpan</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="masterRackModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('masterRackModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between">
+      <div><div class="eyebrow mb-1">Master Rack</div><h2 id="mRackTitle" class="font-display font-extrabold text-[16px]">Rack</h2></div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterRackModal')">×</button>
+    </div>
+    <form onsubmit="submitMasterRack(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="mRackId">
+        <div><label class="field-label">Data Center *</label><select id="mRackDcId" class="field" required></select></div>
+        <div><label class="field-label">Rack Name / Number *</label><input id="mRackName" class="field" required placeholder="RACK-A-01"></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">Physical Location</label><input id="mRackLocation" class="field" placeholder="Lt. 2 Row A"></div>
+          <div><label class="field-label">Status</label><select id="mRackStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-between items-center gap-2">
+        <button id="mRackDeleteBtn" type="button" class="btn-danger !text-xs hidden" onclick="deleteRackFromModal()">Hapus Rack</button>
+        <div class="flex justify-end gap-2 ml-auto">
+          <button type="button" class="btn-secondary" onclick="closeModal('masterRackModal')">Batal</button>
+          <button id="mRackSubmitBtn" type="submit" class="btn-primary">Simpan</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<datalist id="switchModelOptionsList">
+  <option value="DCS-7050S-52-R">Arista 52 Port (52× 10G SFP+)</option>
+  <option value="DCS-7050SX-64">Arista 52 Port (48× 10G SFP+ + 4× 40G QSFP+)</option>
+  <option value="DCS-7060CX-32S">Arista 34 Port (32× 100G QSFP28 + 2× 10G SFP+)</option>
+  <option value="RG-S6220-48XS6QXS">Ruijie 54 Port (48× 10G SFP+ Te0/ + 6× 40G QSFP+ Fo0/)</option>
+  <option value="RG-S6220-24XS">Ruijie 24 Port (24× 10G SFP+ Te0/)</option>
+  <option value="RG-S6120-20XS4VS2QXS">Ruijie 26 Port (20× 10G Te0/ + 4× 25G TF0/ + 2× 40G Fo0/)</option>
+  <option value="RG-S6510-48VS8CQ">Ruijie 56 Port (48× 25G TF0/ + 8× 100G Hu0/)</option>
+  <option value="RG-S5750C-28GT4XS">Ruijie 28 Port (24× 1G Gi0/ + 4× 10G Te0/)</option>
+  <option value="QFX5200-32C">Juniper 32 Port (32× 100G QSFP28, et-0/0/0..31)</option>
+  <option value="QFX5120-48Y">Juniper 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="Nexus 93180YC">Cisco 54 Port (48× 25G SFP28 + 6× 100G QSFP28)</option>
+  <option value="C9200L-24T-4X">Cisco Catalyst 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="C9300-48P-4X">Cisco Catalyst 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="CRS326-24G-2S+">MikroTik 26 Port (24× 1G Copper + 2× 10G SFP+)</option>
+  <option value="CRS328-24P-4S+">MikroTik 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="CRS354-48G-4S+2Q+">MikroTik 54 Port (48× 1G + 4× 10G + 2× 40G)</option>
+  <option value="CCR2216-1G-12XS-2XQ">MikroTik 14 Port (12× 25G SFP28 + 2× 100G QSFP28)</option>
+  <option value="CE6865-48S8CQ">Huawei 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="S6730-H24X6C">Huawei 30 Port (24× 10G SFP+ + 6× 100G QSFP28)</option>
+  <option value="S5735-L24T4X">Huawei 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="RG-S5750C-28SFP4XS">Ruijie 28 Port (24× 1G SFP + 4× 10G SFP+)</option>
+  <option value="RG-S2910-24GT4XS">Ruijie 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="Switch 24 Port">Switch Standar 24 Port</option>
+  <option value="Switch 48 Port">Switch Standar 48 Port</option>
+</datalist>
+
+<div id="masterSwitchModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('masterSwitchModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between">
+      <div><div class="eyebrow mb-1">Master Switch</div><h2 id="mSwTitle" class="font-display font-extrabold text-[16px]">Switch</h2></div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterSwitchModal')">×</button>
+    </div>
+    <form onsubmit="submitMasterSwitch(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="mSwId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Data Center *</label>
+            <select id="mSwDcId" class="field" required onchange="onMasterSwitchDcChange()"></select>
+          </div>
+          <div>
+            <label class="field-label">Rack *</label>
+            <select id="mSwRackId" class="field" required onchange="onMasterSwitchRackChange()"></select>
+          </div>
+        </div>
+        <div id="mSwNewRackWrap" class="hidden rounded-lg border border-indigo-200 bg-indigo-50/40 p-2.5">
+          <label class="field-label">Nama Rack Baru di Data Center ini *</label>
+          <input id="mSwNewRackName" class="field bg-white" placeholder="Contoh: RACK-01">
+          <div class="text-[10px] text-slate-500 mt-1">Rack baru otomatis dibuat di Data Center terpilih saat Switch disimpan.</div>
+        </div>
+        <div><label class="field-label">Hostname *</label><input id="mSwHostname" class="field" required placeholder="SW-ALPHA-01" oninput="onSwitchModelSpecChange()"></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">Vendor</label><input id="mSwVendor" class="field" placeholder="Arista, Cisco, MikroTik..." oninput="onSwitchModelSpecChange()"></div>
+          <div><label class="field-label">Tipe / Model Switch</label><input id="mSwModel" list="switchModelOptionsList" class="field" placeholder="DCS-7050S-52-R / CRS328-24P-4S+" oninput="onSwitchModelSpecChange()"></div>
+        </div>
+        <div id="mSwDetectedSpecHint" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium"></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">Management IP</label><input id="mSwIp" class="field" placeholder="10.10.1.10"></div>
+          <div><label class="field-label">Status</label><select id="mSwStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
+        </div>
+        <label class="flex items-center gap-2 text-[12px] text-slate-700 pt-1">
+          <input id="mSwHybrid" type="checkbox" checked class="rounded border-slate-300">
+          <span>Switch mendukung VLAN mode Hybrid</span>
+        </label>
+        <div id="mSwInitPortsSection" class="rounded-xl border border-indigo-100 bg-indigo-50/40 p-3 space-y-2.5">
+          <label class="flex items-center justify-between gap-2 text-[12px] font-semibold text-indigo-950 cursor-pointer">
+            <span class="flex items-center gap-2">
+              <input id="mSwAutoGeneratePorts" type="checkbox" checked class="rounded border-slate-300" onchange="toggleSwitchInitPortsBox()">
+              <span>Langsung buatkan daftar port switch ini</span>
+            </span>
+            <span class="text-[10px] font-normal text-indigo-700">Auto-deteksi</span>
+          </label>
+          <div id="mSwInitPortsFields" class="grid grid-cols-2 gap-2.5 pt-1">
+            <div>
+              <label class="field-label">Jumlah Port</label>
+              <input id="mSwInitPortCount" type="number" min="1" max="128" class="field bg-white" value="24" placeholder="24">
+            </div>
+            <div>
+              <label class="field-label">Prefix Nama</label>
+              <input id="mSwInitPortPrefix" class="field bg-white" value="Ethernet1/" placeholder="Ethernet1/">
+            </div>
+            <div>
+              <label class="field-label">Port Uplink (Opsional, di akhir)</label>
+              <input id="mSwInitUplinkCount" type="number" min="0" max="32" class="field bg-white" value="0" placeholder="0">
+            </div>
+            <div>
+              <label class="field-label">Tipe Port</label>
+              <input id="mSwInitPortType" list="portTypeOptionsList" class="field bg-white" value="10G SFP+">
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-between items-center gap-2">
+        <button id="mSwDeleteBtn" type="button" class="btn-danger !text-xs hidden" onclick="deleteSwitchFromModal()">Hapus Switch</button>
+        <div class="flex justify-end gap-2 ml-auto">
+          <button type="button" class="btn-secondary" onclick="closeModal('masterSwitchModal')">Batal</button>
+          <button id="mSwSubmitBtn" type="submit" class="btn-primary">Simpan</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<datalist id="portTypeOptionsList">
+  <option value="1G Copper"><option value="1G SFP"><option value="10G Copper"><option value="10G SFP+"><option value="25G SFP28"><option value="40G QSFP+"><option value="100G QSFP28">
+</datalist>
+
+<div id="masterPortModal" class="modal-backdrop modal-mid hidden" onclick="if(event.target===this)closeModal('masterPortModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between">
+      <div>
+        <div class="eyebrow mb-1">Master Port &amp; Klasifikasi</div>
+        <h2 id="mPortTitle" class="font-display font-extrabold text-[16px]">Tambah / Generate Port Switch</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterPortModal')">×</button>
+    </div>
+    <form onsubmit="submitMasterPort(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="mPortId">
+        <div>
+          <label class="field-label">Switch *</label>
+          <select id="mPortSwId" class="field" required onchange="onPortModalSwitchChange()"></select>
+          <div id="mPortDetectedSpecHint" class="hidden mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium"></div>
+        </div>
+
+        <!-- MODE SWITCHER (CREATE ONLY) -->
+        <div id="mPortModeTabs" class="flex flex-wrap gap-1.5 border-b border-slate-100 pb-2.5">
+          <button type="button" id="mPortModeTab-bulk" class="tab-pill active" onclick="switchMasterPortMode('bulk')">Banyak Port (Isi Jumlah Port)</button>
+          <button type="button" id="mPortModeTab-single" class="tab-pill" onclick="switchMasterPortMode('single')">1 Port Satuan</button>
+        </div>
+
+        <!-- BULK PORT GENERATOR FIELDS -->
+        <div id="mPortBulkWrap" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="field-label">Jumlah Port *</label>
+              <input id="mPortBulkCount" type="number" min="1" max="128" class="field" value="24" placeholder="24" oninput="updateBulkPortPreview()">
+              <div class="flex flex-wrap gap-1 mt-1">
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 font-semibold" onclick="setBulkPortCountPreset(8)">8</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 font-semibold" onclick="setBulkPortCountPreset(16)">16</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 font-semibold" onclick="setBulkPortCountPreset(24)">24</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 font-semibold" onclick="setBulkPortCountPreset(48)">48</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700 font-semibold" onclick="setBulkPortCountPreset(52)">52</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Prefix Nama Port</label>
+              <input id="mPortBulkPrefix" class="field" value="Ethernet1/" placeholder="Ethernet1/" oninput="updateBulkPortPreview()">
+              <div class="flex flex-wrap gap-1 mt-1">
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700" onclick="setBulkPortPrefixPreset('Ethernet1/')">Eth1/</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700" onclick="setBulkPortPrefixPreset('Te0/')">Te0/</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700" onclick="setBulkPortPrefixPreset('Fo0/')">Fo0/</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700" onclick="setBulkPortPrefixPreset('Gi0/')">Gi0/</button>
+                <button type="button" class="px-1.5 py-0.5 text-[10px] rounded bg-slate-100 hover:bg-indigo-100 text-slate-700" onclick="setBulkPortPrefixPreset('sfp-sfpplus')">sfp+</button>
+              </div>
+            </div>
+            <div>
+              <label class="field-label">Mulai Nomor</label>
+              <input id="mPortBulkStart" type="number" min="0" class="field" value="1" oninput="updateBulkPortPreview()">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="field-label">Klasifikasi / Arah Port *</label>
+              <select id="mPortBulkRoleMode" class="field" onchange="onBulkPortRoleModeChange()">
+                <option value="Client">Semua Default (Arah Client · Uplink diatur opsional per port)</option>
+                <option value="Mixed">Tentukan N Port Akhir sebagai Uplink (Opsional)</option>
+                <option value="Uplink">Semua Port Uplink</option>
+              </select>
+            </div>
+            <div id="mPortBulkUplinkCountWrap" class="hidden">
+              <label class="field-label">Jumlah Port Uplink (Opsional, di akhir)</label>
+              <input id="mPortBulkUplinkCount" type="number" min="0" max="64" class="field" value="0" oninput="updateBulkPortPreview()">
+            </div>
+          </div>
+
+          <div id="mPortBulkPreview" class="rounded-lg border border-indigo-100 bg-indigo-50/60 px-3 py-2 text-[11px] text-indigo-950"></div>
+          <label id="mPortBulkReplaceWrap" class="hidden flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50/80 px-3 py-2 text-[11px] font-medium text-amber-950 cursor-pointer">
+            <input id="mPortBulkReplaceExisting" type="checkbox" checked class="rounded border-slate-300">
+            <span id="mPortBulkReplaceLabel">Ganti prefix / gabungkan port nomor yang sama (tidak menambah board baru di bawahnya)</span>
+          </label>
+        </div>
+
+        <!-- SINGLE PORT FIELDS (OR EDIT MODE) -->
+        <div id="mPortSingleWrap" class="hidden space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div><label class="field-label">Port Name *</label><input id="mPortName" class="field" placeholder="Ethernet1/24"></div>
+            <div>
+              <label class="field-label">Arah / Klasifikasi Port *</label>
+              <select id="mPortRole" class="field" onchange="onSinglePortRoleChange()">
+                <option value="Client">Port Arah Client</option>
+                <option value="Uplink">Port Uplink</option>
+              </select>
+            </div>
+          </div>
+          <div id="mPortUsageBox" class="hidden rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700"></div>
+        </div>
+
+        <!-- COMMON PORT ATTRIBUTES -->
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Port Type</label>
+            <input id="mPortType" list="portTypeOptionsList" class="field" placeholder="10G SFP+, 1G Copper">
+          </div>
+          <div>
+            <label class="field-label">Operational Status</label>
+            <select id="mPortOpStatus" class="field"><option>Up</option><option>Standby</option><option>Maintenance</option><option>Down</option><option>Inactive</option></select>
+          </div>
+          <div>
+            <label class="field-label">Assignment Policy</label>
+            <select id="mPortPolicy" class="field"><option>Dedicated</option><option>Shared</option><option>Trunk</option></select>
+          </div>
+        </div>
+
+        <div id="mPortUplinkWrap" class="hidden space-y-1">
+          <label class="field-label">Tujuan Uplink / Peer Upstream</label>
+          <input id="mPortUplinkTarget" class="field" placeholder="Contoh: Core Router Upstream-01 (isi jika Uplink terpasang agar menyala hijau)">
+          <div class="text-[10px] text-slate-400">Kosongkan bila port Uplink masih cadangan (akan tampil kosong/abu-abu pada grafik switch).</div>
+        </div>
+
+        <div id="mPortBondingWrap" class="hidden">
+          <label class="field-label">Bonding / LAG Group (Opsional)</label>
+          <input id="mPortBondingGroup" class="field font-mono" placeholder="Contoh: Po1, Ag1, Eth-Trunk1, ae0">
+          <div id="mPortBondingHint" class="text-[10px] text-slate-400 mt-0.5">Kosongkan bila port berdiri sendiri (bukan member bonding/LACP).</div>
+        </div>
+
+        <div>
+          <label class="field-label">Catatan Port / Patch Panel (Opsional)</label>
+          <input id="mPortNotes" class="field" placeholder="Cross-connect / ODF / keterangan tambahan">
+        </div>
+      </div>
+      <div class="modal-footer flex flex-wrap items-center justify-between gap-2">
+        <button type="button" id="mPortQuickConnectBtn" class="btn-secondary hidden permission-conn-manage" onclick="quickConnectFromPortModal()">＋ Hubungkan Client ke Port Ini</button>
+        <div class="flex gap-2 ml-auto">
+          <button type="button" class="btn-secondary" onclick="closeModal('masterPortModal')">Batal</button>
+          <button id="mPortSubmitBtn" type="submit" class="btn-primary">Simpan Port</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="masterVlanModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('masterVlanModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between">
+      <div><div class="eyebrow mb-1">Master VLAN Policy</div><h2 id="mVlanTitle" class="font-display font-extrabold text-[16px]">VLAN Policy</h2></div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterVlanModal')">×</button>
+    </div>
+    <form onsubmit="submitMasterVlan(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="mVlanPolicyId">
+        <div><label class="field-label">Switch *</label><select id="mVlanSwId" class="field" required></select></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">VLAN ID (1–4094) *</label><input id="mVlanId" type="number" min="1" max="4094" class="field" required placeholder="210"></div>
+          <div><label class="field-label">Status</label><select id="mVlanStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
+        </div>
+        <div><label class="field-label">VLAN Name *</label><input id="mVlanName" class="field" required placeholder="LOCAL-LOOP-210"></div>
+        <div><label class="field-label">Mode Allowed</label><select id="mVlanMode" class="field"><option value="All">All (Access, Trunk, Hybrid, QinQ)</option><option value="Access">Access only</option><option value="Trunk">Trunk only</option><option value="Hybrid">Hybrid only</option><option value="QinQ">QinQ only</option><option value="Access,Trunk">Access, Trunk</option><option value="Trunk,QinQ">Trunk, QinQ</option><option value="Access,Trunk,QinQ">Access, Trunk, QinQ</option></select></div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('masterVlanModal')">Batal</button>
+        <button id="mVlanSubmitBtn" type="submit" class="btn-primary">Simpan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="validationRuleModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('validationRuleModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between">
+      <div><div class="eyebrow mb-1">Governance</div><h2 id="vrTitle" class="font-display font-extrabold text-[16px]">Validation Rule</h2></div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('validationRuleModal')">×</button>
+    </div>
+    <form onsubmit="submitValidationRule(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="vrId">
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">Customer Type</label><select id="vrType" class="field"><option value="ALL">ALL</option><option value="Local Loop">Local Loop</option><option value="Corporate">Corporate</option><option value="Enterprise">Enterprise</option><option value="Dedicated">Dedicated</option></select></div>
+          <div><label class="field-label">Field Name *</label><input id="vrField" class="field" required placeholder="COMPANY_NAME, ADDRESS..."></div>
+        </div>
+        <div class="grid grid-cols-3 gap-3">
+          <div><label class="field-label">Validation Type</label><select id="vrValType" class="field"><option>REQUIRED</option><option>RECOMMENDED</option><option>CONTACT_ANY</option><option>EMAIL_FORMAT</option><option>PHONE_FORMAT</option></select></div>
+          <div><label class="field-label">Severity</label><select id="vrSeverity" class="field"><option>High</option><option>Medium</option><option>Low</option></select></div>
+          <div><label class="field-label">Active</label><select id="vrActive" class="field"><option value="true">Active</option><option value="false">Inactive</option></select></div>
+        </div>
+        <label class="flex items-center gap-2 text-[12px] text-slate-700"><input id="vrRequired" type="checkbox" checked><span>Field wajib (Required)</span></label>
+        <div><label class="field-label">Pesan Error *</label><input id="vrMessage" class="field" required placeholder="Nama perusahaan wajib diisi."></div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('validationRuleModal')">Batal</button>
+        <button id="vrSubmitBtn" type="submit" class="btn-primary">Simpan Rule</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div id="masterRefModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('masterRefModal')">
+  <div class="modal-panel modal-sm">
+    <div class="modal-header flex items-start justify-between">
+      <div><div class="eyebrow mb-1">Master Referensi</div><h2 id="mRefTitle" class="font-display font-extrabold text-[16px]">Nilai Referensi</h2></div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterRefModal')">×</button>
+    </div>
+    <form onsubmit="submitMasterRef(event)">
+      <div class="p-5 space-y-3">
+        <input type="hidden" id="mRefId">
+        <div>
+          <label class="field-label">Kategori *</label>
+          <select id="mRefCategory" class="field" required>
+            <option>CUSTOMER_TYPE</option>
+            <option>CUSTOMER_STATUS</option>
+            <option>CUSTOMER_CATEGORY</option>
+            <option>CUSTOMER_SOURCE</option>
+            <option>INTERACTION_CHANNEL</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">Code *</label><input id="mRefCode" class="field" required></div>
+          <div><label class="field-label">Label *</label><input id="mRefLabel" class="field" required></div>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="field-label">Urutan</label><input id="mRefOrder" type="number" class="field" value="1"></div>
+          <div><label class="field-label">Active</label><select id="mRefActive" class="field"><option value="true">Active</option><option value="false">Inactive</option></select></div>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('masterRefModal')">Batal</button>
+        <button id="mRefSubmitBtn" type="submit" class="btn-primary">Simpan</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- CUSTOMER SITE ADD / EDIT MODAL -->
+<div id="customerSiteModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('customerSiteModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Multi-Site / Bundling</div>
+        <h2 id="siteModalTitle" class="font-display font-extrabold text-[17px]">Tambah / Edit Site</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('customerSiteModal')">×</button>
+    </div>
+    <form onsubmit="submitCustomerSite(event)">
+      <div class="p-6 space-y-4">
+        <input type="hidden" id="siteRecordId">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          <div class="md:col-span-2">
+            <label class="field-label">Pelanggan Induk *</label>
+            <select id="siteCustomerId" class="field" required></select>
+          </div>
+          <div>
+            <label class="field-label">Nama Site / Titik *</label>
+            <input id="siteName" class="field" required placeholder="Contoh: Cabang Selatan / Site Alpha-01">
+          </div>
+          <div>
+            <label class="field-label">Status Site *</label>
+            <select id="siteStatus" class="field" required>
+              <option value="Active">Active</option>
+              <option value="Churn">Churn</option>
+              <option value="Terminate">Terminate</option>
+              <option value="Bundling Induk">Bundling Induk (Summary Kontrak)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">No FB</label>
+            <input id="siteNoFb" class="field" placeholder="Contoh: FB-DM/0126/001">
+          </div>
+          <div>
+            <label class="field-label">Customer Id (Link / Branch)</label>
+            <input id="siteExtCustomerId" class="field" placeholder="Contoh: CID-BRANCH-01">
+          </div>
+          <div>
+            <label class="field-label">Bandwidth</label>
+            <input id="siteBandwidth" class="field" placeholder="Contoh: 150 Mbps">
+          </div>
+          <div>
+            <label class="field-label">Nama Layanan</label>
+            <input id="siteServiceName" class="field" placeholder="Contoh: Dedicated / Localloop Metro E">
+          </div>
+          <div>
+            <label class="field-label">Harga Exc PPN <span class="text-[10px] font-semibold text-emerald-700">(IDR)</span></label>
+            <div class="flex items-stretch rounded-[10px] border border-slate-200 bg-white overflow-hidden focus-within:border-[#3157D5] focus-within:ring-2 focus-within:ring-indigo-100">
+              <span class="px-2.5 flex items-center text-[11px] font-bold text-slate-600 bg-slate-100 border-r border-slate-200 select-none">Rp</span>
+              <input id="sitePrice" type="text" inputmode="decimal" class="w-full px-2.5 py-2 text-[12.5px] bg-white focus:outline-none font-mono" placeholder="Contoh: 975.000" onblur="this.value=formatRupiahInputBody(this.value)">
+            </div>
+          </div>
+          <div>
+            <label class="field-label">Brand / Sheet</label>
+            <select id="siteSourceSheet" class="field">
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="MANUAL">MANUAL</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Tanggal Masuk</label>
+            <input id="siteStartDate" type="date" class="field">
+          </div>
+          <div>
+            <label class="field-label">Tanggal Keluar</label>
+            <input id="siteEndDate" type="date" class="field">
+          </div>
+          <div class="md:col-span-2">
+            <label class="field-label">Alamat Pemasangan</label>
+            <textarea id="siteInstallAddress" class="field !min-h-[48px]" placeholder="Alamat lengkap lokasi site..."></textarea>
+          </div>
+        </div>
+
+        <details class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5">
+          <summary class="text-[11.5px] font-bold text-slate-700 cursor-pointer select-none">Data Teknis &amp; Keterangan Churn / Terminate</summary>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mt-3">
+            <div><label class="field-label">Nama Klien by Teknis</label><input id="siteTechClient" class="field bg-white"></div>
+            <div><label class="field-label">Site by OLT</label><input id="siteByOlt" class="field bg-white"></div>
+            <div><label class="field-label">SN ONU</label><input id="siteSnOnu" class="field bg-white"></div>
+            <div><label class="field-label">Layanan by Teknis</label><input id="siteTechSvc" class="field bg-white"></div>
+            <div><label class="field-label">IP Address</label><input id="siteIp" class="field bg-white"></div>
+            <div><label class="field-label">IP Tambahan</label><input id="siteIpExtra" class="field bg-white"></div>
+            <div class="md:col-span-3"><label class="field-label">Alasan Churn / Terminate / Catatan</label><input id="siteStatusReason" class="field bg-white" placeholder="Opsional — mis. selesai kontrak / pindah provider / pengurangan cabang"></div>
+          </div>
+        </details>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('customerSiteModal')">Batal</button>
+        <button id="siteSubmitBtn" type="submit" class="btn-primary">Simpan Site</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- BUNDLING IMPORT / GOOGLE SHEET SYNC MODAL -->
+<div id="bundlingImportModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('bundlingImportModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Import &amp; Sinkronisasi</div>
+        <h2 class="font-display font-extrabold text-[17px]">Import CSV / Sync Spreadsheet Bundling</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('bundlingImportModal')">×</button>
+    </div>
+    <div class="p-6 space-y-5">
+      <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 space-y-3">
+        <div class="font-display font-bold text-[13px] text-indigo-950">Opsi 1: Sync Langsung dari Google Spreadsheet Bundling</div>
+        <div class="text-[11px] text-indigo-800">Membaca seluruh tab bundling dari Spreadsheet tujuan lalu mencocokkannya ke database existing.</div>
+        <div>
+          <label class="field-label">Spreadsheet ID (Opsional jika sudah diatur di Pengaturan)</label>
+          <input id="bndSyncSpreadsheetId" class="field bg-white font-mono text-[11px]" value="" placeholder="Tempel ID Google Spreadsheet bundling atau kosongkan untuk default Pengaturan">
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <label class="flex items-center gap-2 text-[11.5px] text-slate-700">
+            <input type="checkbox" id="bndCreateMissingParents" checked>
+            <span>Buat induk pelanggan baru jika belum ada di database</span>
+          </label>
+          <button id="btnSyncBundlingSheet" type="button" class="btn-primary" onclick="submitBundlingSpreadsheetSync()">⇄ Sync Spreadsheet Sekarang</button>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+        <div class="font-display font-bold text-[13px] text-slate-800">Opsi 2: Import CSV Tab Klien Bundling</div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label class="field-label">Nama Tab / Klien *</label>
+            <input id="bndCsvTabName" class="field" placeholder="Contoh: 01_CF-ALPHA">
+          </div>
+          <div>
+            <label class="field-label">Brand</label>
+            <select id="bndCsvBrand" class="field">
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Pilih File CSV</label>
+          <input id="bndCsvFileInput" type="file" accept=".csv,text/csv" class="field" onchange="handleBundlingCsvUpload(event)">
+        </div>
+        <div>
+          <label class="field-label">Atau Tempel Isi CSV (17 kolom standar bundling)</label>
+          <textarea id="bndCsvTextArea" class="field font-mono text-[11px] min-h-[100px]" placeholder="No,NO FB,PERUSAHAAN,Customer Id,Site ,Bandwith,..."></textarea>
+        </div>
+        <div class="flex justify-end">
+          <button id="btnImportBundlingCsv" type="button" class="btn-primary" onclick="submitBundlingCsvImport()">↑ Import &amp; Rekonsiliasi CSV</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- LOCAL LOOP CSV IMPORT MODAL -->
+<div id="localLoopImportModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('localLoopImportModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Local Loop &amp; Inventaris POP</div>
+        <h2 class="font-display font-extrabold text-[17px]">Import CSV Data Client Local Loop</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('localLoopImportModal')">×</button>
+    </div>
+    <div class="p-6 space-y-5">
+      <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 p-4 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="font-display font-bold text-[13px] text-indigo-950">Dataset Awal Local Loop (55 Klien / POP / Switch / Port / VLAN)</div>
+          <div class="text-[11px] text-indigo-800 mt-0.5">Tambahkan &amp; sinkronkan ulang secara idempoten seluruh Data Center/POP, Switch, Port, VLAN Mode, Pelanggan, Site, dan Interkoneksi awal tanpa duplikasi.</div>
+        </div>
+        <button id="btnSyncLocalLoopSeed" type="button" class="btn-primary shrink-0" onclick="syncLocalLoopSeedNow()">↺ Sync Dataset Awal</button>
+      </div>
+
+      <div class="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+        <div class="font-display font-bold text-[13px] text-slate-800">Import File / Teks CSV Local Loop Baru</div>
+        <div>
+          <label class="field-label">Pilih File CSV (.csv)</label>
+          <input id="llCsvFileInput" type="file" accept=".csv,text/csv" class="field" onchange="handleLocalLoopCsvUpload(event)">
+        </div>
+        <div>
+          <label class="field-label">Atau Tempel Isi CSV (Header: No,PERUSAHAAN,Site,Layanan,Data Center/POP,Switch,Port,...,Vlan,Mode Vlan,Keterangan)</label>
+          <textarea id="llCsvTextArea" class="field font-mono text-[11px] min-h-[120px]" placeholder="No,PERUSAHAAN,Site,Layanan,Data Center/POP,Switch,Port,Data Center pasangan,Switch pasangan,Port Switch pasangan,Vlan,Mode Vlan,Keterangan"></textarea>
+        </div>
+        <div class="flex justify-end gap-2">
+          <button type="button" class="btn-secondary" onclick="closeModal('localLoopImportModal')">Tutup</button>
+          <button id="btnImportLocalLoopCsv" type="button" class="btn-primary" onclick="submitLocalLoopCsvImport()">↑ Import CSV Local Loop</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- SWITCH CLI CONFIG IMPORT MODAL -->
+<div id="switchCliImportModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('switchCliImportModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Switch CLI Parser (EOS / IOS / RGOS / VRP / Junos)</div>
+        <h2 id="swCliModalTitle" class="font-display font-extrabold text-[17px]">Import CLI Config Switch</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('switchCliImportModal')">×</button>
+    </div>
+    <div class="p-6 space-y-4">
+      <input type="hidden" id="swCliSwitchId">
+      <div class="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-[11px] text-slate-600">
+        Tempel output <code>show interfaces status</code> / <code>display interface brief</code> dan/atau <code>running-config</code>. Sistem otomatis menyaring credential/password, mendeteksi bonding sesuai vendor (<b>Po / Ag / Eth-Trunk / ae / BAGG / lag</b>), mengisi status port, transceiver, VLAN policy, serta interkoneksi client aktif.
+      </div>
+      <div>
+        <label class="field-label">Target Switch</label>
+        <select id="swCliSwitchSelect" class="field" onchange="onSwitchCliTargetChange()"></select>
+        <div id="swCliVendorBondingHint" class="hidden mt-1.5 rounded-lg border border-indigo-100 bg-indigo-50/70 px-3 py-1.5 text-[11px] text-indigo-900 font-medium"></div>
+      </div>
+      <div>
+        <label class="field-label">Output CLI (show interfaces status / show configuration / running-config)</label>
+        <textarea id="swCliTextArea" class="field font-mono text-[11px] min-h-[180px]" oninput="onSwitchCliTextInput()" placeholder="Arista/Cisco: show interfaces status + show running-config (Port-Channel / Po)&#10;Ruijie: show interfaces status + running-config (AggregatePort / Ag)&#10;Huawei: display interface brief + display current-configuration (Eth-Trunk)&#10;Juniper QFX/EX: show configuration (hierarchical { ... }) / show interfaces terse (ae0)"></textarea>
+        <div id="swCliAutoDetectHint" class="hidden mt-1.5 rounded-lg border px-3 py-1.5 text-[11px]"></div>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div class="flex flex-wrap gap-1.5">
+          <button id="btnSyncCliSeedPrimary" type="button" class="btn-secondary !text-[11px] hidden" onclick="syncCliSeedPrimaryNow()">↺ Re-Sync Snapshot CLI Utama</button>
+          <button id="btnSyncCliSeedSecondary" type="button" class="btn-secondary !text-[11px] hidden" onclick="syncCliSeedSecondaryNow()">↺ Re-Sync Snapshot CLI Sekunder</button>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" class="btn-secondary" onclick="closeModal('switchCliImportModal')">Batal</button>
+          <button id="btnSubmitSwitchCli" type="button" class="btn-primary" onclick="submitSwitchCliConfigImport()">⚡ Parse &amp; Sync ke Switch</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- SWITCH BONDING / PORT-CHANNEL / LAG MODAL -->
+<div id="switchBondingModal" class="modal-backdrop modal-mid hidden" onclick="if(event.target===this)closeModal('switchBondingModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Port Bonding / Link Aggregation (LACP)</div>
+        <h2 id="swBondTitle" class="font-display font-extrabold text-[16px]">Tambah Bonding / LAG Switch</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('switchBondingModal')">×</button>
+    </div>
+    <form onsubmit="submitSwitchBonding(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="swBondPortId">
+        <input type="hidden" id="swBondPrevName">
+        <div>
+          <label class="field-label">Switch *</label>
+          <select id="swBondSwitchId" class="field" required onchange="onBondingSwitchChange()"></select>
+          <div id="swBondAutoDetectHint" class="hidden mt-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] text-indigo-950 font-medium"></div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Nama Bonding / LAG *</label>
+            <input id="swBondName" class="field font-mono font-bold" required placeholder="Po1 / Ag1 / Eth-Trunk1 / ae0">
+          </div>
+          <div>
+            <label class="field-label">Arah / Klasifikasi *</label>
+            <select id="swBondRole" class="field">
+              <option value="Uplink">Port Uplink / Backbone</option>
+              <option value="Client">Port Arah Client (LACP)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Status Operasional</label>
+            <select id="swBondStatus" class="field">
+              <option value="Up">Up</option>
+              <option value="Standby">Standby</option>
+              <option value="Down">Down</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Tujuan Peer / Deskripsi Bonding</label>
+            <input id="swBondTarget" class="field" placeholder="Contoh: CORE-100G / BONDING-TO-DIST-01">
+          </div>
+          <div>
+            <label class="field-label">Assignment Policy</label>
+            <select id="swBondPolicy" class="field">
+              <option value="Trunk">Trunk</option>
+              <option value="Shared">Shared</option>
+              <option value="Dedicated">Dedicated</option>
+            </select>
+          </div>
+        </div>
+
+        <div>
+          <label class="field-label">Catatan / Allowed VLAN (Opsional)</label>
+          <input id="swBondNotes" class="field" placeholder="Contoh: Trunk 2,3907 · LACP active">
+        </div>
+
+        <div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <label class="field-label !mb-0">Pilih Member Port Fisik</label>
+            <span id="swBondAggPreview" class="text-[11px] font-mono font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 rounded px-2 py-0.5">0 port dipilih</span>
+          </div>
+          <div id="swBondMembersGrid" class="max-h-[190px] overflow-y-auto rounded-lg border border-slate-200 bg-slate-50/70 p-2.5 grid grid-cols-2 sm:grid-cols-4 gap-1.5"></div>
+        </div>
+      </div>
+      <div class="modal-footer flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <button id="btnDeleteSwitchBonding" type="button" class="btn-danger !text-[11px] hidden" onclick="deleteSwitchBondingAction()">Hapus / Lepas Bonding</button>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" class="btn-secondary" onclick="closeModal('switchBondingModal')">Batal</button>
+          <button id="btnSaveSwitchBonding" type="submit" class="btn-primary">Simpan Bonding</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>

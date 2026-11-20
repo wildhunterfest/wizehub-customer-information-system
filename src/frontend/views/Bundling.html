@@ -1,0 +1,106 @@
+<section id="view-bundling" class="view-section hidden">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div class="eyebrow mb-1.5">Multi-Site &amp; Billing Reconciliation</div>
+      <h1 class="page-title">Bundling &amp; Rekonsiliasi Site</h1>
+      <p class="text-[12px] text-slate-500 mt-1">Kelola klien bundling multi-site, cocokkan ke database existing, tambah/kurangi site, dan ubah status Active / Churn / Terminate.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="btnSyncBundlingSeed" class="btn-secondary permission-customer-edit" onclick="syncBundlingSeedNow()">⇄ Cocokkan 54 Klien Bundling</button>
+      <button class="btn-secondary permission-customer-edit" onclick="openBundlingImportModal()">↑ Import CSV / Sync Sheet</button>
+      <button class="btn-secondary permission-report-export" onclick="exportReport('reconciliation')">↓ Export Rekonsiliasi</button>
+      <button id="btnBndExportExcel" class="btn-secondary permission-report-export" onclick="exportCompleteExcel('btnBndExportExcel')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Excel (.xlsx)</span></button>
+      <button class="btn-primary permission-customer-edit" onclick="openCustomerSiteModal()">＋ Tambah Site</button>
+    </div>
+  </div>
+
+  <!-- BUNDLING KPI CARDS -->
+  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
+    <div class="card p-4">
+      <div class="eyebrow">Klien Bundling</div>
+      <div id="bndStatClients" class="font-display text-[24px] font-extrabold mt-2">0</div>
+      <div id="bndStatMatchSub" class="text-[10.5px] text-slate-400 mt-1">0 Matched DB · 0 Baru</div>
+    </div>
+    <div class="card p-4">
+      <div class="eyebrow">Total Site Terdaftar</div>
+      <div id="bndStatTotalSites" class="font-display text-[24px] font-extrabold mt-2 text-brand">0</div>
+      <div id="bndStatActiveSub" class="text-[10.5px] text-emerald-700 font-semibold mt-1">0 Active · 0 Induk Kontrak</div>
+    </div>
+    <div class="card p-4">
+      <div class="eyebrow">Churn &amp; Terminate</div>
+      <div id="bndStatChurnTerm" class="font-display text-[24px] font-extrabold mt-2 text-rose-700">0</div>
+      <div id="bndStatChurnSub" class="text-[10.5px] text-slate-500 mt-1">0 Churn · 0 Terminate</div>
+    </div>
+    <div class="card p-4">
+      <div class="eyebrow">Total Nominal Site Aktif (Exc PPN)</div>
+      <div id="bndStatActiveMrr" class="font-display text-[20px] font-extrabold mt-2 text-emerald-700 font-mono">Rp 0</div>
+      <div id="bndLastSyncSub" class="text-[10.5px] text-slate-400 mt-1">Sync terakhir: —</div>
+    </div>
+  </div>
+
+  <!-- SUB-TABS & FILTERS -->
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+    <div class="flex flex-wrap items-center gap-2">
+      <button class="tab-pill active" id="bndTab-clients" onclick="switchBundlingTab('clients')">Ringkasan Rekonsiliasi per Klien</button>
+      <button class="tab-pill" id="bndTab-sites" onclick="switchBundlingTab('sites')">Daftar Seluruh Site &amp; Ubah Status</button>
+    </div>
+    <button class="btn-secondary !py-1.5 permission-report-export" onclick="exportReport('sites')">↓ Export Semua Site CSV</button>
+  </div>
+
+  <div class="card p-4 mb-4">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div class="lg:col-span-2">
+        <label class="field-label">Cari Perusahaan, CID, No FB, Site, IP, SN ONU</label>
+        <input id="bndSearch" class="field" placeholder="Ketik kata kunci..." oninput="debouncedBundlingSearch()">
+      </div>
+      <div>
+        <label class="field-label">Sheet / Brand</label>
+        <select id="bndSourceFilter" class="field" onchange="loadBundlingView()">
+          <option value="">Semua Brand</option>
+          <option value="CIFO">CIFO</option>
+          <option value="SIMAYA">SIMAYA</option>
+          <option value="FORTIVA">FORTIVA</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Status Site</label>
+        <select id="bndStatusFilter" class="field" onchange="loadBundlingView()">
+          <option value="">Semua Status</option>
+          <option value="Active">Active</option>
+          <option value="Churn">Churn</option>
+          <option value="Terminate">Terminate</option>
+          <option value="Bundling Induk">Bundling Induk</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Cakupan Rekonsiliasi</label>
+        <select id="bndClientModeFilter" class="field" onchange="loadBundlingView()">
+          <option value="bundling">Hanya Klien dengan Site</option>
+          <option value="all">Gabung Semua Pelanggan DB</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div id="bndPanel-clients" class="card overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+      <div>
+        <div class="font-display font-bold text-[13px]">Gabungan Rekonsiliasi Database &amp; Multi-Site</div>
+        <div class="text-[10.5px] text-slate-400">Menampilkan jumlah site per pelanggan (Active / Churn / Terminate) serta perbandingan nominal DB Utama vs total site aktif.</div>
+      </div>
+      <span id="bndClientsCount" class="text-[11px] text-slate-500">0 klien</span>
+    </div>
+    <div id="bndClientsTable" class="table-wrap"></div>
+  </div>
+
+  <div id="bndPanel-sites" class="hidden card overflow-hidden">
+    <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+      <div>
+        <div class="font-display font-bold text-[13px]">Daftar Site Bundling (Edit Status Langsung)</div>
+        <div class="text-[10.5px] text-slate-400">Ubah status masing-masing site menjadi Active, Churn, atau Terminate serta tambah/kurangi site kapan saja.</div>
+      </div>
+      <span id="bndSitesCount" class="text-[11px] text-slate-500">0 site</span>
+    </div>
+    <div id="bndSitesTable" class="table-wrap"></div>
+  </div>
+</section>

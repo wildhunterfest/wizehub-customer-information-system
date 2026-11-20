@@ -1,0 +1,20 @@
+node_modules/
+scratch/
+*.log
+.DS_Store
+Thumbs.db
+
+# Manual book & dokumentasi internal (tidak ikut di-upload)
+docs/
+
+# Konfigurasi Apps Script, kredensial, & ID Spreadsheet lokal
+.clasp.json
+.clasprc.json
+.env*
+*.local.js
+src/backend/LocalSecrets.local.js
+
+# Dataset operasional pelanggan & snapshot CLI switch internal
+src/backend/BundlingSeedData.js
+src/backend/LocalLoopSeedData.js
+src/backend/SwitchConfigSeedData.js

@@ -1,0 +1,131 @@
+<section id="view-reports" class="view-section hidden">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div class="eyebrow mb-1.5">Reporting &amp; Data Exchange</div>
+      <h1 class="page-title">Reports, Export &amp; Import</h1>
+      <p class="text-[12px] text-slate-500 mt-1">Laporan pelanggan, laporan interkoneksi Local Loop (DC/Rack/Switch/Port/VLAN), kualitas data, serta impor CSV tervalidasi.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="btnExportCompleteExcelReports" class="btn-primary permission-report-export" onclick="exportCompleteExcel('btnExportCompleteExcelReports')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Complete Excel (.xlsx + Charts)</span></button>
+    </div>
+  </div>
+
+  <div class="flex flex-wrap items-center gap-2 mb-4">
+    <button class="tab-pill active" id="repTab-customers" onclick="switchReportTab('customers')">Customer Reports</button>
+    <button class="tab-pill" id="repTab-interconnections" onclick="switchReportTab('interconnections')">Interconnection Reports</button>
+    <button class="tab-pill" id="repTab-quality" onclick="switchReportTab('quality')">Data Quality Reports</button>
+    <button class="tab-pill permission-report-import" id="repTab-import" onclick="switchReportTab('import')">Bulk CSV Import</button>
+  </div>
+
+  <!-- REPORT: CUSTOMERS -->
+  <div id="repPanel-customers" class="space-y-4">
+    <div class="card p-5 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/50 border-indigo-200">
+      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span class="badge badge-blue">Workbook .xlsx Lengkap</span>
+            <span class="badge badge-green">8 Chart Excel Native</span>
+          </div>
+          <div class="font-display font-bold text-[15px] text-ink">Export Seluruh Data ke Excel (.xlsx) Lengkap dengan Charts</div>
+          <p class="text-[11.5px] text-slate-600 mt-1 max-w-3xl">Mengunduh 1 file Excel terpadu berisi Dashboard KPI (rumus live), 8 grafik analitik interaktif (Data Health, Brand, Tipe Layanan, Bundling Active/Churn/Terminate, Top 10 Klien Rp, Data Center, Mode VLAN, Tren Bulanan), Master Pelanggan 80+ kolom, Rekonsiliasi Bundling, Detail Site, Interkoneksi Local Loop, Inventaris DC &amp; Port, Data Quality Issues, Interaksi, Arsip, dan Audit Logs.</p>
+        </div>
+        <button id="btnExportCompleteExcelCard" class="btn-primary shrink-0 permission-report-export" onclick="exportCompleteExcel('btnExportCompleteExcelCard')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Download Complete Excel (.xlsx)</span></button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div class="card p-5">
+        <div class="icon-box mb-3">▤</div>
+        <div class="font-display font-bold text-[14px]">Customer Master Export (CSV)</div>
+        <p class="text-[11.5px] text-slate-500 mt-1.5">Unduh seluruh data pelanggan aktif lengkap dengan status kelengkapan dan metadata audit.</p>
+        <button class="btn-primary mt-4 permission-report-export" onclick="exportReport('customers')">↓ Export Customers CSV</button>
+      </div>
+      <div class="card p-5">
+        <div class="icon-box !bg-amber-50 !text-amber-600 mb-3">◈</div>
+        <div class="font-display font-bold text-[14px]">Incomplete / Invalid Customers CSV</div>
+        <p class="text-[11.5px] text-slate-500 mt-1.5">Unduh daftar pelanggan yang belum Complete untuk ditindaklanjuti oleh Admin/Staff.</p>
+        <button class="btn-secondary mt-4 permission-report-export" onclick="exportReport('incomplete')">↓ Export Incomplete CSV</button>
+      </div>
+    </div>
+    <div class="card p-5">
+      <div class="font-display font-bold text-[14px] mb-3">Tren Penambahan Pelanggan &amp; Distribusi Kualitas</div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+        <div class="h-[220px] relative"><canvas id="chartRepMonthly"></canvas></div>
+        <div class="h-[220px] relative"><canvas id="chartRepCompleteness"></canvas></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- REPORT: INTERCONNECTIONS -->
+  <div id="repPanel-interconnections" class="hidden space-y-4">
+    <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap gap-2 items-center">
+        <select id="repDcFilter" class="field !w-auto" onchange="loadInterconnectionReport()">
+          <option value="">Semua Data Center</option>
+        </select>
+        <select id="repVlanModeFilter" class="field !w-auto" onchange="loadInterconnectionReport()">
+          <option value="">Semua Mode VLAN</option>
+          <option>Access</option><option>Trunk</option><option>Hybrid</option><option>QinQ</option>
+        </select>
+      </div>
+      <button class="btn-primary permission-report-export" onclick="exportReport('interconnections')">↓ Export Interconnection CSV</button>
+    </div>
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex justify-between items-center">
+        <div class="font-display font-bold text-[13px]">Laporan Interkoneksi Local Loop (DC · Rack · Switch · Port · VLAN · Mode)</div>
+        <span id="repConnCount" class="text-[11px] text-slate-400"></span>
+      </div>
+      <div id="repConnTable" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- REPORT: DATA QUALITY -->
+  <div id="repPanel-quality" class="hidden space-y-4">
+    <div class="card p-5 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="font-display font-bold text-[14px]">Ringkasan Data Quality Issues</div>
+        <div class="text-[11.5px] text-slate-500 mt-1">Ekspor seluruh daftar issue terbuka &amp; terselesaikan untuk audit kualitas data.</div>
+      </div>
+      <button class="btn-primary permission-report-export" onclick="exportReport('quality')">↓ Export Data Quality CSV</button>
+    </div>
+    <div id="repQualityPreview" class="card overflow-hidden"></div>
+  </div>
+
+  <!-- IMPORT CSV WIZARD -->
+  <div id="repPanel-import" class="hidden space-y-4">
+    <div class="card p-5 space-y-4">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="font-display font-bold text-[14px]">Bulk Customer CSV Import</div>
+          <div class="text-[11.5px] text-slate-500 mt-0.5">Setiap baris akan divalidasi format, kelengkapan, serta potensi duplikat sebelum disimpan.</div>
+        </div>
+        <button class="btn-secondary" onclick="downloadImportTemplate()">↓ Download Template CSV</button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
+        <div>
+          <label class="field-label">Upload file CSV</label>
+          <input type="file" id="csvFileInput" accept=".csv,text/csv" class="field" onchange="handleCsvFileUpload(event)">
+        </div>
+        <div class="flex items-center gap-4">
+          <label class="flex items-center gap-2 text-[12px] text-slate-700">
+            <input type="checkbox" id="importSkipDupes" checked>
+            <span>Lewati baris yang terindikasi duplikat</span>
+          </label>
+        </div>
+      </div>
+
+      <div>
+        <label class="field-label">Atau tempel isi CSV di sini</label>
+        <textarea id="csvPasteArea" class="field font-mono text-[11px] min-h-[120px]" placeholder="CUSTOMER_NAME,COMPANY_NAME,CUSTOMER_TYPE,CUSTOMER_STATUS,CONTACT_PERSON,PHONE,EMAIL,CITY&#10;PT Contoh Pelanggan,PT Contoh Pelanggan,Local Loop,Active,PIC Contoh,081200000000,pic@contoh.example,Jakarta"></textarea>
+      </div>
+
+      <div class="flex gap-2">
+        <button id="btnPreviewImport" class="btn-secondary" onclick="previewCsvImport()">1. Validasi &amp; Preview</button>
+        <button id="btnCommitImport" class="btn-primary hidden" onclick="commitCsvImport()">2. Jalankan Import ke Database</button>
+      </div>
+
+      <div id="importPreviewResult" class="hidden space-y-3"></div>
+    </div>
+  </div>
+</section>

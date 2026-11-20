@@ -1,0 +1,239 @@
+<section id="view-connections" class="view-section hidden">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div class="eyebrow mb-1.5">Interconnection management</div>
+      <h1 class="page-title">Local Loop Interconnections</h1>
+      <p class="text-[12px] text-slate-500 mt-1">Catat jalur fisik Data Center → Rack → Switch → Port → VLAN serta cegah konflik alokasi.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button class="btn-secondary permission-conn-manage" onclick="openLocalLoopImportModal()">↑ Import CSV Local Loop</button>
+      <button class="btn-secondary permission-report-export" onclick="exportReport('interconnections')">↓ Export Interconnections CSV</button>
+      <button class="btn-primary permission-conn-manage" onclick="openConnectionModal()">＋ Add Interconnection</button>
+    </div>
+  </div>
+
+  <!-- SUB-TABS: CONNECTIONS vs DATA CENTER INVENTORY -->
+  <div class="flex flex-wrap items-center gap-2 mb-4">
+    <button class="tab-pill active" id="connTab-list" onclick="switchConnectionTab('list')">Connections</button>
+    <button class="tab-pill" id="connTab-inventory" onclick="switchConnectionTab('inventory')">Data Center Inventory</button>
+  </div>
+
+  <!-- TAB 1: CONNECTIONS -->
+  <div id="connPanel-list">
+    <div class="card p-4 mb-4">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div>
+          <label class="field-label">Search</label>
+          <input id="connSearch" class="field" placeholder="Customer, switch, port, VLAN..." oninput="loadConnectionsList()">
+        </div>
+        <div>
+          <label class="field-label">Pelanggan</label>
+          <select id="connFilterCustomer" class="field" onchange="loadConnectionsList()">
+            <option value="">Semua pelanggan</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Data Center</label>
+          <select id="connFilterDc" class="field" onchange="loadConnectionsList()">
+            <option value="">Semua Data Center</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">VLAN Mode</label>
+          <select id="connFilterVlanMode" class="field" onchange="loadConnectionsList()">
+            <option value="">Semua mode</option>
+            <option>Access</option>
+            <option>Trunk</option>
+            <option>Hybrid</option>
+            <option>QinQ</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="font-display font-bold text-[13px]">Recorded Interconnections</div>
+          <div id="connResultCount" class="text-[10.5px] text-slate-400 mt-0.5">Loading...</div>
+        </div>
+        <button class="btn-secondary !py-1.5" onclick="loadConnectionsList()">↻ Refresh</button>
+      </div>
+      <div id="connectionTable" class="table-wrap">
+        <div class="p-5 space-y-3"><div class="skeleton h-10"></div><div class="skeleton h-10"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: DATA CENTER INVENTORY EXPLORER -->
+  <div id="connPanel-inventory" class="hidden space-y-4">
+    <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="font-display font-bold text-[13.5px]">Data Center &amp; Port Utilization Explorer</div>
+        <div class="text-[11px] text-slate-500">Tambah &amp; kelola Data Center beserta parameter di dalamnya (Rack, Switch, Port, dan VLAN Policy) secara langsung.</div>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <button class="btn-secondary permission-master-manage" onclick="switchView('settings'); switchSettingsTab('master');">⚙ Kelola Master Data</button>
+        <button class="btn-secondary" onclick="loadDcInventoryView()">↻ Refresh</button>
+        <button class="btn-primary permission-master-manage" onclick="openMasterDcModal()">＋ Add Data Center</button>
+      </div>
+    </div>
+    <div class="card p-4">
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+        <div class="sm:col-span-5">
+          <label class="field-label">Search Data Center / POP, Switch, Port, atau VLAN</label>
+          <input id="dcInvSearch" type="search" class="field" placeholder="Ketik DC/POP, hostname switch, model, IP, port, VLAN, atau nama pelanggan..." oninput="onDcInventoryFilterChange()">
+        </div>
+        <div class="sm:col-span-3">
+          <label class="field-label">Filter Data Center / POP</label>
+          <select id="dcInvDcFilter" class="field" onchange="onDcInventoryFilterChange()">
+            <option value="">Semua Data Center / POP</option>
+          </select>
+        </div>
+        <div class="sm:col-span-4 flex flex-wrap items-center justify-between sm:justify-end gap-2">
+          <span id="dcInvMatchCount" class="text-[11px] font-semibold text-slate-500 whitespace-nowrap">—</span>
+          <button id="dcInvToggleAllBtn" type="button" class="btn-secondary !py-1.5 !px-2.5 !text-[11px] whitespace-nowrap" onclick="toggleAllVisibleDataCenters()">▾ Expand All</button>
+          <button id="dcInvResetBtn" type="button" class="btn-ghost !px-2 !py-1 text-[11px] hidden" onclick="resetDcInventoryFilters()">Reset</button>
+        </div>
+      </div>
+    </div>
+    <div id="dcInventoryContainer" class="space-y-4"></div>
+  </div>
+</section>
+
+<!-- CONNECTION MODAL WITH SEARCHABLE CASCADING DROPDOWNS -->
+<div id="connectionModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('connectionModal')">
+  <div class="modal-panel">
+    <div class="modal-header flex items-start justify-between gap-4">
+      <div>
+        <div class="eyebrow mb-1">Local Loop Configuration</div>
+        <h2 id="connectionModalTitle" class="font-display font-extrabold text-[17px]">Add Interconnection</h2>
+        <p class="text-[10.5px] text-slate-400 mt-0.5">Hierarki bertingkat: Data Center → Rack → Switch → Port → VLAN</p>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('connectionModal')">×</button>
+    </div>
+    <form id="connectionForm" onsubmit="submitConnection(event)">
+      <div class="p-5 sm:p-6 space-y-5">
+        <input type="hidden" id="connectionId">
+
+        <div>
+          <label class="field-label">Pelanggan *</label>
+          <div id="combo-cCustomer" class="combo-wrap"></div>
+          <input type="hidden" id="cCustomerId" required>
+        </div>
+
+        <div id="cEmptyInventoryBanner" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-2">
+          <div class="text-[11px] text-amber-900">
+            <b>Master Rack / Switch / Port / VLAN belum terisi.</b> Muat sample inventaris awal atau kelola di menu Settings → Master Data.
+          </div>
+          <button type="button" class="btn-secondary !py-1 !text-[11px] permission-master-manage" onclick="seedSampleInventoryFromForm()">⚡ Muat Sample Rack/Switch/Port/VLAN</button>
+        </div>
+
+        <div class="border-t border-slate-100 pt-4">
+          <div class="text-[11.5px] font-bold text-slate-800 mb-3">Jalur Perangkat Fisik (Searchable Cascading Dropdown)</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="field-label">1. Data Center *</label>
+              <div id="combo-cDc" class="combo-wrap"></div>
+              <input type="hidden" id="cDataCenter">
+            </div>
+            <div>
+              <label class="field-label">2. Rack *</label>
+              <div id="combo-cRack" class="combo-wrap"></div>
+              <input type="hidden" id="cRack">
+            </div>
+            <div>
+              <label class="field-label">3. Switch *</label>
+              <div id="combo-cSwitch" class="combo-wrap"></div>
+              <input type="hidden" id="cSwitch">
+            </div>
+            <div>
+              <div class="flex items-center justify-between gap-2 mb-[5px]">
+                <label class="field-label !mb-0">4. Port *</label>
+                <button type="button" id="cBtnAddPortInline" class="text-[10.5px] font-bold text-brand hover:underline permission-master-manage hidden" onclick="openMasterPortModal('', valueOf('cSwitch'))">＋ Generate / Tambah Port</button>
+              </div>
+              <div id="combo-cPort" class="combo-wrap"></div>
+              <input type="hidden" id="cPort">
+              <div class="text-[10px] text-slate-400 mt-1">Pilih Port Arah Client dari switch, klik kotak port di bawah, atau ketik nama port client baru secara langsung.</div>
+            </div>
+          </div>
+          <div id="cSwitchInfoHint" class="hidden mt-2 text-[10.5px] text-slate-500 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2"></div>
+          <div id="cSwitchPortMap" class="hidden mt-2.5"></div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-4">
+          <div class="text-[11.5px] font-bold text-slate-800 mb-3">5. Konfigurasi VLAN &amp; Mode VLAN</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="field-label">VLAN Mode *</label>
+              <select id="cVlanMode" class="field" required onchange="renderVlanFieldsForPrefix('c'); updateModalConnSummary();">
+                <option value="">Pilih mode</option>
+                <option>Access</option>
+                <option>Trunk</option>
+                <option>Hybrid</option>
+                <option>QinQ</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Pilih VLAN (Preset / Master)</label>
+              <select id="cVlanPresetSelect" class="field" disabled onchange="onVlanPresetSelectChange('c')">
+                <option value="">— Pilih VLAN dari Switch/Master —</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Connection Status</label>
+              <select id="cConnectionStatus" class="field">
+                <option>Active</option>
+                <option>Pending</option>
+                <option>Inactive</option>
+              </select>
+            </div>
+          </div>
+
+          <div id="cVlanAccessWrap" class="hidden mt-3">
+            <label class="field-label">VLAN ID (1–4094) *</label>
+            <input id="cVlanId" class="field" inputmode="numeric" placeholder="Contoh: 210" oninput="updateModalConnSummary()">
+          </div>
+          <div id="cVlanTrunkWrap" class="hidden mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="field-label">Allowed VLANs *</label>
+              <input id="cAllowedVlans" class="field" placeholder="Contoh: 100,110,210-220" oninput="updateModalConnSummary()">
+            </div>
+            <div>
+              <label class="field-label">Native VLAN</label>
+              <input id="cNativeVlan" class="field" inputmode="numeric" placeholder="Opsional" oninput="updateModalConnSummary()">
+            </div>
+          </div>
+          <div id="cVlanHybridWrap" class="hidden mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label id="cHybridVlanLabel" class="field-label">Untagged VLAN / VLAN ID *</label>
+              <input id="cHybridVlanId" class="field" inputmode="numeric" placeholder="Contoh: 210" oninput="updateModalConnSummary()">
+            </div>
+            <div>
+              <label id="cHybridAllowedLabel" class="field-label">Tagged / Allowed VLANs *</label>
+              <input id="cHybridAllowedVlans" class="field" placeholder="Contoh: 100,110,220" oninput="updateModalConnSummary()">
+            </div>
+          </div>
+
+          <div id="cVlanPolicyChips" class="mt-2.5 flex flex-wrap gap-1.5"></div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-4 space-y-3">
+          <div>
+            <label class="field-label">Keterangan Data Center (Auto-generated / Editable)</label>
+            <input id="cDataCenterDescription" class="field" placeholder="DC / RACK / SWITCH / PORT / VLAN / Mode">
+          </div>
+          <div>
+            <label class="field-label">Interconnection Notes</label>
+            <textarea id="cConnectionNotes" class="field" placeholder="Cross-connect ID, patching note, dll..."></textarea>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('connectionModal')">Cancel</button>
+        <button id="saveConnectionButton" type="submit" class="btn-primary">Simpan Interkoneksi</button>
+      </div>
+    </form>
+  </div>
+</div>

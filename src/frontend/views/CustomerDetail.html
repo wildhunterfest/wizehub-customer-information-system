@@ -1,0 +1,90 @@
+<section id="view-customer-detail" class="view-section hidden">
+  <div class="flex flex-wrap items-center justify-between gap-3 mb-5">
+    <div class="flex items-center gap-3">
+      <button class="btn-secondary" onclick="switchView('customers')">← Kembali</button>
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span id="detCustomerId" class="font-mono text-[11px] font-bold text-brand bg-indigo-50 px-2 py-0.5 rounded">CUS-0000</span>
+          <span id="detSourceBadge"></span>
+          <span id="detStatusBadge"></span>
+          <span id="detCompletenessBadge"></span>
+        </div>
+        <h1 id="detCustomerName" class="page-title mt-1">Customer Profile</h1>
+      </div>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button class="btn-secondary permission-issue-manage" onclick="revalidateDetailCustomer()">✓ Validasi Ulang</button>
+      <button class="btn-secondary permission-issue-manage" onclick="openNeedsReviewModal()">⚑ Needs Review</button>
+      <button id="detAddConnBtn" class="btn-secondary permission-conn-manage hidden" onclick="openConnectionModalForDetail()">＋ Add Interkoneksi</button>
+      <button class="btn-primary permission-customer-edit" onclick="editCurrentDetailCustomer()">✎ Edit Pelanggan</button>
+    </div>
+  </div>
+
+  <!-- PROFILE SUMMARY GRID -->
+  <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-5">
+    <div class="card p-5 lg:col-span-2">
+      <div class="font-display font-bold text-[14px] mb-4">Informasi Pelanggan &amp; Kontak</div>
+      <div id="detInfoGrid" class="grid grid-cols-1 sm:grid-cols-2 gap-y-3 gap-x-6 text-[12px]"></div>
+    </div>
+    <div class="card p-5">
+      <div class="flex items-center justify-between mb-3">
+        <div class="font-display font-bold text-[14px]">Kelengkapan &amp; Issues</div>
+        <span id="detIssueCountBadge" class="badge badge-gray">0</span>
+      </div>
+      <div id="detIssuesList" class="space-y-2 max-h-[260px] overflow-y-auto"></div>
+    </div>
+  </div>
+
+  <!-- FULL SPREADSHEET SCHEMA FIELDS (ALL 80 COLUMNS IN 6 GROUPS) -->
+  <div id="detExtendedSections" class="space-y-4 mb-5"></div>
+
+  <!-- MULTI-SITE / BUNDLING SITES SECTION -->
+  <div id="detBundlingSitesCard" class="card overflow-hidden mb-5">
+    <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="font-display font-bold text-[14px]">Daftar Site &amp; Bundling Pelanggan</div>
+          <span id="detSiteTotalBadge" class="badge badge-blue">0 Site</span>
+          <span id="detSiteMrrBadge" class="badge badge-green font-mono">Rp 0</span>
+        </div>
+        <div id="detSiteBreakdownText" class="text-[10.5px] text-slate-400 mt-0.5">Kelola titik/site pelanggan ini — tambah, kurangi, atau ubah status (Active / Churn / Terminate).</div>
+      </div>
+      <button class="btn-primary !py-1.5 permission-customer-edit" onclick="openCustomerSiteModal(state.detailData?.customer?.CUSTOMER_ID || '')">＋ Tambah Site</button>
+    </div>
+    <div id="detSitesTable" class="table-wrap"></div>
+  </div>
+
+  <!-- LOCAL LOOP INTERCONNECTIONS SECTION -->
+  <div id="detInterconnectionsCard" class="card overflow-hidden mb-5">
+    <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+      <div>
+        <div class="font-display font-bold text-[14px]">Daftar Interkoneksi Local Loop</div>
+        <div class="text-[10.5px] text-slate-400 mt-0.5">Riwayat dan koneksi aktif Data Center → Rack → Switch → Port → VLAN</div>
+      </div>
+      <button id="detAddConnInlineBtn" class="btn-primary !py-1.5 permission-conn-manage" onclick="openConnectionModalForDetail()">＋ Tambah Interkoneksi</button>
+    </div>
+    <div id="detConnectionsTable" class="table-wrap"></div>
+  </div>
+
+  <!-- INTERACTIONS & AUDIT HISTORY -->
+  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+    <div class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="font-display font-bold text-[14px]">Riwayat Interaksi &amp; Follow-up</div>
+          <div class="text-[10.5px] text-slate-400 mt-0.5">Catatan komunikasi dengan pelanggan</div>
+        </div>
+        <button class="btn-secondary !py-1.5 permission-interaction-manage" onclick="openInteractionModal()">＋ Catat Interaksi</button>
+      </div>
+      <div id="detInteractionsList" class="divide-y divide-slate-100 max-h-[340px] overflow-y-auto"></div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100">
+        <div class="font-display font-bold text-[14px]">Riwayat Perubahan (Audit Trail)</div>
+        <div class="text-[10.5px] text-slate-400 mt-0.5">Perubahan data pelanggan dan interkoneksi</div>
+      </div>
+      <div id="detAuditList" class="divide-y divide-slate-100 max-h-[340px] overflow-y-auto"></div>
+    </div>
+  </div>
+</section>

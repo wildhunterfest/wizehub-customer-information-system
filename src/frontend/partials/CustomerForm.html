@@ -1,0 +1,291 @@
+<!-- CUSTOMER ADD / EDIT MODAL -->
+<div id="customerModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('customerModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-4">
+      <div>
+        <div class="eyebrow mb-1">Customer information</div>
+        <h2 id="customerModalTitle" class="font-display font-extrabold text-[17px]">Add new customer</h2>
+        <p class="text-[10.5px] text-slate-400 mt-0.5">Customer ID dibuat otomatis &amp; unik oleh sistem.</p>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('customerModal')">×</button>
+    </div>
+    <form id="customerForm" onsubmit="submitCustomer(event, false)">
+      <div class="p-5 sm:p-6 space-y-5">
+        <input type="hidden" id="customerId">
+
+        <div id="customerFormErrorBanner" class="hidden rounded-lg border border-rose-200 bg-rose-50 p-3 text-[11.5px] text-rose-800"></div>
+
+        <!-- DUPLICATE WARNING BOX -->
+        <div id="customerDuplicateBox" class="hidden rounded-xl border border-amber-300 bg-amber-50 p-4">
+          <div class="font-bold text-[12px] text-amber-900 mb-1">Potensi Duplikasi Pelanggan Terdeteksi</div>
+          <p class="text-[11px] text-amber-800 mb-2">Sistem menemukan data pelanggan yang mirip berdasarkan nomor telepon, email, atau nama:</p>
+          <div id="customerDuplicateList" class="space-y-1.5 text-[11px] text-amber-950 mb-3"></div>
+          <div class="flex gap-2">
+            <button type="button" class="btn-primary !bg-amber-600 !border-amber-600" onclick="submitCustomer(null, false, true)">Tetap Simpan Data Ini</button>
+            <button type="button" class="btn-secondary" onclick="document.getElementById('customerDuplicateBox').classList.add('hidden')">Periksa Ulang Form</button>
+          </div>
+        </div>
+
+        <div class="rounded-xl border border-indigo-100 bg-indigo-50/50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <div class="text-[11.5px] font-bold text-indigo-950">Sumber / Target Sheet Spreadsheet</div>
+            <div class="text-[10.5px] text-indigo-700">Perubahan data akan otomatis disinkronkan dua arah ke sheet yang dipilih.</div>
+          </div>
+          <select id="fSourceSheet" class="field sm:!w-48 bg-white">
+            <option value="">Master Portal Only</option>
+            <option value="CIFO">CIFO</option>
+            <option value="SIMAYA">SIMAYA</option>
+            <option value="FORTIVA">FORTIVA</option>
+          </select>
+        </div>
+
+        <!-- OPTIONAL BUNDLING PARENT ASSIGNMENT (ADD CLIENT ONLY) -->
+        <div id="bundlingParentSection" class="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div class="text-[11.5px] font-bold text-slate-800">Gabung ke Induk Pelanggan / Bundling (Opsional)</div>
+              <div class="text-[10.5px] text-slate-500">Biarkan kosong jika pelanggan berdiri sendiri; pilih Induk jika client ini adalah site/cabang baru dari bundling yang sudah ada.</div>
+            </div>
+          </div>
+          <select id="fBundlingParentId" class="field bg-white" onchange="onBundlingParentChange()">
+            <option value="">— Pelanggan Standalone / Induk Baru (Opsional) —</option>
+          </select>
+          <div id="bundlingChildSiteBox" class="hidden grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-lg border border-indigo-200 bg-indigo-50/60 p-3">
+            <div class="sm:col-span-2 text-[11px] font-semibold text-indigo-900">Mode Cabang Bundling aktif: entri ini akan tercatat langsung sebagai Site di bawah Induk terpilih &amp; masuk ke Rekonsiliasi.</div>
+            <div>
+              <label class="field-label">Nama Site / Cabang (Opsional)</label>
+              <input id="fBundleSiteName" class="field bg-white" placeholder="Default dari Nama Client / Site sheet">
+            </div>
+            <div>
+              <label class="field-label">Status Site</label>
+              <select id="fBundleSiteStatus" class="field bg-white">
+                <option value="Active">Active</option>
+                <option value="Churn">Churn</option>
+                <option value="Terminate">Terminate</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="text-[11.5px] font-bold text-slate-800 mb-3">1. Identitas Pelanggan</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="field-label">Customer Name *</label>
+              <input id="fCustomerName" class="field" required placeholder="Nama pelanggan / PIC">
+              <div id="err-CUSTOMER_NAME" class="field-err-msg hidden"></div>
+            </div>
+            <div>
+              <label class="field-label">Company Name</label>
+              <input id="fCompanyName" class="field" placeholder="Nama perusahaan / instansi">
+            </div>
+            <div>
+              <label class="field-label">Customer Type *</label>
+              <select id="fCustomerType" class="field" required onchange="onFormCustomerTypeChange()">
+                <option value="">Select type</option>
+                <option>Local Loop</option>
+                <option>Corporate</option>
+                <option>Enterprise</option>
+                <option>Dedicated</option>
+                <option>Retail</option>
+                <option>Other</option>
+              </select>
+              <div id="err-CUSTOMER_TYPE" class="field-err-msg hidden"></div>
+            </div>
+            <div>
+              <label class="field-label">Category</label>
+              <input id="fCategory" list="categoryOptionsList" class="field" placeholder="ISP, Enterprise, Gov...">
+              <datalist id="categoryOptionsList">
+                <option value="ISP / Operator"><option value="Enterprise"><option value="Government"><option value="Education"><option value="SMB">
+              </datalist>
+            </div>
+            <div>
+              <label class="field-label">Customer Status</label>
+              <select id="fStatus" class="field">
+                <option>Active</option>
+                <option>Prospect</option>
+                <option>Draft</option>
+                <option>Suspended</option>
+                <option>Inactive</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label">Service Type</label>
+              <input id="fServiceType" class="field" placeholder="Metro-E, Internet, Dark Fiber...">
+            </div>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-4">
+          <div class="text-[11.5px] font-bold text-slate-800 mb-3">2. Kontak Pelanggan (minimal 1 telepon atau email)</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="field-label">Contact Person</label>
+              <input id="fContactPerson" class="field" placeholder="Nama PIC">
+            </div>
+            <div>
+              <label class="field-label">Primary Phone</label>
+              <input id="fPhone" class="field" type="tel" placeholder="0812xxxxxxxx">
+              <div id="err-PHONE" class="field-err-msg hidden"></div>
+            </div>
+            <div>
+              <label class="field-label">Alternative Phone</label>
+              <input id="fAlternativePhone" class="field" type="tel" placeholder="Opsional">
+              <div id="err-ALTERNATIVE_PHONE" class="field-err-msg hidden"></div>
+            </div>
+            <div>
+              <label class="field-label">Email</label>
+              <input id="fEmail" class="field" type="email" placeholder="pic@perusahaan.com">
+              <div id="err-EMAIL" class="field-err-msg hidden"></div>
+            </div>
+          </div>
+          <div id="err-PHONE_OR_EMAIL" class="field-err-msg hidden mt-2"></div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-4">
+          <div class="text-[11.5px] font-bold text-slate-800 mb-3">3. Lokasi &amp; Operasional</div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div class="sm:col-span-3">
+              <label class="field-label">Address</label>
+              <input id="fAddress" class="field" placeholder="Alamat lengkap lokasi instalasi / kantor">
+            </div>
+            <div><label class="field-label">City</label><input id="fCity" class="field" placeholder="Kota / Kabupaten"></div>
+            <div><label class="field-label">Province</label><input id="fProvince" class="field" placeholder="Provinsi"></div>
+            <div><label class="field-label">Customer Source</label><input id="fSource" class="field" placeholder="Direct Sales, Referral..."></div>
+            <div>
+              <label class="field-label">Assigned Staff</label>
+              <input id="fAssignedStaff" list="staffOptionsList" class="field" placeholder="Email / nama staf">
+              <datalist id="staffOptionsList"></datalist>
+            </div>
+            <div class="sm:col-span-2">
+              <label class="field-label">Notes</label>
+              <textarea id="fNotes" class="field !min-h-[42px]" placeholder="Catatan operasional..."></textarea>
+            </div>
+          </div>
+        </div>
+
+        <!-- COMPLETE 80-COLUMN SPREADSHEET SCHEMA TABS -->
+        <div class="border-t border-slate-100 pt-4">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <div class="text-[11.5px] font-bold text-slate-800">3B. Data Lengkap Kolom Sheet (CIFO / SIMAYA / FORTIVA)</div>
+              <div class="text-[10.5px] text-slate-400">Seluruh 80 kolom sheet (ERP, Teknis, IP/ONU, Tanggal, Billing, PIC Keuangan/Teknis, BA/Dokumen) tersinkron dua arah.</div>
+            </div>
+          </div>
+          <div id="customerSheetFieldsTabs" class="flex flex-wrap gap-1.5 mb-3"></div>
+          <div id="customerSheetFieldsBody" class="rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"></div>
+        </div>
+
+        <!-- DATA CENTER, SWITCH, PORT, VLAN & MODE VLAN SECTION -->
+        <div id="customerLocalLoopSection" class="border-t border-indigo-100 pt-4">
+          <div class="rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div class="text-[12px] font-bold text-indigo-950">4. Data Center, Switch, Port, VLAN &amp; Mode VLAN</div>
+                <div id="fcConnSectionSubtitle" class="text-[10.5px] text-indigo-700">Opsional untuk semua pelanggan (wajib minimal 1 interkoneksi untuk tipe Local Loop).</div>
+              </div>
+              <label class="flex items-center gap-2 text-[11px] font-semibold text-indigo-900 cursor-pointer">
+                <input id="fIncludeInlineConn" type="checkbox" onchange="toggleInlineConnFields()">
+                <span>Atur DC / Switch / Port / VLAN di sini</span>
+              </label>
+            </div>
+
+            <div id="inlineConnFields" class="hidden space-y-3 pt-2 border-t border-indigo-100">
+              <input type="hidden" id="fcConnectionId">
+
+              <div id="fcEmptyInventoryBanner" class="hidden rounded-lg border border-amber-200 bg-amber-50 p-3 flex flex-wrap items-center justify-between gap-2">
+                <div class="text-[11px] text-amber-900">
+                  <b>Master Rack / Switch / Port / VLAN belum terisi.</b> Muat sample inventaris awal atau tambahkan di menu Settings → Master Data.
+                </div>
+                <button type="button" class="btn-secondary !py-1 !text-[11px] permission-master-manage" onclick="seedSampleInventoryFromForm()">⚡ Muat Sample Rack/Switch/Port/VLAN</button>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label class="field-label">Data Center</label>
+                  <select id="fcDataCenter" class="field bg-white" onchange="onCascadeSelectChange('fc', 'dc')"><option value="">Pilih Data Center</option></select>
+                </div>
+                <div>
+                  <label class="field-label">Rack</label>
+                  <select id="fcRack" class="field bg-white" disabled onchange="onCascadeSelectChange('fc', 'rack')"><option value="">Pilih Rack</option></select>
+                </div>
+                <div>
+                  <label class="field-label">Switch</label>
+                  <select id="fcSwitch" class="field bg-white" disabled onchange="onCascadeSelectChange('fc', 'switch')"><option value="">Pilih Switch</option></select>
+                </div>
+                <div>
+                  <div class="flex items-center justify-between gap-2 mb-[5px]">
+                    <label class="field-label !mb-0">Port</label>
+                    <div class="flex items-center gap-2">
+                      <button type="button" id="fcToggleCustomPortBtn" class="text-[10.5px] font-semibold text-indigo-700 hover:underline hidden" onclick="toggleInlineCustomPortInput()">Ketik Port Baru</button>
+                      <button type="button" id="fcAddPortInlineBtn" class="text-[10.5px] font-bold text-brand hover:underline permission-master-manage hidden" onclick="openMasterPortModal('', valueOf('fcSwitch'))">＋ Generate Port</button>
+                    </div>
+                  </div>
+                  <select id="fcPort" class="field bg-white" disabled onchange="onInlinePortSelectChange()"><option value="">Pilih Port</option></select>
+                  <div id="fcPortCustomWrap" class="hidden mt-1.5">
+                    <input id="fcPortCustom" class="field bg-white" placeholder="Ketik port client baru, mis. Ethernet1/5" oninput="updateInlineConnSummary()">
+                    <div class="text-[10px] text-indigo-700 mt-0.5">Otomatis terdaftar sebagai <b>Port Arah Client</b> di switch saat menyimpan.</div>
+                  </div>
+                </div>
+              </div>
+
+              <div id="fcSwitchInfoHint" class="hidden text-[10.5px] text-slate-600 bg-white border border-slate-200 rounded-lg px-3 py-2"></div>
+              <div id="fcSwitchPortMap" class="hidden"></div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="field-label">Mode VLAN</label>
+                  <select id="fcVlanMode" class="field bg-white" onchange="renderVlanFieldsForPrefix('fc'); updateInlineConnSummary();">
+                    <option value="">Pilih Mode</option><option>Access</option><option>Trunk</option><option>Hybrid</option><option>QinQ</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">Pilih VLAN (Preset / Master)</label>
+                  <select id="fcVlanPresetSelect" class="field bg-white" disabled onchange="onVlanPresetSelectChange('fc')">
+                    <option value="">— Pilih VLAN dari Switch/Master —</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="field-label">Status Koneksi</label>
+                  <select id="fcConnectionStatus" class="field bg-white">
+                    <option>Active</option>
+                    <option>Pending</option>
+                    <option>Inactive</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div id="fcVlanAccessWrap" class="hidden sm:col-span-2">
+                  <label class="field-label">VLAN ID (1–4094)</label>
+                  <input id="fcVlanId" class="field bg-white" placeholder="Contoh: 210" oninput="updateInlineConnSummary()">
+                </div>
+                <div id="fcVlanTrunkWrap" class="hidden sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div><label class="field-label">Allowed VLANs</label><input id="fcAllowedVlans" class="field bg-white" placeholder="100,210-220" oninput="updateInlineConnSummary()"></div>
+                  <div><label class="field-label">Native VLAN</label><input id="fcNativeVlan" class="field bg-white" placeholder="Opsional" oninput="updateInlineConnSummary()"></div>
+                </div>
+                <div id="fcVlanHybridWrap" class="hidden sm:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div><label id="fcHybridVlanLabel" class="field-label">Untagged VLAN</label><input id="fcHybridVlanId" class="field bg-white" placeholder="210" oninput="updateInlineConnSummary()"></div>
+                  <div><label id="fcHybridAllowedLabel" class="field-label">Tagged VLANs</label><input id="fcHybridAllowedVlans" class="field bg-white" placeholder="100,220" oninput="updateInlineConnSummary()"></div>
+                </div>
+              </div>
+              <div id="fcVlanPolicyChips" class="flex flex-wrap gap-1.5"></div>
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div><label class="field-label">Keterangan Data Center (Auto)</label><input id="fcDescription" class="field bg-white" placeholder="Terbentuk otomatis saat disimpan"></div>
+                <div><label class="field-label">Interconnection Notes</label><input id="fcNotes" class="field bg-white" placeholder="No. cross-connect / catatan"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer flex flex-wrap justify-between items-center gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('customerModal')">Cancel</button>
+        <div class="flex gap-2">
+          <button id="saveDraftCustomerBtn" type="button" class="btn-secondary" onclick="submitCustomer(null, true)">Simpan sebagai Draft</button>
+          <button id="saveCustomerButton" type="submit" class="btn-primary">Simpan Pelanggan</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>

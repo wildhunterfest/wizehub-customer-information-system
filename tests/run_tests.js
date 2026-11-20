@@ -1,0 +1,2604 @@
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const crypto = require('crypto');
+const zlib = require('zlib');
+const assert = require('assert');
+
+const ROOT = path.resolve(__dirname, '..');
+
+function walkFiles(dir, ext, base = dir) {
+  let out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out = out.concat(walkFiles(full, ext, base));
+    } else if (entry.name.endsWith(ext)) {
+      out.push(path.relative(base, full).replace(/\\/g, '/'));
+    }
+  }
+  return out.sort();
+}
+
+// ---- Minimal In-Memory Google Apps Script Simulator ----
+function createGasSandbox() {
+  const sheets = new Map();
+  const scriptCache = new Map();
+  const scriptProps = new Map();
+  const sentEmails = [];
+  const triggers = [];
+  let activeUserEmail = '';
+
+  class MockRange {
+    constructor(sheet, r1, c1, numRows, numCols) {
+      this.sheet = sheet;
+      this.r1 = r1;
+      this.c1 = c1;
+      this.numRows = numRows;
+      this.numCols = numCols;
+    }
+    getSheet() { return this.sheet; }
+    getRow() { return this.r1; }
+    getLastRow() { return this.r1 + this.numRows - 1; }
+    getColumn() { return this.c1; }
+    getLastColumn() { return this.c1 + this.numCols - 1; }
+    getValues() {
+      const out = [];
+      for (let r = 0; r < this.numRows; r++) {
+        const rowArr = this.sheet._rows[this.r1 - 1 + r] || [];
+        const slice = [];
+        for (let c = 0; c < this.numCols; c++) {
+          slice.push(rowArr[this.c1 - 1 + c] !== undefined ? rowArr[this.c1 - 1 + c] : '');
+        }
+        out.push(slice);
+      }
+      return out;
+    }
+    getFormulas() {
+      const out = [];
+      for (let r = 0; r < this.numRows; r++) {
+        const fArr = this.sheet._formulas[this.r1 - 1 + r] || [];
+        const slice = [];
+        for (let c = 0; c < this.numCols; c++) {
+          slice.push(fArr[this.c1 - 1 + c] || '');
+        }
+        out.push(slice);
+      }
+      return out;
+    }
+    setValues(vals) {
+      for (let r = 0; r < vals.length; r++) {
+        const idx = this.r1 - 1 + r;
+        if (!this.sheet._rows[idx]) this.sheet._rows[idx] = [];
+        if (!this.sheet._formulas[idx]) this.sheet._formulas[idx] = [];
+        for (let c = 0; c < vals[r].length; c++) {
+          const val = vals[r][c];
+          if (typeof val === 'string' && val.startsWith('=')) {
+            this.sheet._formulas[idx][this.c1 - 1 + c] = val;
+          } else {
+            this.sheet._formulas[idx][this.c1 - 1 + c] = '';
+            this.sheet._rows[idx][this.c1 - 1 + c] = val;
+          }
+        }
+      }
+      return this;
+    }
+    setFontWeight() { return this; }
+    setBackground() { return this; }
+    setFontColor() { return this; }
+  }
+
+  class MockSheet {
+    constructor(name) {
+      this.name = name;
+      this._rows = [];
+      this._formulas = [];
+      this._frozenRows = 0;
+    }
+    getName() { return this.name; }
+    getLastRow() { return this._rows.length; }
+    getLastColumn() {
+      let max = 0;
+      this._rows.forEach(r => { if (r && r.length > max) max = r.length; });
+      return max;
+    }
+    getRange(r, c, nr = 1, nc = 1) { return new MockRange(this, r, c, nr, nc); }
+    getDataRange() {
+      return new MockRange(this, 1, 1, Math.max(1, this.getLastRow()), Math.max(1, this.getLastColumn()));
+    }
+    setFrozenRows(n) { this._frozenRows = n; }
+    deleteRow(rowNum) {
+      this._rows.splice(rowNum - 1, 1);
+      this._formulas.splice(rowNum - 1, 1);
+    }
+  }
+
+  const mockSpreadsheet = {
+    getUrl: () => 'https://docs.google.com/spreadsheets/d/mock-id/edit',
+    getSheetByName: name => sheets.get(name) || null,
+    insertSheet: name => {
+      const s = new MockSheet(name);
+      sheets.set(name, s);
+      return s;
+    }
+  };
+
+  const sandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    parseInt,
+    parseFloat,
+    isNaN,
+    SpreadsheetApp: {
+      openById: () => mockSpreadsheet,
+      getActiveSpreadsheet: () => mockSpreadsheet,
+      getUi: () => ({
+        createMenu: () => ({ addItem() { return this; }, addToUi() {} }),
+        alert: () => {}
+      })
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: k => scriptCache.has(k) ? scriptCache.get(k) : null,
+        put: (k, v) => scriptCache.set(k, String(v)),
+        remove: k => scriptCache.delete(k),
+        removeAll: ks => ks.forEach(k => scriptCache.delete(k))
+      })
+    },
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: k => scriptProps.has(k) ? scriptProps.get(k) : null,
+        setProperty: (k, v) => scriptProps.set(k, String(v))
+      })
+    },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => true,
+        releaseLock: () => {}
+      })
+    },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+      Charset: { UTF_8: 'UTF_8' },
+      getUuid: () => crypto.randomUUID(),
+      computeDigest: (_alg, text) => {
+        const buf = crypto.createHash('sha256').update(String(text), 'utf8').digest();
+        return Array.from(buf, b => (b > 127 ? b - 256 : b));
+      },
+      newBlob: (data, contentType = 'application/octet-stream', name = '') => {
+        const buf = Array.isArray(data)
+          ? Buffer.from(data.map(b => (b < 0 ? b + 256 : b)))
+          : Buffer.from(String(data || ''), 'utf8');
+        return {
+          getBytes: () => Array.from(buf, b => (b > 127 ? b - 256 : b)),
+          getDataAsString: () => buf.toString('utf8'),
+          getContentType: () => contentType,
+          getName: () => name,
+          _buf: buf
+        };
+      },
+      gzip: blob => {
+        const srcBuf = blob._buf || Buffer.from(blob.getBytes().map(b => (b < 0 ? b + 256 : b)));
+        const gzBuf = zlib.gzipSync(srcBuf);
+        return {
+          getBytes: () => Array.from(gzBuf, b => (b > 127 ? b - 256 : b)),
+          _buf: gzBuf
+        };
+      }
+    },
+    Session: {
+      getActiveUser: () => ({ getEmail: () => activeUserEmail }),
+      getEffectiveUser: () => ({ getEmail: () => 'deployer@company.local' })
+    },
+    MailApp: {
+      sendEmail: opts => sentEmails.push(opts)
+    },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.map(fn => ({ getHandlerFunction: () => fn })),
+      newTrigger: fn => ({
+        timeBased: () => ({
+          everyDays: () => ({
+            atHour: () => ({
+              create: () => triggers.push(fn)
+            })
+          }),
+          everyMinutes: () => ({
+            create: () => triggers.push(fn)
+          })
+        }),
+        forSpreadsheet: () => ({
+          onEdit: () => ({
+            create: () => triggers.push(fn)
+          })
+        })
+      })
+    },
+    HtmlService: {
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+      createTemplateFromFile: () => ({
+        evaluate: () => ({
+          setTitle() { return this; },
+          setXFrameOptionsMode() { return this; },
+          addMetaTag() { return this; }
+        })
+      }),
+      createHtmlOutputFromFile: () => ({ getContent: () => '' })
+    },
+    _setActiveUserEmail: e => { activeUserEmail = e; },
+    _getSentEmails: () => sentEmails,
+    _getSheets: () => sheets,
+    _getSpreadsheet: () => mockSpreadsheet
+  };
+
+  vm.createContext(sandbox);
+
+  const claspPath = fs.existsSync(path.join(ROOT, '.clasp.json'))
+    ? path.join(ROOT, '.clasp.json')
+    : path.join(ROOT, '.clasp.example.json');
+  const claspCfg = JSON.parse(fs.readFileSync(claspPath, 'utf8'));
+  const srcDir = path.resolve(ROOT, claspCfg.rootDir || '.');
+  const allJsFromRoot = walkFiles(srcDir, '.js', ROOT);
+  const pushOrder = (claspCfg.filePushOrder || []).map(p => p.replace(/\\/g, '/'));
+  // Exclude confidential local secret/seed files so tests run identically on clean clones with pure dummy data
+  const ordered = [
+    ...pushOrder.filter(f => allJsFromRoot.includes(f)),
+    ...allJsFromRoot.filter(f => !pushOrder.includes(f))
+  ].filter(f => !/(?:LocalSecrets\.local|SeedData)\.js$/i.test(f));
+
+  ordered.forEach(file => {
+    const code = fs.readFileSync(path.join(ROOT, file), 'utf8');
+    vm.runInContext(code, sandbox, { filename: file });
+  });
+
+  installDummyTestSeeds(sandbox);
+  return sandbox;
+}
+
+function installDummyTestSeeds(sandbox) {
+  const dummySeedScript = `
+    var LOCAL_SECRET_OVERRIDES = {
+      SPREADSHEET_ID: "MOCK_DEMO_SPREADSHEET_ID",
+      BUNDLING_SPREADSHEET_ID: "MOCK_DEMO_BUNDLING_ID"
+    };
+    if (typeof CONFIG !== "undefined" && !CONFIG.SPREADSHEET_ID) {
+      CONFIG.SPREADSHEET_ID = LOCAL_SECRET_OVERRIDES.SPREADSHEET_ID;
+    }
+    var BUNDLING_SEED_ROWS = [
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/001", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A1", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A1)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 1", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/002", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A2", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A2)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 2", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/003", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A3", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A3)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 3", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/004", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A4", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A4)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 4", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/005", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A5", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A5)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 5", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/006", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A6", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A6)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 6", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/007", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A7", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A7)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 7", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/008", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A8", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A8)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 8", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/009", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A9", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A9)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 9", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/010", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A10", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A10)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 10", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/011", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A11", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A11)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 11", "400000", "Active"],
+      ["CIFO", "01_CF-ALPHA", "FB-DM/0126/012", "PT Demo MultiSite Alpha", "DM-AL-01", "Site Demo A12", "100 Mbps", "Localloop Metro E 100 Mbps (Site Demo A12)", "", "", "", "", "", "", "2026-01-10", "2027-01-09", "Jl. Contoh Raya No. 12", "400000", "Active"],
+      ["SIMAYA", "02_SMY-RETAIL", "FB-DM/0226/001", "PT Demo Retail Bersama", "DM-RB-00", "60 Site", "100 Mbps", "Bundling Summary Row", "", "", "", "", "", "", "2026-02-01", "2027-01-31", "Jl. Simulasi Induk", "0", "Inactive"],
+      ["SIMAYA", "02_SMY-RETAIL", "FB-DM/0226/002", "PT Demo Retail Bersama", "DM-RB-01", "Cabang Demo 1", "50 Mbps", "Retail Branch 1", "", "", "", "", "", "", "2026-02-01", "2027-01-31", "Jl. Simulasi 1", "1000000", "Active"],
+      ["SIMAYA", "02_SMY-RETAIL", "FB-DM/0226/003", "PT Demo Retail Bersama", "DM-RB-02", "Cabang Demo 2", "50 Mbps", "Retail Branch 2", "", "", "", "", "", "", "2026-02-01", "2027-01-31", "Jl. Simulasi 2", "1000000", "Active"],
+      ["SIMAYA", "02_SMY-RETAIL", "FB-DM/0226/004", "PT Demo Retail Bersama", "DM-RB-03", "Cabang Demo 3", "50 Mbps", "Retail Branch 3", "", "", "", "", "", "", "2026-02-01", "2027-01-31", "Jl. Simulasi 3", "1000000", "Active"],
+      ["CIFO", "03_CF-SHARED", "FB-DM/0326/001", "PT Demo Shared Coalesce", "DM-SC-01", "Shared North", "200 Mbps", "Metro E North", "", "", "", "", "", "", "2026-03-01", "2027-02-28", "Jl. Uji Utara", "750000", "Active"],
+      ["SIMAYA", "03_CF-SHARED", "FB-DM/0326/002", "PT Demo Shared Coalesce", "DM-SC-02", "Shared South", "200 Mbps", "Metro E South", "", "", "", "", "", "", "2026-03-01", "2027-02-28", "Jl. Uji Selatan", "750000", "Active"],
+      ["CIFO", "04_CF-TERM", "FB-DM/0426/001", "PT Demo Archive Circuit", "DM-AC-01", "Archive Site 1", "100 Mbps", "Old Circuit 1", "", "", "", "", "", "", "2025-01-01", "2026-01-01", "Jl. Lama 1", "500000", "Terminate"],
+      ["CIFO", "04_CF-TERM", "FB-DM/0426/002", "PT Demo Archive Circuit", "DM-AC-02", "Archive Site 2", "100 Mbps", "Old Circuit 2", "", "", "", "", "", "", "2025-01-01", "2026-01-01", "Jl. Lama 2", "500000", "Terminate"],
+      ["CIFO", "04_CF-TERM", "FB-DM/0426/003", "PT Demo Archive Circuit", "DM-AC-03", "Archive Site 3", "100 Mbps", "Old Circuit 3", "", "", "", "", "", "", "2025-01-01", "2026-01-01", "Jl. Lama 3", "500000", "Terminate"],
+      ["CIFO", "04_CF-TERM", "FB-DM/0426/004", "PT Demo Archive Circuit", "DM-AC-04", "Archive Site 4", "100 Mbps", "Old Circuit 4", "", "", "", "", "", "", "2025-01-01", "2026-01-01", "Jl. Lama 4", "500000", "Terminate"]
+    ];
+    function getBundlingSeedRecords_() {
+      return BUNDLING_SEED_ROWS.map(function(r, idx) {
+        return {
+          rowIndex: idx + 1, sourceSheet: r[0], sourceTab: r[1], noFb: r[2], companyName: r[3],
+          externalCustomerId: r[4], siteName: r[5], bandwidth: r[6], serviceName: r[7],
+          techClientName: r[8], siteByOlt: r[9], snOnu: r[10], techService: r[11],
+          ipAddress: r[12], additionalIp: r[13], startDate: r[14], endDate: r[15],
+          installAddress: r[16], priceExcPpn: formatRupiah_(r[17]), siteStatus: r[18]
+        };
+      });
+    }
+    var LOCAL_LOOP_CSV_SEED_LINES = [
+      'No,PERUSAHAAN,Site,Layanan,Data Center/POP,Switch,Port,Data Center pasangan,Switch pasangan,Port Switch pasangan,Vlan,Mode Vlan,Keterangan',
+      '1,PT Demo Link Satu,,Localloop Metro E 300 Mbps,DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,1,-,-,-,68,QinQ,',
+      '2,PT Demo Link Dua,,Localloop Metro E 1 Gbps,DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,16,-,-,-,3921,QinQ,',
+      '3,PT Demo Paired Fiber,,Localloop Metro E 10 Gbps,DC-DEMO-ALPHA,SW-ARISTA-100G-DEMO,"21/1,",DC-DEMO-BETA,SW-RUIJIE-BETA-DEMO,0/33,3918,QinQ,',
+      '4,PT Contoh QinQ Network,,Localloop Metro E 10 Mbps,DC-DEMO-EPSILON,SW-QFX5200-DEMO-B,et-0/0/28,DC-DEMO-GAMMA,SW-QFX5200-DEMO-01,et-0/0/24,3904,QinQ,',
+      '5,PT Demo Maju Backhaul,,Localloop Metro E 10 Gbps,DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,15,-,-,-,3921,QinQ,',
+      '6,PT Demo Sibling Net,Site Main,Localloop Metro E 1 Gbps (Site Main),DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,14,-,-,-,3065,QinQ,',
+      ',,Site Cabang 1,Localloop Metro E 1 Gbps (Site Cabang 1),DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,,,,,3061,QinQ,',
+      ',,Site Cabang 2,Localloop Metro E 2 Gbps (Site Cabang 2),DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,,,,,3060,QinQ,',
+      '7,PT Demo MultiSite Alpha,,Localloop Metro E 500 Mbps,DC-DEMO-BETA,SW-RUIJIE-BETA-DEMO,12,-,-,-,"371,2105,371,2120,2121",Trunk,',
+      '8,PT Demo FiberNet Sample,,Localloop Metro E 4000 Mbps,DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,9,-,-,-,3908,QinQ,',
+      '9,PT Demo Trunk Link,,Localloop Metro E 1 Gbps,DC-DEMO-ALPHA,SW-ARISTA-DEMO-05,6,-,-,-,"3905",QinQ,',
+      '10,PT Demo LongVlan Corp,,Localloop Metro E 1 Gbps,DC-DEMO-BETA,SW-RUIJIE-BETA-DEMO,10,-,-,-,"818,819,821,822,827,829,830,831,834,835,836,837,1400,3301,3302,3303,3304,3305,3309,3310",Trunk,',
+      '11,PT Demo Access Beta,,Localloop Metro E 100 Mbps,DC-DEMO-ALPHA,SW-RUIJIE-DEMO-01,20,-,-,-,"250-251,253-260",Trunk,',
+      '12,PT Demo DualVlan Tiga,,Localloop Metro E 100 Mbps,DC-DEMO-ALPHA,SW-RUIJIE-DEMO-01,24,-,-,-,"300,1500",Trunk,',
+      '13,PT Demo Reserve Switch,,Localloop Metro E 100 Mbps,DC-DEMO-DELTA,SW-ARISTA-DEMO-04,3,-,-,-,510,Access,',
+      '14,PT Demo Terminated Net,,Localloop Terminated,DC-DEMO-BETA,SW-RUIJIE-BETA-DEMO,8,-,-,-,990,Access,Terminated'
+    ];
+    function getLocalLoopSeedCsvText_() { return LOCAL_LOOP_CSV_SEED_LINES.join("\\n"); }
+    function getPrimarySwitchCliSeedText_() { return ""; }
+    function getSecondarySwitchCliSeedText_() { return ""; }
+  `;
+  vm.runInContext(dummySeedScript, sandbox, { filename: 'dummy_seeds.vm.js' });
+}
+
+function runTests() {
+  console.log('1. Checking Scripts.html JS syntax...');
+  const claspPath = fs.existsSync(path.join(ROOT, '.clasp.json'))
+    ? path.join(ROOT, '.clasp.json')
+    : path.join(ROOT, '.clasp.example.json');
+  const claspCfg = JSON.parse(fs.readFileSync(claspPath, 'utf8'));
+  const srcDir = path.resolve(ROOT, claspCfg.rootDir || '.');
+  const scriptsHtml = fs.readFileSync(path.join(srcDir, 'frontend', 'Scripts.html'), 'utf8');
+  const scriptBody = scriptsHtml.replace(/^<script>/, '').replace(/<\/script>\s*$/, '');
+  new Function(scriptBody);
+  console.log('   OK: Scripts.html syntax valid.');
+
+  console.log('2. Loading GAS backend files & verifying auto-setup on apiGetAuthState()...');
+  const gas = createGasSandbox();
+  // Opening the Web App on a blank spreadsheet should auto-initialize all 16 schema sheets & auto-enter as Super Admin without password
+  const authState = gas.apiGetAuthState('');
+  assert.strictEqual(gas._getSheets().size, 16, 'apiGetAuthState() should auto-create all 16 sheets');
+  assert.ok(gas._getSheets().has('PENGATURAN'), 'PENGATURAN sheet must exist after auto-init');
+  assert.ok(gas._getSheets().has('PELANGGAN_SITES'), 'PELANGGAN_SITES sheet must exist after auto-init');
+  assert.strictEqual(authState.needsBootstrap, false);
+  assert.strictEqual(authState.authenticated, true);
+  assert.strictEqual(authState.authMethod, 'AUTO_DEFAULT');
+  assert.strictEqual(authState.user.role, 'Super Admin');
+  assert.ok(authState.sessionToken);
+  assert.ok(Array.isArray(authState.operators) && authState.operators.length >= 1);
+
+  // Calling setupDatabase() again must remain idempotent
+  const dbRes = gas.setupDatabase();
+  assert.strictEqual(dbRes.success, true);
+  assert.strictEqual(dbRes.sheets.length, 16, 'Should report all 16 sheets');
+
+  console.log('3. Testing Passwordless Auto-Entry, Operator Switching & RBAC...');
+  const superToken = authState.sessionToken;
+
+  // Create Admin, Staff, Viewer without password
+  gas.apiSaveUser(superToken, { name: 'Admin Satu', email: 'admin@company.local', role: 'Admin', status: 'Active' });
+  gas.apiSaveUser(superToken, { name: 'Staff Scoped', email: 'staff@company.local', role: 'Staff', status: 'Active', permissionsObj: { scope: 'assigned' } });
+  gas.apiSaveUser(superToken, { name: 'Viewer Satu', email: 'viewer@company.local', role: 'Viewer', status: 'Active' });
+  gas.apiSaveUser(superToken, { name: 'Inactive User', email: 'inactive@company.local', role: 'Viewer', status: 'Inactive' });
+
+  // Switching to inactive operator must fail
+  assert.throws(() => gas.apiSwitchOperator(superToken, 'inactive@company.local'), /tidak ditemukan|Inactive/i);
+
+  const adminToken = gas.apiSwitchOperator(superToken, 'admin@company.local').sessionToken;
+  const staffToken = gas.apiSwitchOperator(superToken, 'staff@company.local').sessionToken;
+  const viewerToken = gas.apiSwitchOperator(superToken, 'viewer@company.local').sessionToken;
+  assert.ok(adminToken && staffToken && viewerToken);
+
+  // RBAC checks
+  assert.throws(() => gas.apiAddCustomer(viewerToken, { customerName: 'Test', customerType: 'Corporate' }), /Akses ditolak/);
+  assert.throws(() => gas.apiSaveUser(adminToken, { name: 'X', email: 'x@x.com', role: 'Viewer' }), /Akses ditolak/);
+  assert.throws(() => gas.apiDeleteCustomer(staffToken, 'CUS-0001'), /Akses ditolak/);
+
+  // Switching back to default Super Admin works without parameters
+  const resetSuper = gas.apiSwitchOperator(viewerToken, '');
+  assert.strictEqual(resetSuper.user.role, 'Super Admin');
+
+  console.log('4. Testing Master Data & Sample Inventory + Management IP Masking...');
+  gas.apiSeedSampleInventory(adminToken);
+  const viewerInv = gas.apiGetInventoryOverview(viewerToken);
+  assert.strictEqual(viewerInv.switches[0].MANAGEMENT_IP, 'Restricted', 'Viewer must not see Management IP');
+  const adminInv = gas.apiGetInventoryOverview(adminToken);
+  assert.strictEqual(adminInv.switches[0].MANAGEMENT_IP, '10.10.1.10', 'Admin should see Management IP');
+
+  console.log('5. Testing Customer CRUD, Drafts, Duplicates & Validation...');
+  // Bad email rejected
+  const badEmail = gas.apiAddCustomer(adminToken, { customerName: 'PT Bad Email', customerType: 'Corporate', email: 'not-an-email' });
+  assert.strictEqual(badEmail.validationFailed, true);
+
+  // Draft allowed incomplete
+  const draftRes = gas.apiAddCustomer(adminToken, { customerName: 'PT Draft Corp', customerType: 'Corporate', saveAsDraft: true });
+  assert.strictEqual(draftRes.success, true);
+  assert.strictEqual(draftRes.completenessStatus, 'Incomplete');
+
+  // Complete non-local loop customer
+  const corpRes = gas.apiAddCustomer(adminToken, {
+    customerName: 'PT Maju Jaya',
+    companyName: 'PT Maju Jaya Tbk',
+    customerType: 'Corporate',
+    phone: '081234567890',
+    email: 'ops@majujaya.co.id',
+    assignedStaff: 'staff@company.local'
+  });
+  assert.strictEqual(corpRes.success, true);
+  assert.strictEqual(corpRes.completenessStatus, 'Complete');
+
+  // Duplicate detection
+  const dupRes = gas.apiAddCustomer(adminToken, {
+    customerName: 'PT Maju Cabang',
+    customerType: 'Corporate',
+    phone: '081234567890'
+  });
+  assert.strictEqual(dupRes.requiresDuplicateConfirm, true);
+  assert.strictEqual(dupRes.duplicates.length, 1);
+
+  // Staff scope check: staff@company.local can see PT Maju Jaya (assigned), NOT PT Draft Corp
+  const staffList = gas.apiGetCustomers(staffToken, {});
+  assert.strictEqual(staffList.total, 1);
+  assert.strictEqual(staffList.items[0].CUSTOMER_ID, corpRes.customerId);
+
+  console.log('6. Testing Local Loop Interconnections, VLAN Rules & Port Conflicts...');
+  const llCust1 = gas.apiAddCustomer(adminToken, {
+    customerName: 'PT Local Loop Satu',
+    customerType: 'Local Loop',
+    phone: '081299990001'
+  });
+  // Local Loop without interconnection must be Incomplete
+  assert.strictEqual(llCust1.completenessStatus, 'Incomplete');
+
+  const llCust2 = gas.apiAddCustomer(adminToken, {
+    customerName: 'PT Local Loop Dua',
+    customerType: 'Local Loop',
+    phone: '081299990002'
+  });
+
+  // Invalid hierarchy (DC-BETA with RCK-0001 which belongs to DC-ALPHA)
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust1.customerId,
+    dataCenterId: 'DC-BETA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0001',
+    vlanMode: 'Access',
+    vlanId: '210'
+  }), /tidak berada di Data Center/);
+
+  // Reserved VLAN 1 blocked
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust1.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0001',
+    vlanMode: 'Access',
+    vlanId: '1'
+  }), /dicadangkan/);
+
+  // Hybrid on SW-0003 (SUPPORTS_HYBRID = false) blocked
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust1.customerId,
+    dataCenterId: 'DC-GAMMA',
+    rackId: 'RCK-0003',
+    switchId: 'SW-0003',
+    portId: 'PRT-0004',
+    vlanMode: 'Hybrid',
+    vlanId: '410',
+    allowedVlans: '410'
+  }), /Hybrid tidak diizinkan/);
+
+  // Valid Access connection on shared port PRT-0001 with VLAN 210
+  const con1 = gas.apiAddInterconnection(adminToken, {
+    customerId: llCust1.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0001',
+    vlanMode: 'Access',
+    vlanId: '210'
+  });
+  assert.strictEqual(con1.success, true);
+
+  // Now llCust1 must be Complete and its open issue resolved!
+  const ll1Detail = gas.apiGetCustomerDetail(adminToken, llCust1.customerId);
+  assert.strictEqual(ll1Detail.customer.COMPLETENESS_STATUS, 'Complete');
+  assert.ok(ll1Detail.interconnections[0].KETERANGAN_DATA_CENTER.includes('DC-ALPHA / RACK-A-01 / SW-ALPHA-CORE-01 / Ethernet1/24 / VLAN 210 / Access'));
+
+  // Shared port conflict with VLAN 210 in range must be blocked
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0001',
+    vlanMode: 'Trunk',
+    allowedVlans: '205-215'
+  }), /Konflik VLAN/);
+
+  // Non-overlapping VLAN 211 on same shared port succeeds!
+  const con2 = gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0001',
+    vlanMode: 'Access',
+    vlanId: '211'
+  });
+  assert.strictEqual(con2.success, true);
+
+  // Dedicated port PRT-0002 accepts 1 customer and blocks 2nd
+  gas.apiAddInterconnection(adminToken, {
+    customerId: llCust1.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0002',
+    vlanMode: 'Access',
+    vlanId: '210'
+  });
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0002',
+    vlanMode: 'Access',
+    vlanId: '211'
+  }), /Dedicated/);
+
+  // QinQ VLAN Mode tests (SW-0002 / Shared PRT-0003)
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-BETA',
+    rackId: 'RCK-0002',
+    switchId: 'SW-0002',
+    portId: 'PRT-0003',
+    vlanMode: 'QinQ',
+    vlanId: '',
+    allowedVlans: '100'
+  }), /S-VLAN.*wajib/);
+
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-BETA',
+    rackId: 'RCK-0002',
+    switchId: 'SW-0002',
+    portId: 'PRT-0003',
+    vlanMode: 'QinQ',
+    vlanId: '310',
+    allowedVlans: '5000'
+  }), /C-VLAN/);
+
+  const qinq1 = gas.apiAddInterconnection(adminToken, {
+    customerId: corpRes.customerId,
+    dataCenterId: 'DC-BETA',
+    rackId: 'RCK-0002',
+    switchId: 'SW-0002',
+    portId: 'PRT-0003',
+    vlanMode: 'QinQ',
+    vlanId: '310',
+    allowedVlans: '100-110'
+  });
+  assert.strictEqual(qinq1.success, true);
+
+  const qinqRows = gas.apiGetInterconnections(adminToken, { vlanMode: 'QinQ' });
+  assert.strictEqual(qinqRows.length, 1);
+  assert.ok(qinqRows[0].KETERANGAN_DATA_CENTER.includes('S-VLAN 310 / C-VLAN 100-110 / QinQ'));
+
+  // Same S-VLAN 310 on shared PRT-0003 must conflict even with different C-VLAN
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-BETA',
+    rackId: 'RCK-0002',
+    switchId: 'SW-0002',
+    portId: 'PRT-0003',
+    vlanMode: 'QinQ',
+    vlanId: '310',
+    allowedVlans: '200'
+  }), /Konflik VLAN/);
+
+  // Different S-VLAN 311 with overlapping inner C-VLAN 100-110 succeeds on same shared port
+  gas.apiSaveVlanPolicy(adminToken, { switchId: 'SW-0002', vlanId: '311', vlanName: 'BETA-QINQ-311', modeAllowed: 'QinQ', status: 'Active' });
+  const qinq2 = gas.apiAddInterconnection(adminToken, {
+    customerId: llCust2.customerId,
+    dataCenterId: 'DC-BETA',
+    rackId: 'RCK-0002',
+    switchId: 'SW-0002',
+    portId: 'PRT-0003',
+    vlanMode: 'QinQ',
+    vlanId: '311',
+    allowedVlans: '100-110'
+  });
+  assert.strictEqual(qinq2.success, true);
+
+  // Verify VLP-0002 (Access,Trunk only on VLAN 211) blocks QinQ on VLAN 211
+  assert.throws(() => gas.apiAddInterconnection(adminToken, {
+    customerId: corpRes.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: 'SW-0001',
+    portId: 'PRT-0001',
+    vlanMode: 'QinQ',
+    vlanId: '211',
+    allowedVlans: '100'
+  }), /hanya diizinkan untuk mode/);
+
+  console.log('7. Testing Type Change Confirmation & History Preservation...');
+  const typeChangePrompt = gas.apiUpdateCustomer(adminToken, llCust1.customerId, { customerType: 'Corporate' });
+  assert.strictEqual(typeChangePrompt.requiresTypeChangeConfirm, true);
+  const typeChangeOk = gas.apiUpdateCustomer(adminToken, llCust1.customerId, { customerType: 'Corporate', confirmTypeChange: true });
+  assert.strictEqual(typeChangeOk.success, true);
+  const afterTypeChange = gas.apiGetCustomerDetail(adminToken, llCust1.customerId);
+  assert.strictEqual(afterTypeChange.interconnections.length, 2, 'Interconnection history must be preserved!');
+
+  console.log('8. Testing Periodic Validation, Deduplication, Needs Review, Interactions, CSV Import/Export...');
+  const valRun1 = gas.runPeriodicValidation();
+  const notifCountAfterRun1 = gas.apiGetNotifications(adminToken, false).length;
+  gas.runPeriodicValidation();
+  const notifCountAfterRun2 = gas.apiGetNotifications(adminToken, false).length;
+  assert.strictEqual(notifCountAfterRun2, notifCountAfterRun1, 'Notifications must be deduplicated across periodic scans');
+
+  // Needs Review flag & resolve
+  const nr = gas.apiFlagCustomerNeedsReview(adminToken, corpRes.customerId, 'Cek ulang alamat');
+  assert.strictEqual(gas.apiGetCustomerDetail(adminToken, corpRes.customerId).customer.COMPLETENESS_STATUS, 'Needs Review');
+  gas.apiResolveIssue(adminToken, nr.issueId, 'Alamat sudah valid');
+  assert.strictEqual(gas.apiGetCustomerDetail(adminToken, corpRes.customerId).customer.COMPLETENESS_STATUS, 'Complete');
+
+  // Interactions
+  gas.apiSaveInteraction(staffToken, { customerId: corpRes.customerId, channel: 'Phone', summary: 'Follow up kontrak' });
+  assert.strictEqual(gas.apiGetCustomerDetail(staffToken, corpRes.customerId).interactions.length, 1);
+
+  // CSV Import & Export
+  const csvSample = 'CUSTOMER_NAME,CUSTOMER_TYPE,PHONE,EMAIL\nPT Import Baru,Enterprise,081311112222,imp@baru.co.id\nPT Invalid Email,Corporate,0813,bad-email';
+  const prev = gas.apiPreviewCustomerImport(adminToken, csvSample);
+  assert.strictEqual(prev.readyCount, 1);
+  assert.strictEqual(prev.invalidCount, 1);
+  const comm = gas.apiCommitCustomerImport(adminToken, csvSample, true);
+  assert.strictEqual(comm.importedCount, 1);
+  assert.strictEqual(comm.skippedCount, 1);
+
+  const exp = gas.apiExportReportCsv(adminToken, 'interconnections', {});
+  assert.ok(exp.csvContent.includes('SW-ALPHA-CORE-01'));
+
+  // Impact check on deactivating Data Center & cascading invalidation
+  const dcImpact = gas.apiSaveDataCenter(adminToken, { dcId: 'DC-ALPHA', dcCode: 'DC-ALPHA', dcName: 'Data Center Alpha', status: 'Inactive' });
+  assert.strictEqual(dcImpact.requiresConfirmation, true);
+  gas.apiSaveDataCenter(adminToken, { dcId: 'DC-ALPHA', dcCode: 'DC-ALPHA', dcName: 'Data Center Alpha', status: 'Inactive', confirmImpact: true });
+  assert.strictEqual(gas.apiGetCustomerDetail(adminToken, llCust2.customerId).customer.COMPLETENESS_STATUS, 'Invalid');
+
+  // Permanent Delete by Super Admin
+  assert.throws(() => gas.apiPermanentDeleteCustomer(adminToken, draftRes.customerId, 'DELETE ' + draftRes.customerId, 'Cleanup'), /Akses ditolak/);
+  assert.throws(() => gas.apiPermanentDeleteCustomer(superToken, draftRes.customerId, 'WRONG', 'Cleanup'), /Konfirmasi tidak cocok/);
+  const permRes = gas.apiPermanentDeleteCustomer(superToken, draftRes.customerId, 'DELETE ' + draftRes.customerId, 'Test data cleanup');
+  assert.strictEqual(permRes.success, true);
+
+  console.log('9. Testing Email Digest & Audit Logs...');
+  gas.apiSaveSystemSettings(superToken, [
+    { key: 'EMAIL_DIGEST_ENABLED', value: 'true' },
+    { key: 'EMAIL_DIGEST_RECIPIENTS', value: 'noc@company.local' }
+  ]);
+  const digestRes = gas.sendDailyEmailDigest();
+  assert.strictEqual(digestRes.success, true);
+  assert.strictEqual(gas._getSentEmails().length, 1);
+
+  const auditRes = gas.apiGetAuditLogs(adminToken, { page: 1, pageSize: 20 });
+  assert.ok(auditRes.total > 10);
+
+  console.log('10. Testing Multi-Sheet Two-Way Sync (CIFO, SIMAYA, FORTIVA, ~80 Cols, Formulas, onEdit)...');
+  const syncGas = createGasSandbox();
+  const ssSync = syncGas._getSpreadsheet();
+  const cifoHeaders = [
+    'ID Pelanggan', 'Nama Sales', 'Customer Care', 'Bulan', 'Tahun', 'No FB', 'Brand', 'Kode',
+    'Ceklis ERP', 'Ceklis Loyalty', 'PERUSAHAAN', 'CUSTOMER ID', 'FB ERP', 'CID ERP', 'SID ERP',
+    'SITE ID', 'Site ID Lama', 'Segmen', 'Segmen Tes', 'Layanan', 'Bandwidth',
+    'Penyesuaian Jaringan & Billing', 'Site', 'Layanan', 'Nama by Teknis', 'Site by OLT',
+    'SN ONU', 'Layanan by Teknis', 'IP Address', 'IP Address Tambahan', 'Cabang',
+    'Tanggal Input', 'Tanggal Masuk', 'Tanggal Keluar', 'Tanggal sekarang', 'Jatuh Tempo',
+    'Status Berlangganan', 'Tanggal Berhenti Berlangganan', 'BA Dismantle', 'Alasan Berhenti Berlangganan',
+    'Harga sebelum PPN', 'Pajak', 'Harga Setelah PPN', 'Biaya Registrasi', 'Kontrak', 'Nama PIC',
+    'E-Mail Pelanggan', 'Jabatan', 'No HP', 'No Telepon', 'PIC Keuangan', 'No Hp \n PIC Keuangan',
+    'Email PIC Keuangan', 'PIC Teknis', 'No HP PIC Teknis', 'email PIC Teknis', 'NO KTP Pelanggan',
+    'NPWP Pelanggan', 'Grade', 'Alamat \n Invoice', 'Alamat Pemasangan', 'Tahun Kontrak',
+    'status kontrak', 'BAA', 'Link', 'BAI', 'BA UPGRADE / DOWNGRADE', 'PKS', 'KBI', 'FB KONTRAK',
+    'OTA', 'Localloop', 'Co Location', 'compliment', 'Public area', 'Keterangan Kontrak',
+    'Keterangan', 'Dokumen', 'Status Penarikan', 'Detail Perangkat'
+  ];
+
+  // Pre-seed CIFO (row 1 header, row 2 customer with formula in Pajak col 42 & dual Layanan)
+  const cifoSheet = ssSync.insertSheet('CIFO');
+  const cifoRow = new Array(cifoHeaders.length).fill('');
+  cifoRow[0] = 'CIFO-001';
+  cifoRow[1] = 'Sales Budi';
+  cifoRow[6] = 'CIFO';
+  cifoRow[8] = true;
+  cifoRow[10] = 'PT Alpha Indo';
+  cifoRow[13] = 'CID-8899';
+  cifoRow[17] = 'Enterprise';
+  cifoRow[19] = 'Metro-E 1G';        // Layanan (#1)
+  cifoRow[20] = '100 Mbps';
+  cifoRow[22] = 'Site Sudirman';
+  cifoRow[23] = 'FO Dedicated';      // Layanan (#2 -> LAYANAN_SITE)
+  cifoRow[26] = 'ZTEG123456';
+  cifoRow[28] = '203.0.113.30';
+  cifoRow[30] = 'Jakarta';
+  cifoRow[32] = new Date(Date.UTC(2026, 0, 15));
+  cifoRow[36] = 'Aktif';
+  cifoRow[40] = 1000000;
+  cifoRow[41] = 110000;              // Evaluated value from formula '=1000000*0.11'
+  cifoRow[42] = 1110000;
+  cifoRow[45] = 'Pak Hendra';
+  cifoRow[46] = 'hendra@alpha.co.id';
+  cifoRow[48] = '0812000111';
+  cifoRow[51] = '0812999888';        // No Hp \n PIC Keuangan
+  cifoRow[59] = 'Jl. Invoice 1';     // Alamat \n Invoice
+  cifoRow[60] = 'Jl. Sudirman Kav 10';
+  cifoRow[62] = 'Aktif';
+  cifoRow[71] = 'Ya';                // Localloop
+  cifoSheet.getRange(1, 1, 2, cifoHeaders.length).setValues([cifoHeaders, cifoRow]);
+  cifoSheet._formulas[1] = new Array(cifoHeaders.length).fill('');
+  cifoSheet._formulas[1][41] = '=AO2*0.11';
+
+  // Pre-seed SIMAYA (banner row 1, header on row 2 -> tests dynamic header row detection)
+  const simayaSheet = ssSync.insertSheet('SIMAYA');
+  const simayaHeader = ['ID Pelanggan', 'PERUSAHAAN', 'Brand', 'Segmen', 'Layanan', 'Bandwidth', 'Cabang', 'No HP', 'E-Mail Pelanggan', 'Status Berlangganan'];
+  simayaSheet.getRange(1, 1, 3, simayaHeader.length).setValues([
+    ['REKAP PELANGGAN SIMAYA 2026', '', '', '', '', '', '', '', '', ''],
+    simayaHeader,
+    ['SIM-009', 'CV Simaya Karya', 'SIMAYA', 'Corporate', 'Dedicated 50M', '50 Mbps', 'Bandung', '0813555000', 'it@simaya.id', 'Aktif']
+  ]);
+
+  // Pre-seed FORTIVA (row 1 header, row 2 customer)
+  const fortivaSheet = ssSync.insertSheet('FORTIVA');
+  fortivaSheet.getRange(1, 1, 2, simayaHeader.length).setValues([
+    simayaHeader,
+    ['FTV-007', 'PT Fortiva Solusi', 'FORTIVA', 'ISP', 'IX + IIX', '200 Mbps', 'Surabaya', '081777888999', 'noc@fortiva.net', 'Prospect']
+  ]);
+
+  // Opening Web App on blank MASTER_PELANGGAN triggers initial schema creation + auto-sync of CIFO/SIMAYA/FORTIVA + auto-entry without password!
+  const syncAuth = syncGas.apiGetAuthState('');
+  assert.strictEqual(syncAuth.authenticated, true);
+  assert.strictEqual(syncAuth.sheetGroups.length, 6, 'apiGetAuthState should expose 6 field groups');
+  assert.ok(syncAuth.sheetSchema.length >= 75, 'apiGetAuthState should expose full ~80-column schema');
+  const syncToken = syncAuth.sessionToken;
+
+  const syncStatus = syncGas.apiGetSyncStatus(syncToken);
+  assert.strictEqual(syncStatus.counts.CIFO, 1);
+  assert.strictEqual(syncStatus.counts.SIMAYA, 1);
+  assert.strictEqual(syncStatus.counts.FORTIVA, 1);
+  assert.strictEqual(syncStatus.counts.TOTAL, 3);
+
+  // Verify source filters and deep search across sheet fields (CID ERP, IP Address, SN ONU)
+  const byCifo = syncGas.apiGetCustomers(syncToken, { sourceSheet: 'CIFO', page: 1, pageSize: 20 });
+  assert.strictEqual(byCifo.total, 1);
+  assert.strictEqual(byCifo.items[0].CUSTOMER_TYPE, 'Local Loop');
+  assert.strictEqual(byCifo.items[0].CID_ERP, undefined);
+  assert.strictEqual(byCifo.items[0].IP_ADDRESS, '203.0.113.30');
+
+  const deepSearch = syncGas.apiGetCustomers(syncToken, { search: 'CID-8899', page: 1, pageSize: 20 });
+  assert.strictEqual(deepSearch.total, 1, 'Search must match CID ERP inside EXTENDED_FIELDS_JSON');
+
+  // Verify duplicate Layanan column #1 vs #2 disambiguation + wrapped header values + Rupiah currency formatting
+  const cifoCustId = byCifo.items[0].CUSTOMER_ID;
+  const cifoDetail = syncGas.apiGetCustomerDetail(syncToken, cifoCustId);
+  assert.strictEqual(cifoDetail.extendedFields.LAYANAN, 'Metro-E 1G');
+  assert.strictEqual(cifoDetail.extendedFields.LAYANAN_SITE, 'FO Dedicated');
+  assert.strictEqual(cifoDetail.extendedFields.NO_HP_PIC_KEUANGAN, '0812999888');
+  assert.strictEqual(cifoDetail.extendedFields.ALAMAT_INVOICE, 'Jl. Invoice 1');
+  assert.strictEqual(cifoDetail.extendedFields.TANGGAL_MASUK, '2026-01-15');
+  assert.strictEqual(cifoDetail.extendedFields.HARGA_SEBELUM_PPN, 'Rp 1.000.000');
+  assert.strictEqual(cifoDetail.extendedFields.PAJAK, 'Rp 110.000');
+  assert.strictEqual(cifoDetail.extendedFields.HARGA_SETELAH_PPN, 'Rp 1.110.000');
+  assert.strictEqual(cifoDetail.customer.MRR_AFTER_TAX, 'Rp 1.110.000');
+  assert.strictEqual(syncGas.formatRupiah_('IDR 250.000,-'), 'Rp 250.000');
+  assert.strictEqual(syncGas.formatRupiah_('11%'), '11%');
+
+  // Edit via Web App -> pushes back numeric value to CIFO while preserving formula in Pajak cell col 42!
+  const updCifo = syncGas.apiUpdateCustomer(syncToken, cifoCustId, {
+    customerName: 'PT Alpha Indo Tbk',
+    companyName: 'PT Alpha Indo Tbk',
+    customerType: 'Local Loop',
+    status: 'Active',
+    phone: '0812000111',
+    email: 'hendra@alpha.co.id',
+    serviceType: 'Metro-E 2G',
+    sourceSheet: 'CIFO',
+    extendedFields: Object.assign({}, cifoDetail.extendedFields, {
+      LAYANAN: 'Metro-E 2G',
+      LAYANAN_SITE: 'FO Dual-Home',
+      BANDWIDTH: '200 Mbps',
+      NO_HP_PIC_KEUANGAN: '0812999777',
+      HARGA_SEBELUM_PPN: '2000000',
+      BIAYA_REGISTRASI: 'IDR 250000'
+    })
+  });
+  assert.strictEqual(updCifo.success, true);
+  assert.strictEqual(cifoSheet.getRange(2, 20, 1, 1).getValues()[0][0], 'Metro-E 2G');
+  assert.strictEqual(cifoSheet.getRange(2, 24, 1, 1).getValues()[0][0], 'FO Dual-Home');
+  assert.strictEqual(cifoSheet.getRange(2, 21, 1, 1).getValues()[0][0], '200 Mbps');
+  assert.strictEqual(cifoSheet.getRange(2, 41, 1, 1).getValues()[0][0], 2000000);
+  assert.strictEqual(cifoSheet.getRange(2, 44, 1, 1).getValues()[0][0], 250000);
+  assert.strictEqual(cifoSheet.getRange(2, 52, 1, 1).getValues()[0][0], '0812999777');
+  assert.strictEqual(cifoSheet._formulas[1][41], '=AO2*0.11', 'Formula cell on source sheet must be preserved!');
+
+  // Create new customer targeting FORTIVA -> appends new row to FORTIVA sheet
+  const newFortiva = syncGas.apiAddCustomer(syncToken, {
+    customerName: 'PT Baru Fortiva',
+    companyName: 'PT Baru Fortiva',
+    customerType: 'Enterprise',
+    status: 'Active',
+    phone: '081888111222',
+    email: 'halo@barufortiva.id',
+    serviceType: 'Metro-E',
+    sourceSheet: 'FORTIVA',
+    extendedFields: { ID_PELANGGAN: 'FTV-999', BANDWIDTH: '500 Mbps', CABANG: 'Surabaya' }
+  });
+  assert.strictEqual(newFortiva.success, true);
+  assert.strictEqual(fortivaSheet.getLastRow(), 3, 'New FORTIVA customer should append row 3 on FORTIVA sheet');
+  assert.strictEqual(fortivaSheet.getRange(3, 1, 1, 2).getValues()[0][0], 'FTV-999');
+
+  // Direct Spreadsheet Edit -> onSpreadsheetEdit syncs SIMAYA row 3 change into MASTER_PELANGGAN
+  simayaSheet.getRange(3, 6, 1, 1).setValues([['150 Mbps']]);
+  syncGas.onSpreadsheetEdit({
+    range: simayaSheet.getRange(3, 6, 1, 1),
+    user: { getEmail: () => 'editor@company.local' }
+  });
+  const simayaCust = syncGas.apiGetCustomers(syncToken, { sourceSheet: 'SIMAYA', page: 1, pageSize: 10 }).items[0];
+  assert.strictEqual(simayaCust.BANDWIDTH, '150 Mbps', 'onEdit on SIMAYA must sync immediately into MASTER_PELANGGAN');
+
+  // Direct edit in MASTER_PELANGGAN -> onSpreadsheetEdit pushes back to CIFO
+  const masterSheet = ssSync.getSheetByName('MASTER_PELANGGAN');
+  const masterHeaders = masterSheet.getRange(1, 1, 1, masterSheet.getLastColumn()).getValues()[0];
+  const bwCol = masterHeaders.indexOf('BANDWIDTH') + 1;
+  const masterRows = masterSheet.getDataRange().getValues();
+  const cifoMasterRowNum = masterRows.findIndex((r, idx) => idx > 0 && r[0] === cifoCustId) + 1;
+  masterSheet.getRange(cifoMasterRowNum, bwCol, 1, 1).setValues([['300 Mbps']]);
+  syncGas.onSpreadsheetEdit({
+    range: masterSheet.getRange(cifoMasterRowNum, bwCol, 1, 1),
+    user: { getEmail: () => 'admin@portal.local' }
+  });
+  assert.strictEqual(cifoSheet.getRange(2, 21, 1, 1).getValues()[0][0], '300 Mbps', 'Direct MASTER_PELANGGAN edit must push back to CIFO');
+
+  // Install triggers check (includes onSpreadsheetEdit & runPeriodicSheetSync)
+  const trigRes = syncGas.apiInstallScheduledTriggers(syncToken);
+  assert.strictEqual(trigRes.success, true);
+  assert.strictEqual(syncGas.apiGetSyncStatus(syncToken).triggersActive, true);
+
+  // Seed sample DC/Rack/Switch/Port/VLAN on syncGas and test DC/Switch/Port/VLAN/Mode selection for non-Local Loop & synced customers
+  syncGas.apiSeedSampleInventory(syncToken);
+  const custOptsAll = syncGas.apiGetLocalLoopCustomerOptions(syncToken);
+  assert.ok(custOptsAll.some(c => c.CUSTOMER_TYPE !== 'Local Loop'), 'Dropdown options must include non-Local Loop customers');
+
+  // Inline interconnection on non-Local Loop create (FORTIVA Enterprise customer with Trunk VLAN)
+  const ftvInline = syncGas.apiAddCustomer(syncToken, {
+    customerName: 'PT Fortiva Trunk',
+    companyName: 'PT Fortiva Trunk',
+    customerType: 'Enterprise',
+    status: 'Active',
+    phone: '081888999000',
+    email: 'trunk@fortiva.id',
+    serviceType: 'Dedicated',
+    sourceSheet: 'FORTIVA',
+    extendedFields: { ID_PELANGGAN: 'FTV-TRK-01', CABANG: 'Surabaya' },
+    interconnections: [{
+      dataCenterId: 'DC-ALPHA',
+      rackId: 'RCK-0001',
+      switchId: 'SW-0001',
+      portId: 'PRT-0001',
+      vlanMode: 'Trunk',
+      allowedVlans: '210-211',
+      status: 'Active'
+    }]
+  });
+  assert.strictEqual(ftvInline.success, true);
+  assert.strictEqual(ftvInline.completenessStatus, 'Complete');
+  const ftvDetail = syncGas.apiGetCustomerDetail(syncToken, ftvInline.customerId);
+  assert.strictEqual(ftvDetail.interconnections.length, 1);
+  assert.strictEqual(ftvDetail.interconnections[0].VLAN_MODE, 'Trunk');
+
+  // Inline update of existing interconnection via apiUpdateCustomer (changing Trunk -> Access VLAN 210 on SIMAYA Corporate)
+  const ftvConnId = ftvDetail.interconnections[0].INTERCONNECTION_ID;
+  const updConnInline = syncGas.apiUpdateCustomer(syncToken, ftvInline.customerId, {
+    customerName: 'PT Fortiva Trunk Updated',
+    customerType: 'Enterprise',
+    status: 'Active',
+    phone: '081888999000',
+    email: 'trunk@fortiva.id',
+    sourceSheet: 'FORTIVA',
+    interconnections: [{
+      connectionId: ftvConnId,
+      dataCenterId: 'DC-ALPHA',
+      rackId: 'RCK-0001',
+      switchId: 'SW-0001',
+      portId: 'PRT-0001',
+      vlanMode: 'Access',
+      vlanId: '210',
+      allowedVlans: '',
+      status: 'Active'
+    }]
+  });
+  assert.strictEqual(updConnInline.success, true);
+  const bySwitchSearch = syncGas.apiGetCustomers(syncToken, { search: 'SW-ALPHA-CORE-01', page: 1, pageSize: 20 });
+  assert.strictEqual(bySwitchSearch.total, 1, 'Search must match Switch hostname from active interconnection');
+  assert.ok(bySwitchSearch.items[0].INTERCONNECTION_SUMMARY.includes('VLAN 210 / Access'));
+
+  // Full-column CSV export for CIFO expands ~80 schema columns cleanly + INTERCONNECTION_SUMMARY + Rupiah currency format
+  const csvCifo = syncGas.apiExportReportCsv(syncToken, 'customers', { sourceSheet: 'CIFO' });
+  assert.strictEqual(csvCifo.rowCount, 1);
+  assert.ok(csvCifo.csvContent.includes('INTERCONNECTION_SUMMARY'));
+  assert.ok(csvCifo.csvContent.includes('CID ERP'));
+  assert.ok(csvCifo.csvContent.includes('Layanan (Site)'));
+  assert.ok(csvCifo.csvContent.includes('Rp 2.000.000'));
+  assert.ok(csvCifo.csvContent.includes('Rp 250.000'));
+  assert.ok(csvCifo.csvContent.includes('Rp 1.110.000'));
+  assert.ok(csvCifo.csvContent.includes('FO Dual-Home'));
+  assert.ok(csvCifo.csvContent.includes('0812999777'));
+
+  console.log('11. Testing Multi-Site Bundling Import, DB Matching, Site CRUD, Churn/Terminate & Reconciliation...');
+  // Add an existing dummy customer matching PT Demo MultiSite Alpha before reconciling
+  const existingAlpha = syncGas.apiAddCustomer(syncToken, {
+    customerName: 'PT Demo MultiSite Alpha',
+    companyName: 'PT Demo MultiSite Alpha',
+    customerType: 'Local Loop',
+    status: 'Active',
+    phone: '02288899900',
+    email: 'noc@demo-alpha.example',
+    serviceType: 'Localloop Metro E',
+    sourceSheet: 'CIFO',
+    ignoreDuplicateWarning: true,
+    allowMissingInterconnection: true,
+    saveAsDraft: true,
+    extendedFields: { ID_PELANGGAN: 'DM-AL-01', NO_FB: 'FB-DM/0126/001', HARGA_SETELAH_PPN: '5328000' }
+  });
+  assert.strictEqual(existingAlpha.success, true);
+
+  const bndRes1 = syncGas.apiSyncAndReconcileBundling(syncToken, { mode: 'seed', createMissingParents: true });
+  assert.strictEqual(bndRes1.success, true);
+  assert.strictEqual(bndRes1.totalProcessed, 22);
+  assert.strictEqual(bndRes1.totalClients, 4);
+  assert.strictEqual(bndRes1.inserted, 22);
+  assert.ok(bndRes1.matchedCustomers >= 1, 'Existing dummy parent customer must match database');
+
+  // Re-running seed must be idempotent (zero duplicate inserts)
+  const bndRes2 = syncGas.apiSyncAndReconcileBundling(syncToken, { mode: 'seed', createMissingParents: true });
+  assert.strictEqual(bndRes2.inserted, 0);
+
+  // Inspect matched Alpha sites & site stats
+  const alphaDetail = syncGas.apiGetCustomerDetail(syncToken, existingAlpha.customerId);
+  assert.strictEqual(alphaDetail.siteStats.total, 12);
+  assert.strictEqual(alphaDetail.siteStats.active, 12);
+  assert.strictEqual(alphaDetail.sites[0].MATCH_STATUS, 'Matched');
+  assert.ok(alphaDetail.sites[0].PRICE_EXC_PPN.startsWith('Rp '));
+
+  // Verify inactive summary row + 3 active branches on PT Demo Retail Bersama
+  const reconInit = syncGas.apiGetReconciliationOverview(syncToken, { clientMode: 'bundling' });
+  const demoRetail = reconInit.clients.find(c => /Demo Retail Bersama/i.test(c.COMPANY_NAME));
+  assert.ok(demoRetail, 'Dummy Retail client should appear in reconciliation');
+  assert.strictEqual(demoRetail.SITE_TOTAL, 4);
+  assert.strictEqual(demoRetail.SITE_ACTIVE, 3);
+  assert.strictEqual(demoRetail.SITE_ACTIVE_MRR, 'Rp 3.000.000');
+
+  // Add new site, change statuses (Churn / Terminate), and delete a site on Demo Alpha
+  const addSiteRes = syncGas.apiSaveCustomerSite(syncToken, {
+    customerId: existingAlpha.customerId,
+    siteName: 'Site Tambahan Demo South',
+    siteStatus: 'Active',
+    noFb: 'FB-DM/1126/099',
+    bandwidth: '200 Mbps',
+    serviceName: 'Localloop Metro E',
+    priceExcPpn: '750000'
+  });
+  assert.strictEqual(addSiteRes.success, true);
+  assert.strictEqual(syncGas.apiGetCustomerSites(syncToken, existingAlpha.customerId).siteStats.total, 13);
+
+  syncGas.apiUpdateSiteStatus(syncToken, alphaDetail.sites[0].SITE_RECORD_ID, 'Churn', 'Selesai masa kontrak cabang');
+  syncGas.apiUpdateSiteStatus(syncToken, alphaDetail.sites[1].SITE_RECORD_ID, 'Terminate', 'Tutup cabang');
+
+  const afterStatus = syncGas.apiGetCustomerSites(syncToken, existingAlpha.customerId);
+  assert.strictEqual(afterStatus.siteStats.active, 11);
+  assert.strictEqual(afterStatus.siteStats.churn, 1);
+  assert.strictEqual(afterStatus.siteStats.terminate, 1);
+
+  const reconAlpha = syncGas.apiGetReconciliationOverview(syncToken, { search: 'MultiSite Alpha', clientMode: 'bundling' });
+  assert.strictEqual(reconAlpha.clients[0].RECON_STATUS, 'Partial Churn / Terminate');
+
+  // Remove/reduce the manually added site
+  const delSiteRes = syncGas.apiDeleteCustomerSite(syncToken, addSiteRes.siteRecordId);
+  assert.strictEqual(delSiteRes.success, true);
+  assert.strictEqual(syncGas.apiGetCustomerSites(syncToken, existingAlpha.customerId).siteStats.total, 12);
+
+  // Add Client with optional parentCustomerId (attaches directly as a Bundling Site without creating duplicate customer)
+  assert.strictEqual(syncGas.formatDateIsoLocal_('2026-01-21T17:00:00.000Z'), '2026-01-22');
+  const childViaAddClient = syncGas.apiAddCustomer(syncToken, {
+    parentCustomerId: existingAlpha.customerId,
+    customerName: 'Cabang Demo Alpha Timur',
+    customerType: 'Local Loop',
+    siteName: 'Site Timur Baru',
+    siteStatus: 'Active',
+    serviceType: 'Localloop Metro E',
+    address: 'Jl. Simulasi Timur No 88',
+    extendedFields: {
+      NO_FB: 'FB-DM/1126/101',
+      BANDWIDTH: '150 Mbps',
+      HARGA_SEBELUM_PPN: '650000',
+      TANGGAL_MASUK: '2026-11-16'
+    }
+  });
+  assert.strictEqual(childViaAddClient.success, true);
+  assert.strictEqual(childViaAddClient.attachedToParent, true);
+  assert.strictEqual(childViaAddClient.customerId, existingAlpha.customerId);
+  assert.strictEqual(syncGas.apiGetCustomerSites(syncToken, existingAlpha.customerId).siteStats.total, 13);
+
+  // Import extra CSV bundling tab and verify Customer List bundlingOnly filter & exports
+  const extraCsv = 'No,NO FB,PERUSAHAAN,Customer Id,Site ,Bandwith,Nama Layanan,Harga Exc PPn\n1,FB/1126/888,PT Contoh MultiSite,CID-MS-1,Cabang Jakarta,100 Mbps,Metro-E,1500000\n2,FB/1126/889,PT Contoh MultiSite,CID-MS-1,Cabang Bandung,100 Mbps,Metro-E,1250000';
+  const csvImpRes = syncGas.apiSyncAndReconcileBundling(syncToken, { mode: 'csv', csvText: extraCsv, sourceTab: 'CF-CONTOH-MS', sourceSheet: 'CIFO', createMissingParents: true });
+  assert.strictEqual(csvImpRes.inserted, 2);
+  const bndCustPage = syncGas.apiGetCustomers(syncToken, { bundlingOnly: true, page: 1, pageSize: 100 });
+  assert.ok(bndCustPage.items.some(x => x.CUSTOMER_NAME === 'PT Contoh MultiSite' && x.SITE_TOTAL === 2 && x.SITE_ACTIVE_MRR === 'Rp 2.750.000'));
+
+  const reconCsvExp = syncGas.apiExportReportCsv(syncToken, 'reconciliation', { clientMode: 'bundling' });
+  // 4 dummy seed parents + 1 custom CSV import = 5 reconciled parents
+  assert.ok(reconCsvExp.rowCount >= 5, 'Expected >= 5 reconciled bundling companies, got ' + reconCsvExp.rowCount);
+  assert.ok(reconCsvExp.csvContent.includes('SITE_ACTIVE_MRR'));
+  const siteCsvExp = syncGas.apiExportReportCsv(syncToken, 'sites', { siteStatus: 'Churn' });
+  assert.strictEqual(siteCsvExp.rowCount, 1);
+  assert.ok(siteCsvExp.csvContent.includes('Churn'));
+
+  console.log('12. Testing Complete Workbook Export to Excel (.xlsx) with Native Charts & RBAC...');
+  function unzipAndVerifyXlsx(base64Str) {
+    const zipBuf = Buffer.from(base64Str, 'base64');
+    // Locate EOCD signature 0x06054b50 near end
+    let eocdPos = -1;
+    for (let p = zipBuf.length - 22; p >= Math.max(0, zipBuf.length - 1024); p--) {
+      if (zipBuf.readUInt32LE(p) === 0x06054b50) { eocdPos = p; break; }
+    }
+    assert.ok(eocdPos !== -1, 'Valid ZIP EOCD header must exist');
+    const totalEntries = zipBuf.readUInt16LE(eocdPos + 10);
+    const cdOffset = zipBuf.readUInt32LE(eocdPos + 16);
+    let pos = cdOffset;
+    const files = {};
+    for (let i = 0; i < totalEntries; i++) {
+      assert.strictEqual(zipBuf.readUInt32LE(pos), 0x02014b50, 'Valid Central Directory signature');
+      const method = zipBuf.readUInt16LE(pos + 10);
+      const expectedCrc = zipBuf.readUInt32LE(pos + 16);
+      const compSize = zipBuf.readUInt32LE(pos + 20);
+      const nameLen = zipBuf.readUInt16LE(pos + 28);
+      const extraLen = zipBuf.readUInt16LE(pos + 30);
+      const commentLen = zipBuf.readUInt16LE(pos + 32);
+      const lfhOffset = zipBuf.readUInt32LE(pos + 42);
+      const fileName = zipBuf.toString('utf8', pos + 46, pos + 46 + nameLen);
+      assert.strictEqual(zipBuf.readUInt32LE(lfhOffset), 0x04034b50, 'Valid Local File Header signature for ' + fileName);
+      const lfhNameLen = zipBuf.readUInt16LE(lfhOffset + 26);
+      const lfhExtraLen = zipBuf.readUInt16LE(lfhOffset + 28);
+      const dataStart = lfhOffset + 30 + lfhNameLen + lfhExtraLen;
+      const compSlice = zipBuf.subarray(dataStart, dataStart + compSize);
+      const rawBuf = method === 8 ? zlib.inflateRawSync(compSlice) : compSlice;
+      assert.strictEqual(syncGas.crc32Uint8_(rawBuf), expectedCrc, 'CRC-32 mismatch for ' + fileName);
+      files[fileName] = rawBuf.toString('utf8');
+      pos += 46 + nameLen + extraLen + commentLen;
+    }
+    return files;
+  }
+
+  // Admin/Super Admin Complete Excel Export on syncGas (full multi-sheet + 211+ sites + connections + DC inventory)
+  const excelRes = syncGas.apiExportCompleteExcel(syncToken);
+  assert.strictEqual(excelRes.success, true);
+  assert.ok(excelRes.filename.endsWith('.xlsx'));
+  assert.strictEqual(excelRes.sheetCount, 10, 'Super Admin export should include all 10 worksheets including Audit Logs');
+  assert.strictEqual(excelRes.chartCount, 8, 'Export should include 8 native Excel charts');
+  assert.ok(excelRes.counts.customers >= 6);
+  assert.ok(excelRes.counts.sites >= 22);
+
+  const xlsxFiles = unzipAndVerifyXlsx(excelRes.base64Content);
+  assert.ok(xlsxFiles['[Content_Types].xml']);
+  assert.ok(xlsxFiles['_rels/.rels']);
+  assert.ok(xlsxFiles['xl/workbook.xml']);
+  assert.ok(xlsxFiles['xl/_rels/workbook.xml.rels']);
+  assert.ok(xlsxFiles['xl/styles.xml'].includes('&quot;Rp&quot; #,##0'));
+  assert.ok(xlsxFiles['xl/sharedStrings.xml']);
+  assert.ok(xlsxFiles['xl/drawings/drawing1.xml']);
+  assert.ok(xlsxFiles['xl/drawings/_rels/drawing1.xml.rels']);
+  assert.ok(xlsxFiles['xl/worksheets/_rels/sheet1.xml.rels']);
+  assert.ok(xlsxFiles['xl/worksheets/sheet1.xml'].includes('<drawing r:id="rId1"/>'));
+  assert.ok(xlsxFiles['xl/worksheets/sheet1.xml'].includes('COUNTA('));
+  assert.ok(xlsxFiles['xl/worksheets/sheet1.xml'].includes('SUMIF('));
+  assert.ok(xlsxFiles['xl/worksheets/sheet3.xml'].includes('<f>N2-O2</f>'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Dashboard &amp; Charts"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Master Pelanggan"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Rekonsiliasi Bundling"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Site Bundling (Detail)"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Interkoneksi Local Loop"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Inventaris DC &amp; Port"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Data Quality Issues"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Interaksi Pelanggan"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Pelanggan Arsip"'));
+  assert.ok(xlsxFiles['xl/workbook.xml'].includes('name="Audit Logs"'));
+  assert.ok(xlsxFiles['xl/sharedStrings.xml'].includes('PT Demo Retail Bersama'));
+  assert.ok(xlsxFiles['xl/sharedStrings.xml'].includes('10.10.1.10'), 'Super Admin must see Switch Management IP in Inventaris sheet');
+
+  // Verify all 8 Chart XMLs have valid OOXML structure, matching ptCount, and invertIfNegative before dPt
+  for (let ci = 1; ci <= 8; ci++) {
+    const chartXml = xlsxFiles[`xl/charts/chart${ci}.xml`];
+    assert.ok(chartXml && chartXml.includes('<c:chartSpace'), `Missing chart${ci}.xml`);
+    if (chartXml.includes('<c:barChart>')) {
+      const invPos = chartXml.indexOf('<c:invertIfNegative');
+      const dptPos = chartXml.indexOf('<c:dPt>');
+      if (dptPos !== -1) assert.ok(invPos !== -1 && invPos < dptPos, `Chart ${ci}: invertIfNegative must precede dPt`);
+    }
+    const catMatch = chartXml.match(/<c:cat><c:strRef><c:f>'Dashboard &amp; Charts'!\$A\$(\d+):\$A\$(\d+)<\/c:f><c:strCache><c:ptCount val="(\d+)"\/>/);
+    assert.ok(catMatch, `Chart ${ci} must bind category range to Dashboard & Charts`);
+    const rangeCount = Number(catMatch[2]) - Number(catMatch[1]) + 1;
+    assert.strictEqual(rangeCount, Number(catMatch[3]), `Chart ${ci} formula row span (${rangeCount}) must match strCache ptCount (${catMatch[3]})`);
+  }
+
+  // Verify Staff RBAC inside Excel Export (no Audit Logs sheet, masked Management IP)
+  syncGas.apiSaveUser(syncToken, { name: 'Staff Export', email: 'staffexp@company.local', role: 'Staff', status: 'Active', permissions: { scope: 'all' } });
+  const staffSwitch = syncGas.apiSwitchOperator(syncToken, syncGas.apiGetUsers(syncToken).find(u => u.EMAIL === 'staffexp@company.local').USER_ID);
+  const staffExcel = syncGas.apiExportCompleteExcel(staffSwitch.sessionToken);
+  assert.strictEqual(staffExcel.sheetCount, 9, 'Staff export must omit Audit Logs sheet');
+  const staffFiles = unzipAndVerifyXlsx(staffExcel.base64Content);
+  assert.ok(!staffFiles['xl/sharedStrings.xml'].includes('10.10.1.10'), 'Staff export must mask Switch Management IP');
+
+  // Verify Viewer is blocked from exporting Excel
+  syncGas.apiSaveUser(syncToken, { name: 'Viewer Export', email: 'viewerexp@company.local', role: 'Viewer', status: 'Active' });
+  const viewerSwitch = syncGas.apiSwitchOperator(syncToken, syncGas.apiGetUsers(syncToken).find(u => u.EMAIL === 'viewerexp@company.local').USER_ID);
+  assert.throws(() => syncGas.apiExportCompleteExcel(viewerSwitch.sessionToken), /Akses ditolak|izin/i);
+
+  // Verify empty DB export doesn't crash or emit invalid ranges
+  const emptyGas = createGasSandbox();
+  const emptyAuth = emptyGas.apiGetAuthState('');
+  const emptyExcel = emptyGas.apiExportCompleteExcel(emptyAuth.sessionToken);
+  assert.strictEqual(emptyExcel.success, true);
+  const emptyFiles = unzipAndVerifyXlsx(emptyExcel.base64Content);
+  assert.ok(emptyFiles['xl/charts/chart1.xml'].includes('<c:chartSpace'));
+
+  console.log('13. Cross-checking HTML IDs, JS handlers, and GAS API names...');
+  const htmlFiles = walkFiles(srcDir, '.html');
+  const jsFiles = walkFiles(srcDir, '.js');
+  const allHtml = htmlFiles
+    .filter(f => !f.endsWith('Scripts.html') && !f.endsWith('Styles.html'))
+    .map(f => fs.readFileSync(path.join(srcDir, f), 'utf8')).join('\n');
+  const allBackend = jsFiles.map(f => fs.readFileSync(path.join(srcDir, f), 'utf8')).join('\n');
+
+  const ids = new Set([...allHtml.matchAll(/\bid=['"]([^'"]+)['"]/g)].map(m => m[1]));
+  const usedIds = [...scriptsHtml.matchAll(/getElementById\(['"]([^'"]+)['"]\)/g)].map(m => m[1]);
+  const missingIds = [...new Set(usedIds)].filter(id => !ids.has(id));
+  assert.deepStrictEqual(missingIds, [], 'Missing DOM IDs: ' + missingIds.join(', '));
+
+  const jsFns = new Set([...scriptsHtml.matchAll(/(?:async\s+)?function\s+([a-zA-Z0-9_]+)\s*\(/g)].map(m => m[1]));
+  const handlerCalls = [...allHtml.matchAll(/\bon(?:click|change|submit|input)=['"]([^'"]+)['"]/g)]
+    .flatMap(m => [...m[1].matchAll(/\b([a-zA-Z_][a-zA-Z0-9_]*)\s*\(/g)].map(x => x[1]))
+    .filter(n => !['if', 'document', 'Number', 'getElementById', 'add', 'remove', 'toggle'].includes(n));
+  const missingFns = [...new Set(handlerCalls)].filter(f => !jsFns.has(f));
+  assert.deepStrictEqual(missingFns, [], 'Missing JS handler functions: ' + missingFns.join(', '));
+
+  const backendFns = new Set([...allBackend.matchAll(/function\s+([a-zA-Z0-9_]+)\s*\(/g)].map(m => m[1]));
+  const apiCalls = [...scriptsHtml.matchAll(/(?:apiCall|gasRawCall)\(['"]([^'"]+)['"]/g)].map(m => m[1]);
+  const missingBackend = [...new Set(apiCalls)].filter(f => !backendFns.has(f));
+  assert.deepStrictEqual(missingBackend, [], 'Missing Backend API functions: ' + missingBackend.join(', '));
+
+  // Also ensure every <?!= include('Name'); ?> and createTemplateFromFile('Name') exists inside srcDir
+  const includes = [...allHtml.matchAll(/include\(['"]([^'"]+)['"]\)/g)].map(m => m[1] + '.html');
+  const templates = [...allBackend.matchAll(/createTemplateFromFile\(['"]([^'"]+)['"]\)/g)].map(m => m[1] + '.html');
+  const missingIncludes = [...new Set([...includes, ...templates])].filter(f => !htmlFiles.includes(f));
+  assert.deepStrictEqual(missingIncludes, [], 'Missing included/template HTML files: ' + missingIncludes.join(', '));
+
+  // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
+  assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
+  const exportExcelBtnCount = (allHtml.match(/onclick="exportCompleteExcel\(/g) || []).length;
+  assert.strictEqual(exportExcelBtnCount, 5, 'Expected 5 Export Excel buttons across Dashboard/Customers/Bundling/Reports');
+  assert.strictEqual((allHtml.match(/class="icon-excel\b/g) || []).length, exportExcelBtnCount, 'Every Export Excel button must render .icon-excel');
+  assert.ok(
+    scriptsHtml.includes('function applyVectorIcons()') &&
+    scriptsHtml.includes('EXCEL_ICON_SVG') &&
+    scriptsHtml.includes('stroke="currentColor"'),
+    'Scripts.html must define minimalist currentColor vector SVG helper'
+  );
+  assert.ok(scriptsHtml.includes('dataset.origHtml'), 'setBtnLoading must preserve innerHTML so SVG icons survive loading state');
+
+  console.log('14. Testing Bulk Port Generation (24 Ports), Client vs Uplink Role, Occupancy & Direct Client Port...');
+  const portGas = createGasSandbox();
+  const portAuth = portGas.apiGetAuthState('');
+  const pToken = portAuth.sessionToken;
+  portGas.apiSeedSampleInventory(pToken);
+
+  // Switch create with automatic 24 ports (22 Client + 2 Uplink)
+  const sw5Res = portGas.apiSaveSwitch(pToken, {
+    rackId: 'RCK-0001',
+    hostname: 'SW-ARISTA-DEMO-05',
+    vendor: 'Arista',
+    model: 'DCS-7050S-52-R',
+    status: 'Active',
+    initialPortCount: 24,
+    portPrefix: 'Ethernet1/',
+    portType: '10G SFP+',
+    uplinkPortCount: 2,
+    uplinkTarget: 'Core Upstream DEMO-02'
+  });
+  assert.strictEqual(sw5Res.success, true);
+  assert.strictEqual(sw5Res.portsCreated, 24);
+
+  const sw5Ports = portGas.apiGetPortsBySwitch(pToken, sw5Res.switchId, false);
+  assert.strictEqual(sw5Ports.length, 24);
+  assert.strictEqual(sw5Ports[0].PORT_NAME, 'Ethernet1/1');
+  assert.strictEqual(sw5Ports[1].PORT_NAME, 'Ethernet1/2', 'Natural port sorting must put Ethernet1/2 before Ethernet1/10');
+  assert.strictEqual(sw5Ports[21].PORT_ROLE, 'Client');
+  assert.strictEqual(sw5Ports[21].IS_OCCUPIED, false);
+  assert.strictEqual(sw5Ports[22].PORT_ROLE, 'Uplink');
+  assert.strictEqual(sw5Ports[22].IS_OCCUPIED, true, 'Connected Uplink must light up green (IS_OCCUPIED = true)');
+  assert.strictEqual(sw5Ports[23].ASSIGNMENT_STATUS, 'Uplink Connected');
+
+  // Bulk generate batch with spare Uplinks (no target yet -> Kosong until linked)
+  const genRes = portGas.apiGenerateSwitchPorts(pToken, {
+    switchId: 'SW-0001',
+    portCount: 6,
+    prefix: 'Gi0/',
+    startNumber: 1,
+    roleMode: 'Mixed',
+    uplinkCount: 2,
+    portType: '1G SFP',
+    assignmentPolicy: 'Dedicated'
+  });
+  assert.strictEqual(genRes.createdCount, 6);
+  assert.strictEqual(genRes.clientCreated, 4);
+  assert.strictEqual(genRes.uplinkCreated, 2);
+
+  // Assigning client interconnection directly to an Uplink port must be rejected
+  const pCust = portGas.apiAddCustomer(pToken, {
+    customerName: 'PT Pelanggan Port Client',
+    customerType: 'Local Loop',
+    phone: '081233344455'
+  });
+  assert.throws(() => portGas.apiAddInterconnection(pToken, {
+    customerId: pCust.customerId,
+    dataCenterId: 'DC-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: sw5Res.switchId,
+    portId: sw5Ports[22].PORT_ID,
+    vlanMode: 'Access',
+    vlanId: '210'
+  }), /Uplink/);
+
+  // Adding client interconnection by custom portName (without pre-created portId) should be atomic on failure...
+  const portsBeforeFail = portGas.apiGetPortsBySwitch(pToken, 'SW-0003', false).length;
+  assert.throws(() => portGas.apiAddInterconnection(pToken, {
+    customerId: pCust.customerId,
+    dataCenterId: 'DC-GAMMA',
+    rackId: 'RCK-0003',
+    switchId: 'SW-0003',
+    portName: '10GE1/0/99',
+    vlanMode: 'Access',
+    vlanId: '1' // reserved VLAN fails
+  }), /dicadangkan/);
+  assert.strictEqual(portGas.apiGetPortsBySwitch(pToken, 'SW-0003', false).length, portsBeforeFail, 'Failed interconnection must not leave orphan port');
+
+  // ...and succeed cleanly on valid client interconnection (auto-creating Client port + green IS_OCCUPIED!)
+  const directPortConn = portGas.apiAddInterconnection(pToken, {
+    customerId: pCust.customerId,
+    dataCenterId: 'DC-GAMMA',
+    rackId: 'RCK-0003',
+    switchId: 'SW-0003',
+    portName: '10GE1/0/99',
+    vlanMode: 'Access',
+    vlanId: '410'
+  });
+  assert.strictEqual(directPortConn.success, true);
+  const sw3PortsAfter = portGas.apiGetPortsBySwitch(pToken, 'SW-0003', false);
+  const createdClientPort = sw3PortsAfter.find(p => p.PORT_NAME === '10GE1/0/99');
+  assert.ok(createdClientPort, 'Client interconnection must auto-register missing Client port');
+  assert.strictEqual(createdClientPort.PORT_ROLE, 'Client');
+  assert.strictEqual(createdClientPort.IS_OCCUPIED, true);
+  assert.strictEqual(createdClientPort.ACTIVE_COUNT, 1);
+  assert.strictEqual(createdClientPort.ACTIVE_ALLOCATIONS[0].customerName, 'PT Pelanggan Port Client');
+  assert.ok(createdClientPort.CONNECTED_SUMMARY.includes('PT Pelanggan Port Client'));
+
+  // Changing an occupied Client port to Uplink requires confirmation
+  const portImpact = portGas.apiSavePort(pToken, {
+    portId: createdClientPort.PORT_ID,
+    switchId: 'SW-0003',
+    portName: '10GE1/0/99',
+    portType: '10G SFP+',
+    operationalStatus: 'Up',
+    assignmentPolicy: 'Dedicated',
+    portRole: 'Uplink'
+  });
+  assert.strictEqual(portImpact.requiresConfirmation, true);
+
+  // Verify Excel export includes Port Arah Client / Port Uplink classification & connected entity
+  const portXlsx = unzipAndVerifyXlsx(portGas.apiExportCompleteExcel(pToken).base64Content);
+  assert.ok(portXlsx['xl/sharedStrings.xml'].includes('Port Arah Client'));
+  assert.ok(portXlsx['xl/sharedStrings.xml'].includes('Port Uplink'));
+  assert.ok(portXlsx['xl/sharedStrings.xml'].includes('Core Upstream DEMO-02'));
+
+  // Verify legacy MASTER_PORT missing PORT_ROLE migrates automatically on ensureDatabaseInitialized_()
+  const legacyGas = createGasSandbox();
+  legacyGas.apiGetAuthState('');
+  const legacyPortSheet = legacyGas._getSpreadsheet().getSheetByName('MASTER_PORT');
+  const legacyHeader = legacyPortSheet.getRange(1, 1, 1, legacyPortSheet.getLastColumn()).getValues()[0];
+  const roleIdx = legacyHeader.indexOf('PORT_ROLE');
+  assert.ok(roleIdx !== -1);
+  // Simulate old schema by truncating PORT_ROLE..NOTES headers & re-running ensureDatabaseInitialized_()
+  legacyPortSheet.getRange(1, roleIdx + 1, 1, 3).setValues([['', '', '']]);
+  legacyGas.ensureDatabaseInitialized_();
+  const migratedHeader = legacyPortSheet.getRange(1, 1, 1, legacyPortSheet.getLastColumn()).getValues()[0];
+  assert.ok(migratedHeader.includes('PORT_ROLE') && migratedHeader.includes('UPLINK_TARGET'));
+
+  // Test Switch Type/Model Port Auto-Detection (Backend & Frontend parity + datasheet-verified banks + optional Uplink)
+  const specCases = [
+    ['Arista', 'DCS-7050S-52-R', '', 52, '52× 10G SFP+', 1],
+    ['Arista', 'DCS-7050SX-64', '', 52, '48× 10G SFP+ · 4× 40G QSFP+', 1],
+    ['Arista', 'DCS-7060CX-32S', '', 34, '32× 100G QSFP28 · 2× 10G SFP+', 1],
+    ['Juniper', 'QFX5200-32C', '', 32, '32× 100G QSFP28', 0],
+    ['Juniper', 'QFX5120-48Y', '', 56, '48× 25G SFP28 · 8× 100G QSFP28', 0],
+    ['Cisco', 'Nexus 93180YC', '', 54, null, 1],
+    ['Cisco', 'C9200L-24T-4X', '', 28, null, 1],
+    ['MikroTik', 'CRS328-24P-4S+', '', 28, '24× 1G Copper · 4× 10G SFP+', 1],
+    ['MikroTik', 'CRS326-24S+2Q+', '', 26, null, 1],
+    ['MikroTik', 'CRS354-48G-4S+2Q+', '', 54, null, 1],
+    ['MikroTik', 'CCR2216-1G-12XS-2XQ', '', 14, null, 1],
+    ['Huawei', 'S5735-L24T4X', '', 28, null, 1],
+    ['Huawei', 'S6730-H24X6C', '', 30, '24× 10G SFP+ · 6× 100G QSFP28', 1],
+    ['Huawei', 'CE6865-48S8CQ', '', 56, null, 1],
+    ['Ruijie', 'RG-S2910-24GT4XS', '', 28, null, 1],
+    ['Ruijie', 'RG-S5750C-28SFP4XS', '', 28, '24× 1G SFP · 4× 10G SFP+', 1],
+    ['', 'Switch 24 Port', '', 24, null, 1],
+    ['', '48 Port', '', 48, null, 1]
+  ];
+  const rateFnMatch = scriptBody.match(/function suffixToDefaultRate\([\s\S]*?\n\}/);
+  const feFnMatch = scriptBody.match(/function detectSwitchHardwareSpec\([\s\S]*?\n\}/);
+  assert.ok(rateFnMatch, 'Frontend Scripts.html must define suffixToDefaultRate');
+  assert.ok(feFnMatch, 'Frontend Scripts.html must define detectSwitchHardwareSpec');
+  const feDetectorFn = new Function(`${rateFnMatch[0]}\n${feFnMatch[0]}\nreturn detectSwitchHardwareSpec;`)();
+  specCases.forEach(([vendor, model, host, expTotal, expRateSummary, expStartNum]) => {
+    const be = portGas.apiDetectSwitchPortSpec(pToken, vendor, model, host);
+    const fe = feDetectorFn(vendor, model, host);
+    assert.ok(be && fe, `Expected auto-detected spec for ${vendor} ${model}`);
+    assert.strictEqual(be.portCount, expTotal, `Backend total ports mismatch for ${vendor} ${model}`);
+    assert.strictEqual(be.uplinkCount, 0, `Backend must NOT auto-mark Uplink ports for ${vendor} ${model}`);
+    assert.strictEqual(fe.uplinkCount, 0, `Frontend must NOT auto-mark Uplink ports for ${vendor} ${model}`);
+    assert.strictEqual(be.startNumber, expStartNum, `Start port number mismatch for ${vendor} ${model}`);
+    assert.ok(Array.isArray(be.banks) && be.banks.length >= 1, `Expected rate banks for ${vendor} ${model}`);
+    assert.strictEqual(be.banks.reduce((sum, b) => sum + b.count, 0), expTotal, `Bank sum mismatch for ${vendor} ${model}`);
+    if (expRateSummary) {
+      assert.strictEqual(be.rateSummary, expRateSummary, `Rate summary mismatch for ${vendor} ${model}`);
+    }
+    assert.deepStrictEqual(
+      { p: fe.portCount, u: fe.uplinkCount, s: fe.startNumber, r: fe.rateSummary, b: fe.banks },
+      JSON.parse(JSON.stringify({ p: be.portCount, u: be.uplinkCount, s: be.startNumber, r: be.rateSummary, b: be.banks })),
+      `Frontend/Backend spec parity for ${vendor} ${model}`
+    );
+  });
+
+  // Creating Switch with autoDetectPorts: true keeps all ports Client (Uplink optional) with per-bank default rates
+  const swMtRes = portGas.apiSaveSwitch(pToken, {
+    rackId: 'RCK-0001',
+    hostname: 'SW-ACCESS-MT01',
+    vendor: 'MikroTik',
+    model: 'CRS328-24P-4S+',
+    status: 'Active',
+    autoDetectPorts: true
+  });
+  assert.strictEqual(swMtRes.success, true);
+  assert.strictEqual(swMtRes.portsCreated, 28);
+  const swMtPorts = portGas.apiGetPortsBySwitch(pToken, swMtRes.switchId, false);
+  assert.strictEqual(swMtPorts.length, 28);
+  assert.strictEqual(swMtPorts.filter(p => p.PORT_ROLE === 'Client').length, 28);
+  assert.strictEqual(swMtPorts.filter(p => p.PORT_ROLE === 'Uplink').length, 0);
+  assert.strictEqual(swMtPorts.filter(p => p.PORT_TYPE === '1G Copper').length, 24);
+  assert.strictEqual(swMtPorts.filter(p => p.PORT_TYPE === '10G SFP+').length, 4);
+
+  // Creating 52-port Arista DCS-7050S-52-R with autoDetectPorts: true assigns 52x 10G SFP+ (per official datasheet), all Client
+  const swAristaRes = portGas.apiSaveSwitch(pToken, {
+    rackId: 'RCK-0001',
+    hostname: 'SW-ARISTA-52-AUTO',
+    vendor: 'Arista',
+    model: 'DCS-7050S-52-R',
+    status: 'Active',
+    autoDetectPorts: true
+  });
+  assert.strictEqual(swAristaRes.success, true);
+  assert.strictEqual(swAristaRes.portsCreated, 52);
+  const swAristaPorts = portGas.apiGetPortsBySwitch(pToken, swAristaRes.switchId, false);
+  assert.strictEqual(swAristaPorts.length, 52);
+  assert.strictEqual(swAristaPorts.filter(p => p.PORT_ROLE === 'Client').length, 52);
+  assert.strictEqual(swAristaPorts.filter(p => p.PORT_ROLE === 'Uplink').length, 0);
+  assert.strictEqual(swAristaPorts.filter(p => p.PORT_TYPE === '10G SFP+').length, 52);
+
+  // Creating Juniper QFX5200-32C starts port numbering at et-0/0/0 through et-0/0/31
+  const swQfxRes = portGas.apiSaveSwitch(pToken, {
+    rackId: 'RCK-0001',
+    hostname: 'SW-QFX5200-TEST',
+    vendor: 'Juniper',
+    model: 'QFX5200-32C',
+    status: 'Active',
+    autoDetectPorts: true
+  });
+  const swQfxPorts = portGas.apiGetPortsBySwitch(pToken, swQfxRes.switchId, false);
+  assert.strictEqual(swQfxPorts.length, 32);
+  assert.strictEqual(swQfxPorts[0].PORT_NAME, 'et-0/0/0');
+  assert.strictEqual(swQfxPorts[31].PORT_NAME, 'et-0/0/31');
+  assert.strictEqual(swQfxPorts.filter(p => p.PORT_TYPE === '100G QSFP28').length, 32);
+
+  const invCheck = portGas.apiGetInventoryOverview(pToken);
+  const sw5Overview = invCheck.switches.find(s => s.SWITCH_ID === sw5Res.switchId);
+  assert.strictEqual(sw5Overview.DETECTED_PORT_SPEC.portCount, 52);
+  assert.strictEqual(sw5Overview.DETECTED_PORT_SPEC.uplinkCount, 0);
+  assert.strictEqual(sw5Overview.DETECTED_PORT_SPEC.rateSummary, '52× 10G SFP+');
+
+  console.log('15. Testing Local Loop CSV Import (Dummy Multi-POP Dataset & Idempotency)...');
+  const llGas = createGasSandbox();
+  const llAuth = llGas.apiGetAuthState('');
+  assert.strictEqual(llAuth.localLoopNeedsSeed, true, 'localLoopNeedsSeed should start true before import');
+  const llTok = llAuth.sessionToken;
+
+  // Pre-seed Bundling + 1 existing DC-DEMO-ALPHA / SW-ARISTA-DEMO-05 / PT Demo FiberNet Sample / Port 9 (VLAN 3908) to verify zero-duplication merge
+  llGas.apiSyncAndReconcileBundling(llTok, { mode: 'seed', createMissingParents: true });
+  const preDc = llGas.apiSaveDataCenter(llTok, { dcCode: 'DC-DEMO-ALPHA', dcName: 'Demo Data Center Alpha', status: 'Active' });
+  const preRack = llGas.apiSaveRack(llTok, { dcId: preDc.dcId, rackName: 'RACK-DEMO-01', status: 'Active' });
+  const preSw = llGas.apiSaveSwitch(llTok, {
+    rackId: preRack.rackId, hostname: 'SW-ARISTA-DEMO-05', vendor: 'Arista', model: 'DCS-7050S-52-R',
+    status: 'Active', initialPortCount: 52, portPrefix: 'Ethernet1/', portType: '10G SFP+'
+  });
+  const preFiberNet = llGas.apiAddCustomer(llTok, { customerName: 'PT Demo FiberNet Sample', customerType: 'Local Loop', saveAsDraft: true });
+  const preSwPorts = llGas.apiGetPortsBySwitch(llTok, preSw.switchId, true);
+  const port9 = preSwPorts.find(p => p.PORT_NAME === 'Ethernet1/9');
+  assert.ok(port9);
+  llGas.apiAddInterconnection(llTok, {
+    customerId: preFiberNet.customerId,
+    dataCenterId: preDc.dcId,
+    rackId: preRack.rackId,
+    switchId: preSw.switchId,
+    portId: port9.PORT_ID,
+    vlanMode: 'QinQ',
+    vlanId: '3908'
+  });
+
+  // Execute Dummy Local Loop CSV Import
+  const llRes = llGas.apiImportLocalLoopCsv(llTok, { mode: 'seed' });
+  console.log('   ' + llRes.message);
+  assert.strictEqual(llRes.success, true);
+  assert.strictEqual(llRes.totalCompanies, 14, 'Must import all 14 distinct dummy Local Loop companies');
+  assert.ok(llRes.dcsCreated >= 4, 'Should add missing POPs while reusing DC-DEMO-ALPHA');
+  assert.ok(llRes.connectionsCreated >= 16, 'Should import primary + paired endpoint interconnections');
+  assert.ok(llRes.vlansCreated >= 20, 'Should register VLAN policies per switch');
+
+  const afterAuth = llGas.apiGetAuthState(llTok);
+  assert.strictEqual(afterAuth.localLoopNeedsSeed, false, 'localLoopNeedsSeed must become false after import');
+
+  const llInv = llGas.apiGetInventoryOverview(llTok);
+  const dcCodes = llInv.dataCenters.map(d => d.DC_CODE);
+  ['DC-DEMO-ALPHA', 'DC-DEMO-BETA', 'DC-DEMO-GAMMA', 'DC-DEMO-DELTA', 'DC-DEMO-EPSILON'].forEach(code => {
+    assert.ok(dcCodes.includes(code), `Missing Data Center/POP: ${code}`);
+  });
+  assert.strictEqual(dcCodes.filter(c => c === 'DC-DEMO-ALPHA').length, 1, 'DC-DEMO-ALPHA must not duplicate');
+
+  const swNames = llInv.switches.map(s => s.HOSTNAME);
+  assert.strictEqual(swNames.filter(n => n === 'SW-ARISTA-DEMO-05').length, 1, 'SW-ARISTA-DEMO-05 must not duplicate');
+  assert.ok(swNames.includes('SW-RUIJIE-DEMO-01'));
+  assert.ok(swNames.includes('SW-RUIJIE-BETA-DEMO'));
+  assert.ok(swNames.includes('SW-ARISTA-100G-DEMO'));
+  assert.ok(swNames.includes('SW-QFX5200-DEMO-01'), 'Paired switch SW-QFX5200-DEMO-01 must be created');
+
+  // Verify SW-ARISTA-100G-DEMO uses verified DCS-7060CX-32S 34-port spec (32x 100G + 2x 10G)
+  const sw100g = llInv.switches.find(s => s.HOSTNAME === 'SW-ARISTA-100G-DEMO');
+  const sw100gPorts = llInv.ports.filter(p => p.SWITCH_ID === sw100g.SWITCH_ID);
+  assert.strictEqual(sw100gPorts.length, 34);
+  assert.strictEqual(sw100gPorts.filter(p => p.PORT_TYPE === '100G QSFP28').length, 32);
+  assert.strictEqual(sw100gPorts.filter(p => p.PORT_TYPE === '10G SFP+').length, 2);
+  assert.ok(sw100gPorts.some(p => p.PORT_NAME === 'Ethernet21/1' && p.IS_OCCUPIED), 'Port 21/1 must be occupied by PT Demo Paired Fiber');
+
+  // Verify SW-ARISTA-DEMO-05 keeps exact 52 ports of 10G SFP+ and Port 9 has no duplicate connection
+  const swDemo5Ports = llInv.ports.filter(p => p.SWITCH_ID === preSw.switchId);
+  assert.strictEqual(swDemo5Ports.length, 52);
+  assert.strictEqual(swDemo5Ports.filter(p => p.PORT_TYPE === '10G SFP+').length, 52);
+  const fiberNetConns = llGas.apiGetInterconnections(llTok, { search: 'FiberNet Sample' });
+  assert.strictEqual(fiberNetConns.length, 1, 'Existing PT Demo FiberNet Sample Port 9 VLAN 3908 must not duplicate');
+
+  // Verify PT Demo MultiSite Alpha matched existing bundling DB customer & deduplicated VLAN list
+  const alphaLlConns = llGas.apiGetInterconnections(llTok, { search: 'MultiSite Alpha' });
+  assert.strictEqual(alphaLlConns.length, 1);
+  assert.strictEqual(alphaLlConns[0].VLAN_MODE, 'Trunk');
+  assert.strictEqual(alphaLlConns[0].ALLOWED_VLANS, '371,2105,2120,2121');
+
+  // Verify Paired Endpoints (PT Demo Paired Fiber & PT Contoh QinQ Network)
+  const pairedConns = llGas.apiGetInterconnections(llTok, { search: 'Paired Fiber' });
+  assert.strictEqual(pairedConns.length, 2, 'Paired Fiber should have Endpoint A + Endpoint B');
+  const qinqPairConns = llGas.apiGetInterconnections(llTok, { search: 'Contoh QinQ' });
+  assert.strictEqual(qinqPairConns.length, 2, 'Contoh QinQ should have Endpoint A (et-0/0/28) + Endpoint B (et-0/0/24)');
+
+  // Verify Terminated client PT Demo Terminated Net has Inactive status and 1 Terminated site
+  const termRes = llGas.apiGetCustomers(llTok, { search: 'Terminated Net' });
+  assert.strictEqual(termRes.items.length, 1);
+  assert.strictEqual(termRes.items[0].CUSTOMER_STATUS, 'Inactive');
+  assert.strictEqual(termRes.items[0].SITE_TERMINATE, 1);
+
+  // Verify apiSyncSwitchPortsSpec corrects legacy mismatched port rates on DCS-7050S-52-R
+  const p52 = swDemo5Ports.find(p => p.PORT_NAME === 'Ethernet1/52');
+  llGas.apiSavePort(llTok, { portId: p52.PORT_ID, switchId: preSw.switchId, portName: 'Ethernet1/52', portType: '40G QSFP+', operationalStatus: 'Up', assignmentPolicy: 'Shared', portRole: 'Client' });
+  const syncSpecRes = llGas.apiSyncSwitchPortsSpec(llTok, preSw.switchId);
+  assert.strictEqual(syncSpecRes.updatedCount, 1);
+  assert.strictEqual(llGas.apiGetPortsBySwitch(llTok, preSw.switchId, true).find(p => p.PORT_ID === p52.PORT_ID).PORT_TYPE, '10G SFP+');
+
+  // Verify frontend getChassisPortNumber handles breakout labels (Ethernet20/1 -> 20/1) vs slot-1 ports (Ethernet1/24 -> 24)
+  const chassisNumMatch = scriptBody.match(/function getChassisPortNumber\([\s\S]*?\n\}/);
+  assert.ok(chassisNumMatch);
+  const chassisNumFn = new Function('function shortPortLabel(s){return String(s||"");}\n' + chassisNumMatch[0] + '\nreturn getChassisPortNumber;')();
+  assert.strictEqual(chassisNumFn('Ethernet20/1', 0), '20/1');
+  assert.strictEqual(chassisNumFn('Ethernet1/24', 0), '24');
+  assert.strictEqual(chassisNumFn('et-0/0/31', 0), '31');
+  assert.strictEqual(chassisNumFn('Te0/14', 0), '14');
+  assert.strictEqual(chassisNumFn('0/33', 0), '33');
+
+  // Adding a brand new ad-hoc VLAN 3995 on SW-ARISTA-DEMO-05 remains allowed when STRICT_VLAN_POLICY defaults false
+  const adhocCust = llGas.apiAddCustomer(llTok, { customerName: 'PT Adhoc Test', customerType: 'Local Loop', phone: '081200001234', saveAsDraft: true });
+  const adhocCon = llGas.apiAddInterconnection(llTok, {
+    customerId: adhocCust.customerId,
+    dataCenterId: preDc.dcId,
+    rackId: preRack.rackId,
+    switchId: preSw.switchId,
+    portId: swDemo5Ports.find(p => p.PORT_NAME === 'Ethernet1/25').PORT_ID,
+    vlanMode: 'QinQ',
+    vlanId: '3995'
+  });
+  assert.strictEqual(adhocCon.success, true);
+  llGas.apiDeleteInterconnection(llTok, adhocCon.connectionId);
+  llGas.apiDeleteCustomer(llTok, adhocCust.customerId);
+
+  // Verify Idempotency on second run with force: true
+  const llRes2 = llGas.apiImportLocalLoopCsv(llTok, { mode: 'seed', force: true });
+  assert.strictEqual(llRes2.dcsCreated, 0);
+  assert.strictEqual(llRes2.switchesCreated, 0);
+  assert.strictEqual(llRes2.portsCreated, 0);
+  assert.strictEqual(llRes2.customersCreated, 0);
+  assert.strictEqual(llRes2.sitesCreated, 0);
+  assert.strictEqual(llRes2.connectionsCreated, 0);
+
+  // Verify UI collapsible text & Switch VLAN Policies Show All / Show Less + Search Data Center helpers
+  const expTextFnMatch = scriptBody.match(/function renderExpandableTextHtml\([\s\S]*?\n\}/);
+  const swVlanFnMatch = scriptBody.match(/function renderSwitchVlanPoliciesHtml\([\s\S]*?\n\}/);
+  const dcSearchFnMatch = scriptBody.match(/function switchMatchesSearchQuery\([\s\S]*?\n\}/);
+  assert.ok(expTextFnMatch && swVlanFnMatch && dcSearchFnMatch, 'Expandable & DC search helpers must exist in Scripts.html');
+  const expTextFn = new Function('function escapeHtml(s){return String(s||"");}\n' + expTextFnMatch[0] + '\nreturn renderExpandableTextHtml;')();
+  const longVlanStr = '910,3301,3302,3303,3304,3305,3309,3310,3313,3314,3317,3320';
+  const collapsedTextHtml = expTextFn(longVlanStr, 25);
+  assert.ok(collapsedTextHtml.includes('Show all') && collapsedTextHtml.includes('data-full="' + longVlanStr + '"'));
+  assert.strictEqual(expTextFn('VLAN 60', 25).includes('Show all'), false);
+
+  const renderVlanPanelFn = new Function('state', 'function escapeHtml(s){return String(s||"");}\n' + swVlanFnMatch[0] + '\nreturn renderSwitchVlanPoliciesHtml;');
+  const mockState = { expandedSwitchVlans: {}, switchVlanQuery: {} };
+  const swRuijie = llInv.switches.find(s => s.HOSTNAME === 'SW-RUIJIE-BETA-DEMO');
+  const sampleVlans = llInv.vlans.filter(v => v.SWITCH_ID === swRuijie.SWITCH_ID);
+  assert.ok(sampleVlans.length >= 20, 'SW-RUIJIE-BETA-DEMO should have 20+ VLAN policies');
+  const vCollapsed = renderVlanPanelFn(mockState)({ SWITCH_ID: sampleVlans[0].SWITCH_ID }, sampleVlans, true);
+  assert.strictEqual(vCollapsed.includes('▾ Show All'), false, 'Header must not duplicate Show All when bottom pill already has it');
+  assert.ok(vCollapsed.includes('+' + (sampleVlans.length - 5) + ' more · Show all'), 'Collapsed panel must limit visible pills to 5');
+  mockState.expandedSwitchVlans[sampleVlans[0].SWITCH_ID] = true;
+  const vExpanded = renderVlanPanelFn(mockState)({ SWITCH_ID: sampleVlans[0].SWITCH_ID }, sampleVlans, true);
+  assert.ok(vExpanded.includes('▴ Show Less') && vExpanded.includes('Filter VLAN ID'), 'Expanded panel must show Show Less toggle + search box');
+
+  const swMatchFn = new Function(dcSearchFnMatch[0] + '\nreturn switchMatchesSearchQuery;')();
+  const ruijiePorts = llInv.ports.filter(p => p.SWITCH_ID === swRuijie.SWITCH_ID);
+  assert.strictEqual(swMatchFn(swRuijie, ruijiePorts, sampleVlans, 'paired'), true, 'DC Search must find switch by customer/VLAN/port');
+  assert.strictEqual(swMatchFn(swRuijie, ruijiePorts, sampleVlans, 'te0/10'), true, 'DC Search must find switch by port name');
+  assert.strictEqual(swMatchFn(swRuijie, ruijiePorts, sampleVlans, '3918'), true, 'DC Search must find switch by VLAN ID');
+  assert.strictEqual(swMatchFn(swRuijie, ruijiePorts, sampleVlans, 'nonexistent-xyz'), false);
+
+  // Verify Data Center Show All / Show Less + Switch Show More / Show Less card rendering
+  const stripFnMatch = scriptBody.match(/function renderCollapsedDcSwitchesStripHtml\([\s\S]*?\n\}/);
+  const dcCardFnMatch = scriptBody.match(/function renderDcCardHtml\([\s\S]*?\n\}/);
+  assert.ok(stripFnMatch && dcCardFnMatch, 'DC card helpers must exist in Scripts.html');
+  const dcCardFactory = new Function(
+    'escapeHtml', 'serviceStatusBadge', 'isTruthy', 'isPortDownStatus', 'renderSwitchPortsPanelHtml', 'renderSwitchVlanPoliciesHtml',
+    stripFnMatch[0] + '\n' + dcCardFnMatch[0] + '\nreturn renderDcCardHtml;'
+  )(
+    s => String(s || ''),
+    s => String(s || ''),
+    v => !!v,
+    () => false,
+    (sw, ps) => '<div class="mock-ports">' + ps.length + '</div>',
+    () => '<div class="mock-vlans"></div>'
+  );
+  const alphaDcId = preDc.dcId;
+  const dcEntry = {
+    dc: llInv.dataCenters.find(d => d.DC_ID === alphaDcId),
+    racks: llInv.racks.filter(r => r.DC_ID === alphaDcId).map(r => ({
+      rack: r,
+      switches: llInv.switches.filter(s => s.RACK_ID === r.RACK_ID)
+    }))
+  };
+  const firstAlphaSwId = dcEntry.racks.flatMap(r => r.switches)[0].SWITCH_ID;
+  const dcCollapsedHtml = dcCardFactory(dcEntry, llInv.ports, llInv.vlans, true, false, { expandedDataCenters: {}, expandedSwitches: {} });
+  assert.ok(dcCollapsedHtml.includes('▾ Show All') && !dcCollapsedHtml.includes('mock-ports'), 'Collapsed DC must show Show All button and compact switch strip without full port grid');
+  const dcExpandedHtml = dcCardFactory(dcEntry, llInv.ports, llInv.vlans, true, false, { expandedDataCenters: { [alphaDcId]: true }, expandedSwitches: {} });
+  assert.ok(dcExpandedHtml.includes('▴ Show Less') && dcExpandedHtml.includes('▾ Show More') && !dcExpandedHtml.includes('mock-ports'), 'Expanded DC must show Switch list with Show More first without immediately rendering port/VLAN grids');
+  const dcSwitchExpandedHtml = dcCardFactory(dcEntry, llInv.ports, llInv.vlans, true, false, { expandedDataCenters: { [alphaDcId]: true }, expandedSwitches: { [firstAlphaSwId]: true } });
+  assert.ok(dcSwitchExpandedHtml.includes('▴ Show Less') && dcSwitchExpandedHtml.includes('mock-ports'), 'Expanded Switch (Show More clicked) must render switch port grid and VLAN policies');
+  assert.ok(scriptBody.includes('function toggleSwitchExpand(') && scriptBody.includes('function openDcSwitchFromStrip('), 'Switch expand toggle helpers must exist in Scripts.html');
+
+  console.log('16. Testing Arista EOS 52-Port CLI Config Parser, Credential Sanitizer, Sync & Idempotency...');
+  // Verify sensitive lines (secrets, passwords, SNMP community) are never parsed or stored
+  const sensitiveSample = [
+    '! device: SW-ARISTA-DEMO-05 (DCS-7050S-52, EOS-4.9.8.1)',
+    'enable secret 5 $1$FAKEHASH$secret123',
+    'username admin secret 5 $1$FAKEADMIN$secret456',
+    'snmp-server community SECRET-RO-COMM ro',
+    'snmp-server location Demo Hall Rack 01',
+    'vlan 2',
+    '   name MGMT',
+    'interface Vlan2',
+    '   ip address 10.199.0.45/24'
+  ].join('\n');
+  const parsedSanitized = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_(sensitiveSample)));
+  assert.strictEqual(parsedSanitized.meta.hostname, 'SW-ARISTA-DEMO-05');
+  assert.strictEqual(parsedSanitized.meta.model, 'DCS-7050S-52');
+  assert.strictEqual(parsedSanitized.meta.managementIp, '10.199.0.45');
+  assert.strictEqual(JSON.stringify(parsedSanitized).includes('FAKEHASH'), false);
+  assert.strictEqual(JSON.stringify(parsedSanitized).includes('SECRET-RO-COMM'), false);
+
+  // When optional production seed is excluded, seed mode gracefully returns skipped
+  const seedCoreSkip = llGas.apiImportSwitchCliConfig(llTok, { mode: 'seed_cli_primary' });
+  assert.strictEqual(seedCoreSkip.skipped, true);
+
+  // Build synthetic 52-port Arista EOS CLI output (100% dummy descriptions & IPs)
+  const aristaDemoLines = [
+    '! device: SW-ARISTA-DEMO-05 (DCS-7050S-52, EOS-4.9.8.1)',
+    'Port      Name              Status       Vlan        Duplex  Speed Type',
+    'Et1       BACKHAUL-DEMO-1   connected    68            full    10G 10GBASE-LR',
+    'Et2       BACKHAUL-DEMO-2   connected    59            full    10G 10GBASE-LR',
+    'Et6       BACKHAUL-DEMO-TRK connected    trunk         full    10G 10GBASE-LR',
+    'Et9       BACKHAUL-FIBERNET connected    3908          full    10G 10GBASE-LR',
+    'Et14      BACKHAUL-SIBLING  connected    trunk         full    10G 10GBASE-LR',
+    'Et15      BACKHAUL-MAJU     connected    3917          full    10G 10GBASE-LR',
+    'Et16      BACKHAUL-MEDIA    connected    3921          full    10G 10GBASE-LR',
+    'Et18      BACKHAUL-DEMO-18  connected    60            full    10G 10GBASE-LR',
+    'Et33      DEMO-STANDBY-XE0  notconnect   trunk         full    10G Not Present',
+    'Et34      DEMO-STANDBY-XE1  notconnect   trunk         full    10G Not Present'
+  ];
+  for (let p = 1; p <= 52; p++) {
+    if ([1, 2, 6, 9, 14, 15, 16, 18, 33, 34, 40, 41, 45, 47, 48, 49, 50, 51, 52].includes(p)) continue;
+    aristaDemoLines.push(`Et${p}                        notconnect   1             full    10G Not Present`);
+  }
+  aristaDemoLines.push('Et40      BONDING-EDGE-1    connected    in Po2        full    10G 10GBASE-LR');
+  aristaDemoLines.push('Et41      BONDING-EDGE-2    connected    in Po2        full    10G 10GBASE-LR');
+  aristaDemoLines.push('Et45      UPLINK-CORE-01    connected    trunk         full    10G 10GBASE-LR');
+  aristaDemoLines.push('Et47      DEMO-SHUT-PORT    disabled     1             full    10G Not Present');
+  aristaDemoLines.push('Et48      UPLINK-CORE-02    connected    trunk         full    10G 10GBASE-LR');
+  for (let p = 49; p <= 52; p++) aristaDemoLines.push(`Et${p}      ARISTA100G-LAG    connected    in Po1        full    10G 10GBASE-LR`);
+  aristaDemoLines.push('Po1       UPLINK-LAG-40G    connected    trunk         full  40000 N/A');
+  aristaDemoLines.push('Po2       UPLINK-LAG-20G    connected    trunk         full  20000 N/A');
+  aristaDemoLines.push(
+    'vlan 2\n   name MGMT',
+    'vlan 59\n   name BACKHAUL-DEMO-2',
+    'vlan 60\n   name BACKHAUL-DEMO-18',
+    'vlan 68\n   name BACKHAUL-DEMO-1',
+    'vlan 3060-3065\n   name DEMO-SIBLING-SET',
+    'vlan 3905\n   name DEMO-TRUNK-3905',
+    'vlan 3908\n   name PT_DEMO_FIBERNET',
+    'vlan 3917\n   name BACKHAUL-MAJU',
+    'vlan 3921\n   name BACKHAUL-MEDIA',
+    'interface Port-Channel1\n   description UPLINK-CORE-40G\n   switchport mode trunk\n   switchport trunk allowed vlan 2,59,60,68,3905,3908,3917,3921',
+    'interface Port-Channel2\n   description UPLINK-DIST-20G\n   switchport mode trunk\n   switchport trunk allowed vlan 2,3060-3065',
+    'interface Ethernet1\n   description BACKHAUL-DEMO-1\n   switchport dot1q-tunnel native vlan 68\n   switchport mode dot1q-tunnel',
+    'interface Ethernet2\n   description BACKHAUL-DEMO-2\n   switchport dot1q-tunnel native vlan 59\n   switchport mode dot1q-tunnel',
+    'interface Ethernet6\n   description BACKHAUL-DEMO-TRK\n   switchport trunk allowed vlan 3905\n   switchport mode trunk',
+    'interface Ethernet9\n   description BACKHAUL-FIBERNET\n   switchport dot1q-tunnel native vlan 3908\n   switchport mode dot1q-tunnel',
+    'interface Ethernet14\n   description BACKHAUL-SIBLING\n   switchport trunk allowed vlan 3060,3061,3065\n   switchport mode trunk',
+    'interface Ethernet15\n   description BACKHAUL-MAJU\n   switchport dot1q-tunnel native vlan 3917\n   switchport mode dot1q-tunnel',
+    'interface Ethernet16\n   description BACKHAUL-MEDIA\n   switchport dot1q-tunnel native vlan 3921\n   switchport mode dot1q-tunnel',
+    'interface Ethernet18\n   description BACKHAUL-DEMO-18\n   switchport dot1q-tunnel native vlan 60\n   switchport mode dot1q-tunnel',
+    'interface Ethernet33\n   description DEMO-STANDBY-XE0\n   switchport mode trunk',
+    'interface Ethernet34\n   description DEMO-STANDBY-XE1\n   switchport mode trunk',
+    'interface Ethernet40\n   description BONDING-EDGE-1\n   channel-group 2 mode active',
+    'interface Ethernet41\n   description BONDING-EDGE-2\n   channel-group 2 mode active',
+    'interface Ethernet45\n   description UPLINK-CORE-01\n   switchport mode trunk',
+    'interface Ethernet47\n   description DEMO-SHUT-PORT\n   shutdown',
+    'interface Ethernet48\n   description UPLINK-CORE-02\n   switchport mode trunk',
+    'interface Ethernet49\n   description ARISTA100G-LAG\n   channel-group 1 mode active',
+    'interface Ethernet50\n   description ARISTA100G-LAG\n   channel-group 1 mode active',
+    'interface Ethernet51\n   description ARISTA100G-LAG\n   channel-group 1 mode active',
+    'interface Ethernet52\n   description ARISTA100G-LAG\n   channel-group 1 mode active',
+    'interface Vlan2\n   ip address 10.199.0.45/24'
+  );
+
+  const cliRes = llGas.apiImportSwitchCliConfig(llTok, {
+    mode: 'text',
+    switchId: preSw.switchId,
+    cliText: aristaDemoLines.join('\n')
+  });
+  console.log('    ' + cliRes.message);
+  assert.strictEqual(cliRes.success, true);
+  assert.strictEqual(cliRes.switchId, preSw.switchId);
+  assert.strictEqual(cliRes.connectedPorts, 16);
+  assert.strictEqual(cliRes.downPorts, 1);
+
+  // Verify post-sync SW-ARISTA-DEMO-05 inventory state
+  const postInv = llGas.apiGetInventoryOverview(llTok);
+  const postSw5 = postInv.switches.find(s => s.SWITCH_ID === preSw.switchId);
+  assert.strictEqual(postSw5.MANAGEMENT_IP, '10.199.0.45');
+
+  const postSw5AllPorts = postInv.ports.filter(p => p.SWITCH_ID === preSw.switchId);
+  const postSw5Ports = postSw5AllPorts.filter(p => !p.IS_BONDING);
+  const postSw5Bondings = postSw5AllPorts.filter(p => p.IS_BONDING);
+  assert.strictEqual(postSw5Ports.length, 52, 'SW-ARISTA-DEMO-05 must keep exact 52 physical ports with zero duplicates');
+  assert.strictEqual(postSw5Ports.filter(p => p.PORT_TYPE === '10G SFP+').length, 52);
+  assert.strictEqual(postSw5Bondings.length, 2, 'SW-ARISTA-DEMO-05 must sync Po1 and Po2 logical bonding rows');
+  assert.strictEqual(postSw5Bondings.map(b => b.PORT_NAME).sort().join(','), 'Po1,Po2');
+  assert.strictEqual(postSw5Ports.filter(p => p.BONDING_GROUP === 'Po1').length, 4, 'Po1 must have 4 member ports (Et49-52)');
+  assert.strictEqual(postSw5Ports.filter(p => p.BONDING_GROUP === 'Po2').length, 2, 'Po2 must have 2 member ports (Et40-41)');
+  assert.strictEqual(postSw5.BONDING_SPEC.prefix, 'Po');
+  assert.strictEqual(postSw5.BONDING_SPEC.nextSuggestedName, 'Po3');
+
+  const downPorts = postSw5Ports.filter(p => p.OPERATIONAL_STATUS === 'Down');
+  assert.strictEqual(downPorts.length, 1, 'Exactly 1 shutdown port (Et47 DEMO-SHUT-PORT)');
+  assert.strictEqual(downPorts[0].PORT_NAME, 'Ethernet1/47');
+  assert.strictEqual(downPorts[0].IS_OCCUPIED, false);
+
+  const occupiedPorts = postSw5Ports.filter(p => p.OPERATIONAL_STATUS !== 'Down' && p.IS_OCCUPIED);
+  assert.strictEqual(occupiedPorts.length, 16);
+  const p33 = postSw5Ports.find(p => p.PORT_NAME === 'Ethernet1/33');
+  assert.strictEqual(p33.IS_OCCUPIED, false, 'notconnect standby uplink Et33 must remain grey (not falsely green)');
+  assert.ok(p33.NOTES.includes('DEMO-STANDBY-XE0'), 'notconnect standby description preserved in port NOTES');
+
+  // Verify VLAN policies & running-config corrections on existing interconnections
+  const postSw5Vlans = postInv.vlans.filter(v => v.SWITCH_ID === preSw.switchId);
+  assert.ok(postSw5Vlans.length >= 13);
+  assert.ok(postSw5Vlans.some(v => Number(v.VLAN_ID) === 3917 && v.VLAN_NAME.includes('MAJU')));
+
+  const sw5Conns = llGas.apiGetInterconnections(llTok, {}).filter(c => c.SWITCH_ID === preSw.switchId);
+  const demo6Con = sw5Conns.find(c => c.PORT_NAME === 'Ethernet1/6');
+  assert.strictEqual(demo6Con.VLAN_MODE, 'Trunk', 'Et6 corrected to Trunk');
+  assert.strictEqual(String(demo6Con.ALLOWED_VLANS), '3905');
+
+  const majuCon = sw5Conns.find(c => c.PORT_NAME === 'Ethernet1/15');
+  assert.strictEqual(majuCon.VLAN_MODE, 'QinQ');
+  assert.strictEqual(String(majuCon.VLAN_ID), '3917', 'Et15 corrected from CSV 3921 to running-config 3917');
+
+  // Verify Et14 BACKHAUL-SIBLING bound portless siblings (3060, 3061) + main (3065) cleanly as Trunk
+  const siblingConns = sw5Conns.filter(c => c.CUSTOMER_NAME.includes('Sibling Net'));
+  assert.strictEqual(siblingConns.length, 3);
+  assert.ok(siblingConns.every(c => c.PORT_NAME === 'Ethernet1/14' && c.VLAN_MODE === 'Trunk'), 'All 3 sibling sites must bind to Et14 as Trunk');
+  assert.strictEqual(siblingConns.map(c => String(c.ALLOWED_VLANS)).sort().join(','), '3060,3061,3065');
+
+  // Verify idempotency on second text import run
+  const cliRes2 = llGas.apiImportSwitchCliConfig(llTok, { mode: 'text', switchId: preSw.switchId, cliText: aristaDemoLines.join('\n') });
+  assert.strictEqual(cliRes2.portsCreated, 0);
+  assert.strictEqual(cliRes2.vlansCreated, 0);
+  assert.strictEqual(cliRes2.customersCreated, 0);
+  assert.strictEqual(cliRes2.connectionsCreated, 0);
+  assert.strictEqual(cliRes2.connectionsUpdated, 0);
+
+  // Verify arbitrary CLI text import mode strips secrets & updates notes safely
+  const customCliRes = llGas.apiImportSwitchCliConfig(llTok, {
+    mode: 'text',
+    switchId: preSw.switchId,
+    cliText: [
+      'enable secret 5 $1$NEVERSTORE$xyz',
+      'snmp-server community NEVERSTORE_COMM ro',
+      'interface Ethernet26',
+      '   description SPARE-TEST-LINK'
+    ].join('\n')
+  });
+  assert.strictEqual(customCliRes.success, true);
+  const p26After = llGas.apiGetPortsBySwitch(llTok, preSw.switchId, true).find(p => p.PORT_NAME === 'Ethernet1/26');
+  assert.ok(p26After.NOTES.includes('SPARE-TEST-LINK'));
+  assert.strictEqual(p26After.NOTES.includes('NEVERSTORE'), false);
+
+  // Verify renderDcCardHtml renders CLI import button on switch card
+  assert.ok(dcExpandedHtml.includes('openSwitchCliImportModal') && dcExpandedHtml.includes('CLI'), 'Switch card must render CLI import button');
+
+  console.log('17. Testing Multi-Vendor Bonding Auto-Detect (Po/Ag/Eth-Trunk/ae), Breakout Deduplication & Plotting...');
+  // 17a. Vendor-aware bonding prefix detection
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Arista', 'DCS-7050S-52-R', 'SW-ARISTA-DEMO-04', []).prefix, 'Po');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Cisco', 'Nexus 93180YC', 'SW-N9K-DEMO-01', []).prefix, 'Po');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Ruijie', 'RG-S5750', 'SW-RUIJIE-BETA-DEMO', []).prefix, 'Ag');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Huawei', 'CE6810-48S4Q-EI', 'SW-HW-DEMO-01', []).prefix, 'Eth-Trunk');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Juniper', 'QFX5200-32C', 'SW-QFX-DEMO-01', []).prefix, 'ae');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Juniper', 'QFX5200-32C', 'SW-QFX-DEMO-01', []).nextSuggestedName, 'ae0');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('MikroTik', 'CRS328-24P-4S+', 'SW-MT-DEMO-01', []).prefix, 'bonding');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('H3C', 'S5820', 'SW-H3C-DEMO-01', []).prefix, 'BAGG');
+  assert.strictEqual(llGas.detectSwitchBondingSpec_('Aruba', '8320', 'SW-ARUBA-DEMO-01', []).prefix, 'lag');
+
+  // 17b. Multi-vendor CLI parsing (Ruijie Ag, Huawei Eth-Trunk, Juniper ae)
+  const parsedRuijie = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_([
+    'hostname SW-RUIJIE-BETA-DEMO',
+    'interface AggregatePort 1',
+    ' description UPLINK-DEMO-CORE',
+    ' switchport mode trunk',
+    ' switchport trunk allowed vlan 2,3918',
+    '!',
+    'interface TenGigabitEthernet 0/1',
+    ' description LAG-CORE-1',
+    ' port-group 1 mode active',
+    '!',
+    'interface TenGigabitEthernet 0/2',
+    ' description LAG-CORE-2',
+    ' port-group 1 mode active'
+  ].join('\n'))));
+  assert.strictEqual(parsedRuijie.bondingList.length, 1);
+  assert.strictEqual(parsedRuijie.bondingList[0].name, 'Ag1');
+  assert.strictEqual(parsedRuijie.interfaces.filter(i => i.channelGroup === 'Ag1').length, 2);
+
+  const parsedHuawei = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_([
+    'sysname SW-HW-DEMO-01',
+    'vlan batch 2 100 to 102',
+    'interface Eth-Trunk1',
+    ' description UPLINK-DEMO-GAMMA',
+    ' port link-type trunk',
+    ' port trunk allow-pass vlan 2 100 to 102',
+    '#',
+    'interface 10GE1/0/1',
+    ' eth-trunk 1',
+    '#',
+    'interface 10GE1/0/2',
+    ' eth-trunk 1',
+    '#',
+    '10GE1/0/1  up  up',
+    '10GE1/0/2  up  up',
+    'Eth-Trunk1  up  up'
+  ].join('\n'))));
+  assert.strictEqual(parsedHuawei.bondingList.length, 1);
+  assert.strictEqual(parsedHuawei.bondingList[0].name, 'Eth-Trunk1');
+  assert.strictEqual(parsedHuawei.bondingList[0].isConnected, true);
+  assert.ok(parsedHuawei.vlans.some(v => v.vlanId === 100) && parsedHuawei.vlans.some(v => v.vlanId === 102));
+
+  const parsedJuniper = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_([
+    'set system host-name SW-QFX-DEMO-01',
+    'set interfaces et-0/0/30 ether-options 802.3ad ae0',
+    'set interfaces et-0/0/31 ether-options 802.3ad ae0',
+    'set interfaces ae0 description UPLINK-DEMO-DELTA',
+    'et-0/0/30  up  up',
+    'et-0/0/31  up  up',
+    'ae0        up  up'
+  ].join('\n'))));
+  assert.strictEqual(parsedJuniper.bondingList.length, 1);
+  assert.strictEqual(parsedJuniper.bondingList[0].name, 'ae0');
+  assert.strictEqual(parsedJuniper.bondingList[0].description, 'UPLINK-DEMO-DELTA');
+  assert.strictEqual(parsedJuniper.bondingList[0].isConnected, true);
+
+  // 17c. DCS-7060CX-32S (SW-ARISTA-100G-DEMO) Breakout CLI Import + Ghost Duplicate Cleanup + Accurate Mixed Rates
+  const sw100gBefore = postInv.switches.find(s => s.HOSTNAME === 'SW-ARISTA-100G-DEMO');
+  // Inject a simulated legacy ghost "Ethernet1/2" to prove CLI import merges & removes ghost duplicates cleanly
+  llGas.apiSavePort(llTok, {
+    switchId: sw100gBefore.SWITCH_ID,
+    portName: 'Ethernet1/2',
+    portType: '100G QSFP28',
+    operationalStatus: 'Up',
+    assignmentPolicy: 'Dedicated',
+    portRole: 'Client'
+  });
+  const arista100gCliLines = [
+    '! device: SW-ARISTA-100G-DEMO (DCS-7060CX-32S, EOS-4.21)',
+    'Port      Name              Status       Vlan        Duplex  Speed Type'
+  ];
+  for (let cage = 1; cage <= 32; cage++) {
+    if (cage === 29 || cage === 31 || cage === 32) {
+      for (let ln = 1; ln <= 4; ln++) {
+        const isPo = cage === 31;
+        arista100gCliLines.push(`Et${cage}/${ln}  ${isPo ? 'DEMO-LAG-' + ln : ''}  ${isPo ? 'connected' : 'notconnect'}  ${isPo ? 'in Po10' : '1'}  full  10G  ${isPo ? '10GBASE-LR' : 'Not Present'}`);
+      }
+    } else if (cage === 1) {
+      arista100gCliLines.push(`Et1/1  UPLINK-CORE-100G  connected  trunk  full  100G  100GBASE-LR4`);
+    } else if (cage === 21) {
+      arista100gCliLines.push(`Et21/1  BACKHAUL-PAIRED  connected  3918  full  10G  10GBASE-LR`);
+    } else {
+      arista100gCliLines.push(`Et${cage}/1  notconnect  1  full  100G  Not Present`);
+    }
+  }
+  arista100gCliLines.push('Et33/1  notconnect  1  full  10G  Not Present');
+  arista100gCliLines.push('Et34/1  notconnect  1  full  10G  Not Present');
+  arista100gCliLines.push('Po10  SW-DEMO-LAG  connected  trunk  full  40000  N/A');
+  arista100gCliLines.push('interface Port-Channel10');
+  arista100gCliLines.push('   description SW-DEMO-LAG');
+  arista100gCliLines.push('   switchport mode trunk');
+  arista100gCliLines.push('   switchport trunk allowed vlan 2,3918');
+  arista100gCliLines.push('interface Ethernet21/1');
+  arista100gCliLines.push('   description BACKHAUL-PAIRED');
+  arista100gCliLines.push('   switchport access vlan 3918');
+  arista100gCliLines.push('   switchport mode dot1q-tunnel');
+  for (let ln = 1; ln <= 4; ln++) {
+    arista100gCliLines.push(`interface Ethernet31/${ln}`);
+    arista100gCliLines.push(`   description DEMO-LAG-${ln}`);
+    arista100gCliLines.push('   channel-group 10 mode active');
+  }
+  arista100gCliLines.push('interface Vlan2');
+  arista100gCliLines.push('   ip address 10.199.0.32/24');
+
+  const a100Res = llGas.apiImportSwitchCliConfig(llTok, {
+    mode: 'text',
+    switchId: sw100gBefore.SWITCH_ID,
+    cliText: arista100gCliLines.join('\n')
+  });
+  console.log('    ' + a100Res.message);
+  assert.strictEqual(a100Res.success, true);
+  assert.strictEqual(a100Res.bondingSynced, 1);
+  assert.ok(a100Res.cleanedDuplicates >= 1, 'Ghost duplicate Ethernet1/2 must be cleaned up automatically');
+
+  const sw100gAfterPorts = llGas.apiGetPortsBySwitch(llTok, sw100gBefore.SWITCH_ID, true);
+  const sw100gPhys = sw100gAfterPorts.filter(p => !p.IS_BONDING);
+  const sw100gLags = sw100gAfterPorts.filter(p => p.IS_BONDING);
+  assert.strictEqual(sw100gPhys.length, 43, 'DCS-7060CX-32S must have exact 43 physical+breakout ports (32 cages + 9 sub-lanes + 2 SFP+), zero ghosts');
+  assert.strictEqual(sw100gPhys.some(p => p.PORT_NAME === 'Ethernet1/2' || p.PORT_NAME === 'Ethernet2'), false, 'Legacy unslashed/slot-1 ghosts must not remain');
+  assert.strictEqual(sw100gPhys.find(p => p.PORT_NAME === 'Ethernet1/1').PORT_TYPE, '100G QSFP28');
+  assert.strictEqual(sw100gPhys.find(p => p.PORT_NAME === 'Ethernet31/1').PORT_TYPE, '10G SFP+');
+  assert.strictEqual(sw100gPhys.find(p => p.PORT_NAME === 'Ethernet33/1').PORT_TYPE, '10G SFP+');
+  assert.strictEqual(sw100gLags.length, 1);
+  assert.strictEqual(sw100gLags[0].PORT_NAME, 'Po10');
+  assert.strictEqual(sw100gPhys.filter(p => p.BONDING_GROUP === 'Po10').length, 4);
+
+  // 17d. Bonding CRUD (apiSaveSwitchBonding / apiDeleteSwitchBonding) on Ruijie switch
+  const rjPortsBefore = llGas.apiGetPortsBySwitch(llTok, swRuijie.SWITCH_ID, true).filter(p => !p.IS_BONDING);
+  const m1 = rjPortsBefore[0];
+  const m2 = rjPortsBefore[1];
+  const saveLagRes = llGas.apiSaveSwitchBonding(llTok, {
+    switchId: swRuijie.SWITCH_ID,
+    bondingName: 'Ag1',
+    portRole: 'Uplink',
+    operationalStatus: 'Up',
+    assignmentPolicy: 'Trunk',
+    targetDescription: 'UPLINK-DEMO-CORE',
+    memberPortIds: [m1.PORT_ID, m2.PORT_ID]
+  });
+  assert.strictEqual(saveLagRes.success, true);
+  assert.strictEqual(saveLagRes.bondingName, 'Ag1');
+  assert.strictEqual(saveLagRes.memberCount, 2);
+
+  const rjPortsAfterAdd = llGas.apiGetPortsBySwitch(llTok, swRuijie.SWITCH_ID, true);
+  assert.strictEqual(rjPortsAfterAdd.filter(p => !p.IS_BONDING && p.BONDING_GROUP === 'Ag1').length, 2);
+  assert.ok(rjPortsAfterAdd.some(p => p.IS_BONDING && p.PORT_NAME === 'Ag1'));
+
+  // Rename Ag1 -> Ag2
+  const renameLagRes = llGas.apiSaveSwitchBonding(llTok, {
+    portId: saveLagRes.portId,
+    previousName: 'Ag1',
+    switchId: swRuijie.SWITCH_ID,
+    bondingName: 'Ag2',
+    portRole: 'Uplink',
+    operationalStatus: 'Up',
+    assignmentPolicy: 'Trunk',
+    targetDescription: 'UPLINK-DEMO-CORE-V2',
+    memberPortIds: [m1.PORT_ID, m2.PORT_ID]
+  });
+  assert.strictEqual(renameLagRes.bondingName, 'Ag2');
+  assert.strictEqual(llGas.apiGetPortsBySwitch(llTok, swRuijie.SWITCH_ID, true).filter(p => !p.IS_BONDING && p.BONDING_GROUP === 'Ag2').length, 2);
+
+  // Delete / Ungroup Ag2 (physical ports preserved)
+  const delLagRes = llGas.apiDeleteSwitchBonding(llTok, { portId: saveLagRes.portId, switchId: swRuijie.SWITCH_ID, bondingName: 'Ag2' });
+  assert.strictEqual(delLagRes.success, true);
+  assert.strictEqual(delLagRes.detachedCount, 2);
+  const rjPortsAfterDel = llGas.apiGetPortsBySwitch(llTok, swRuijie.SWITCH_ID, true);
+  assert.strictEqual(rjPortsAfterDel.filter(p => !p.IS_BONDING).length, rjPortsBefore.length, 'Physical ports must remain intact after ungrouping bonding');
+  assert.strictEqual(rjPortsAfterDel.some(p => p.IS_BONDING && p.PORT_NAME === 'Ag2'), false);
+
+  // 17e. Verify Re-Sync Snapshot CLI buttons are hidden by default & driven by runtime seed config only
+  const componentsHtml = fs.readFileSync(path.join(ROOT, 'src/frontend/partials/Components.html'), 'utf8');
+  assert.ok(/id="btnSyncCliSeedPrimary"[^>]*class="[^"]*\bhidden\b/.test(componentsHtml), 'Re-Sync CLI primary button must be hidden by default');
+  assert.ok(scriptBody.includes("isPrimarySeed = !!(swObj && state.cliSeedPrimaryRegex"), 'onSwitchCliTargetChange must gate CLI seed re-sync button via runtime state rule');
+
+  // 17f. Verify frontend renderSwitchPortsPanelHtml plots Bonding strip & physical member tags per vendor
+  const renderBundleSrc = [
+    'isBondingPortClient',
+    'parsePortSpeedGbpsClient',
+    'formatCompactBondingTag',
+    'detectSwitchBondingSpecClient',
+    'buildSwitchBondingGroups',
+    'getChassisPortNumber',
+    'buildPortJackSvg',
+    'renderChassisPortSlotHtml',
+    'renderSwitchBondingStripHtml',
+    'renderSwitchPortsPanelHtml'
+  ].map(fn => {
+    const m = scriptBody.match(new RegExp('function ' + fn + '\\([\\s\\S]*?\\n\\}'));
+    assert.ok(m, 'Missing frontend helper: ' + fn);
+    return m[0];
+  }).join('\n');
+
+  const renderPortsPanelFn = new Function(
+    'state', 'escapeHtml', 'shortPortLabel', 'isPortDownStatus', 'detectSwitchHardwareSpec', 'renderPortsDetailTableHtml',
+    renderBundleSrc + '\nreturn renderSwitchPortsPanelHtml;'
+  )(
+    { permissions: { 'master:manage': true }, switchPortViewMode: {} },
+    s => String(s || ''),
+    s => String(s || ''),
+    st => ['inactive', 'down', 'faulty'].includes(String(st || '').toLowerCase()),
+    () => null,
+    () => ''
+  );
+
+  const sw5PanelHtml = renderPortsPanelFn(postSw5, postSw5AllPorts, { mode: 'inventory' });
+  assert.ok(sw5PanelHtml.includes('Ports (52)'), 'Demo 52-port switch panel must display exact 52 physical ports');
+  assert.ok(sw5PanelHtml.includes('PORT-CHANNEL / Po (2)'), 'Demo 52-port switch panel must plot 2 Port-Channels');
+  assert.ok(sw5PanelHtml.includes('40G (4×10G)') && sw5PanelHtml.includes('20G (2×10G)'), 'Demo 52-port switch panel must compute aggregate bandwidth for Po1 & Po2');
+  assert.ok(sw5PanelHtml.includes('slot-lag-c0') && sw5PanelHtml.includes('Po1') && sw5PanelHtml.includes('Po2'), 'Physical member slots must carry color-coded lag indicator without stretching layout');
+  assert.strictEqual(sw5PanelHtml.includes('has-lag') || sw5PanelHtml.includes('sw-slot-lag-spacer') || sw5PanelHtml.includes('Rapikan Port'), false, 'Default compact layout must not add stretched has-lag spacers or Rapikan Port button');
+
+  // 17g. Verify Ruijie Te0/ & Fo0/ auto-detection (both specific models and generic XXS+YQXS patterns), CLI parsing & VSU stack
+  const rj6220Spec = llGas.detectSwitchPortSpec_('Ruijie', 'RG-S6220-48XS6QXS', 'SW-RUIJIE-DEMO-01');
+  assert.strictEqual(rj6220Spec.portCount, 54);
+  assert.strictEqual(rj6220Spec.prefix, 'Te0/');
+  assert.strictEqual(rj6220Spec.banks[0].prefix, 'Te0/');
+  assert.strictEqual(rj6220Spec.banks[1].prefix, 'Fo0/');
+  assert.strictEqual(rj6220Spec.banks[1].portType, '40G QSFP+');
+
+  const rjGenericQxs = llGas.detectSwitchPortSpec_('Ruijie', 'RG-S6000C-48XS4QXS', 'SW-RUIJIE-02');
+  assert.strictEqual(rjGenericQxs.portCount, 52);
+  assert.strictEqual(rjGenericQxs.banks[0].prefix, 'Te0/');
+  assert.strictEqual(rjGenericQxs.banks[0].portType, '10G SFP+');
+  assert.strictEqual(rjGenericQxs.banks[1].prefix, 'Fo0/');
+  assert.strictEqual(rjGenericQxs.banks[1].portType, '40G QSFP+');
+
+  const parsedVsu = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_([
+    'TenGigabitEthernet 1/0/1   CORE-SW1   up  trunk Full 10G fiber',
+    'TenGigabitEthernet 2/0/1   CORE-SW2   up  trunk Full 10G fiber',
+    'FortyGigabitEthernet 1/0/49 UPLINK-1  up  trunk Full 40G fiber',
+    'FortyGigabitEthernet 2/0/49 UPLINK-2  up  trunk Full 40G fiber'
+  ].join('\n'))));
+  assert.strictEqual(parsedVsu.interfaces.length, 4, 'VSU 3-part stack ports across unit 1/0 and 2/0 plus Fo1/0/49 must not collide');
+
+  const swRuijieDemo1 = postInv.switches.find(s => s.HOSTNAME === 'SW-RUIJIE-DEMO-01');
+  assert.ok(swRuijieDemo1, 'SW-RUIJIE-DEMO-01 must exist');
+  const rjDemo1PortsBefore = llGas.apiGetPortsBySwitch(llTok, swRuijieDemo1.SWITCH_ID, true);
+  assert.ok(rjDemo1PortsBefore.some(p => p.PORT_NAME === 'Te0/20'), 'SW-RUIJIE-DEMO-01 CSV port 20 must automatically use Ruijie prefix Te0/20');
+  assert.ok(rjDemo1PortsBefore.some(p => p.PORT_NAME === 'Te0/24'), 'SW-RUIJIE-DEMO-01 CSV port 24 must automatically use Ruijie prefix Te0/24');
+
+  // Test Ruijie CLI with BOTH Te0/ and Fo0/ (including Fo0/1 not colliding with Te0/1!) + Ruijie down vs administratively down
+  const rjCliRes = llGas.apiImportSwitchCliConfig(llTok, {
+    mode: 'text',
+    switchId: swRuijieDemo1.SWITCH_ID,
+    cliText: [
+      'hostname SW-RUIJIE-DEMO-01',
+      'TenGigabitEthernet 0/1      BACKHAUL-TEST   up                    trunk Full 10G fiber',
+      'TenGigabitEthernet 0/2                      down                  1     Unknown Unknown fiber',
+      'TenGigabitEthernet 0/3      UNUSED-SHUT     administratively down 1     Unknown Unknown fiber',
+      'FortyGigabitEthernet 0/1    UPLINK-CORE-1   up                    in Ag1 Full 40G fiber',
+      'FortyGigabitEthernet 0/2    UPLINK-CORE-2   up                    in Ag1 Full 40G fiber',
+      'AggregatePort 1             UPLINK-40G-LAG  up                    trunk Full 80G --',
+      'interface AggregatePort 1',
+      ' description UPLINK-40G-LAG',
+      ' switchport mode trunk',
+      ' switchport trunk allowed vlan 2,250-251',
+      '!',
+      'interface FortyGigabitEthernet 0/1',
+      ' description UPLINK-CORE-1',
+      ' port-group 1 mode active',
+      '!',
+      'interface FortyGigabitEthernet 0/2',
+      ' description UPLINK-CORE-2',
+      ' port-group 1 mode active'
+    ].join('\n')
+  });
+  assert.strictEqual(rjCliRes.success, true);
+  const rjI1PortsAfter = llGas.apiGetPortsBySwitch(llTok, swRuijieDemo1.SWITCH_ID, true);
+  const rjTe1 = rjI1PortsAfter.find(p => p.PORT_NAME === 'Te0/1');
+  const rjTe2 = rjI1PortsAfter.find(p => p.PORT_NAME === 'Te0/2');
+  const rjTe3 = rjI1PortsAfter.find(p => p.PORT_NAME === 'Te0/3');
+  const rjFo1 = rjI1PortsAfter.find(p => p.PORT_NAME === 'Fo0/1');
+  const rjFo2 = rjI1PortsAfter.find(p => p.PORT_NAME === 'Fo0/2');
+  assert.ok(rjTe1 && rjFo1 && rjFo2, 'Te0/1 and Fo0/1 must coexist without key collision');
+  assert.strictEqual(rjTe1.PORT_TYPE, '10G SFP+');
+  assert.strictEqual(rjFo1.PORT_TYPE, '40G QSFP+');
+  assert.strictEqual(rjFo1.BONDING_GROUP, 'Ag1');
+  assert.strictEqual(rjFo2.BONDING_GROUP, 'Ag1');
+  assert.strictEqual(rjTe2.OPERATIONAL_STATUS, 'Up', 'Ruijie plain down = notconnect (grey), not red Down');
+  assert.strictEqual(rjTe3.OPERATIONAL_STATUS, 'Down', 'Ruijie administratively down = red Down');
+
+  // Verify Ruijie Fo0/ ports sort AFTER Te0/ ports (clean right-hand 40G QSFP+ bank)
+  const rjPhysNames = rjI1PortsAfter.filter(p => !p.IS_BONDING).map(p => p.PORT_NAME);
+  assert.ok(rjPhysNames.indexOf('Te0/24') < rjPhysNames.indexOf('Fo0/1'), 'Fo0/ (40G) must sort after Te0/ (10G)');
+
+  const swRuijiePanelHtml = renderPortsPanelFn(swRuijie, rjPortsAfterDel, { mode: 'inventory' });
+  assert.ok(swRuijiePanelHtml.includes('＋ Ag') && !swRuijiePanelHtml.includes('Belum ada port bonding'), 'Switch with 0 bondings must stay clean in default layout without empty bonding placeholder box');
+
+  const swHuaweiMock = { SWITCH_ID: 'SW-HW', HOSTNAME: 'SW-HW-DEMO-01', VENDOR: 'Huawei', MODEL: 'CE6810-48S4Q-EI' };
+  const swHuaweiPanelHtml = renderPortsPanelFn(swHuaweiMock, [], { mode: 'inventory' });
+  assert.ok(swHuaweiPanelHtml.includes('Buat') || swHuaweiPanelHtml.includes('SW-HW-DEMO-01'));
+  const swHuaweiWithPortHtml = renderPortsPanelFn(swHuaweiMock, [{ PORT_ID: 'P1', SWITCH_ID: 'SW-HW', PORT_NAME: '10GE1/0/1', PORT_TYPE: '10G SFP+', OPERATIONAL_STATUS: 'Up', PORT_ROLE: 'Client' }], { mode: 'inventory' });
+  assert.ok(swHuaweiWithPortHtml.includes('＋ Eth-Trunk'), 'Huawei switch must auto-detect Eth-Trunk bonding button label');
+
+  const swJuniperMock = { SWITCH_ID: 'SW-JN', HOSTNAME: 'SW-QFX-DEMO-01', VENDOR: 'Juniper', MODEL: 'QFX5200-32C' };
+  const swJuniperHtml = renderPortsPanelFn(swJuniperMock, [{ PORT_ID: 'P2', SWITCH_ID: 'SW-JN', PORT_NAME: 'et-0/0/0', PORT_TYPE: '100G QSFP28', OPERATIONAL_STATUS: 'Up', PORT_ROLE: 'Client' }], { mode: 'inventory' });
+  assert.ok(swJuniperHtml.includes('＋ ae'), 'Juniper switch must auto-detect ae bonding button label');
+
+  console.log('18. Testing Ruijie RGOS 54-Port Snapshot Sync, Sanitizer, Duplicate Cleanup & Bulk Prefix Replace...');
+  // 18a. Sanitizer strips Ruijie password formats
+  const rjSeedSkip = llGas.apiImportSwitchCliConfig(llTok, { mode: 'seed_cli_secondary' });
+  assert.strictEqual(rjSeedSkip.skipped, true);
+  const parsedRjSan = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_([
+    'hostname SW-RUIJIE-DEMO-01',
+    'install 0 RG-S6220-48XS6QXS-H',
+    'username testuser password FAKEPASS_NEVER_STORE',
+    'enable password FAKEENABLE_NEVER_STORE',
+    'vlan range 1,75,253-255',
+    'interface TenGigabitEthernet 0/19',
+    ' switchport mode dot1q-tunnel',
+    ' switchport dot1q-tunnel allowed vlan add untagged 442',
+    ' switchport dot1q-tunnel native vlan 442',
+    'interface VLAN 2',
+    ' ip address 10.199.0.51 255.255.255.0',
+    'interface VLAN 2109',
+    ' ip address 10.199.14.1 255.255.255.0'
+  ].join('\n'))));
+  assert.strictEqual(JSON.stringify(parsedRjSan).includes('FAKEPASS'), false);
+  assert.strictEqual(JSON.stringify(parsedRjSan).includes('FAKEENABLE'), false);
+  assert.strictEqual(parsedRjSan.meta.model, 'RG-S6220-48XS6QXS-H');
+  assert.strictEqual(parsedRjSan.meta.vendor, 'Ruijie');
+  assert.strictEqual(parsedRjSan.meta.managementIp, '10.199.0.51', 'Must keep VLAN 2 MGMT IP rather than overwriting with VLAN 2109');
+  assert.ok(parsedRjSan.vlans.some(v => v.vlanId === 75) && parsedRjSan.vlans.some(v => v.vlanId === 254), 'vlan range must expand into MASTER_VLAN');
+  const parsedIf19 = parsedRjSan.interfaces.find(i => i.rawPort === 'TenGigabitEthernet0/19');
+  assert.strictEqual(parsedIf19.vlanMode, 'QinQ');
+  assert.strictEqual(parsedIf19.vlanId, '442');
+
+  // 18b. Fresh sandbox testing duplicate port boards (48 Gi0/ + 48 Ethernet1/ -> 54 consolidated Te0/ + Fo0/)
+  const rjBox = createGasSandbox();
+  const rjTok = rjBox.apiGetAuthState().sessionToken;
+  rjBox.apiImportLocalLoopCsv(rjTok, { mode: 'seed' });
+  const rjSwObj = rjBox.apiGetInventoryOverview(rjTok).switches.find(s => s.HOSTNAME === 'SW-RUIJIE-DEMO-01');
+  rjBox.apiGenerateSwitchPorts(rjTok, { switchId: rjSwObj.SWITCH_ID, portCount: 48, prefix: 'Gi0/', startNumber: 1, portType: '10G SFP+' });
+  rjBox.apiGenerateSwitchPorts(rjTok, { switchId: rjSwObj.SWITCH_ID, portCount: 48, prefix: 'Ethernet1/', startNumber: 1, portType: '10G SFP+' });
+  assert.strictEqual(rjBox.apiGetPortsBySwitch(rjTok, rjSwObj.SWITCH_ID, true).length, 98, 'Simulated pre-fix duplicate count should be 98 (2+48+48)');
+
+  const rjDemoCliLines = [
+    'hostname SW-RUIJIE-DEMO-01',
+    'install 0 RG-S6220-48XS6QXS-H'
+  ];
+  for (let i = 1; i <= 48; i++) {
+    if (i <= 5) rjDemoCliLines.push(`TenGigabitEthernet 0/${i}   up   up   RO-DEMO-${i}`);
+    else if (i === 20) rjDemoCliLines.push('TenGigabitEthernet 0/20  up   up   XCONN-DEMO-BETA');
+    else if (i === 24) rjDemoCliLines.push('TenGigabitEthernet 0/24  up   up   BACKHAUL-DUALVLAN');
+    else if (i >= 30 && i <= 39) rjDemoCliLines.push(`TenGigabitEthernet 0/${i}  up   up   RO-UPSTREAM-${i}`);
+    else rjDemoCliLines.push(`TenGigabitEthernet 0/${i}  down up   `);
+  }
+  for (let f = 49; f <= 54; f++) {
+    rjDemoCliLines.push(`FortyGigabitEthernet 0/${f}  ${f <= 52 ? 'up' : 'down'}  up  ${f === 49 ? 'TO-CORE-DEMO-100G' : (f <= 52 ? 'UPLINK-DEMO-40G-' + f : '')}`);
+  }
+  rjDemoCliLines.push('vlan range 1,250-260,300,1500');
+  rjDemoCliLines.push('interface TenGigabitEthernet 0/20\n switchport mode trunk\n switchport trunk allowed vlan 250-251,253-260');
+  rjDemoCliLines.push('interface TenGigabitEthernet 0/24\n switchport mode trunk\n switchport trunk allowed vlan 300,1500');
+  rjDemoCliLines.push('interface FortyGigabitEthernet 0/49\n description TO-CORE-DEMO-100G\n switchport mode trunk');
+  rjDemoCliLines.push('interface VLAN 2\n ip address 10.199.0.51 255.255.255.0');
+
+  const rjSeedRes = rjBox.apiImportSwitchCliConfig(rjTok, {
+    mode: 'text',
+    switchId: rjSwObj.SWITCH_ID,
+    cliText: rjDemoCliLines.join('\n')
+  });
+  console.log('    ' + rjSeedRes.message);
+  assert.strictEqual(rjSeedRes.success, true);
+  assert.strictEqual(rjSeedRes.connectedPorts, 21, 'Must detect exact 21 up/up links from show interface description');
+
+  const rjCleanInv = rjBox.apiGetInventoryOverview(rjTok);
+  const rjCleanSw = rjCleanInv.switches.find(s => s.SWITCH_ID === rjSwObj.SWITCH_ID);
+  assert.strictEqual(rjCleanSw.MANAGEMENT_IP, '10.199.0.51');
+  assert.strictEqual(rjCleanSw.MODEL, 'RG-S6220-48XS6QXS-H');
+  assert.strictEqual(rjCleanSw.VENDOR, 'Ruijie');
+
+  const rjCleanPorts = rjCleanInv.ports.filter(p => p.SWITCH_ID === rjSwObj.SWITCH_ID && !p.IS_BONDING);
+  assert.strictEqual(rjCleanPorts.length, 54, 'Must consolidate 98 duplicate ports down to exact 54 (48 Te0/ + 6 Fo0/)');
+  assert.strictEqual(rjCleanPorts.filter(p => p.PORT_TYPE === '10G SFP+' && /^Te0\//.test(p.PORT_NAME)).length, 48);
+  assert.strictEqual(rjCleanPorts.filter(p => p.PORT_TYPE === '40G QSFP+' && /^Fo0\//.test(p.PORT_NAME)).length, 6);
+  assert.strictEqual(rjCleanPorts.filter(p => !p.IS_OCCUPIED).length, 33, 'Exactly 33 down/up ports must stay grey/Kosong');
+  assert.strictEqual(rjCleanPorts.filter(p => p.OPERATIONAL_STATUS === 'Down').length, 0);
+  const fo49 = rjCleanPorts.find(p => p.PORT_NAME === 'Fo0/49');
+  assert.ok(fo49 && fo49.PORT_ROLE === 'Uplink' && fo49.IS_OCCUPIED && fo49.UPLINK_TARGET.includes('TO-CORE-DEMO-100G'), 'Fo0/49 must be 40G QSFP+ Uplink');
+
+  // Verify dummy client connections stayed bound without duplicates
+  const swI1Conns = rjBox.apiGetInterconnections(rjTok, {}).filter(c => c.SWITCH_ID === rjSwObj.SWITCH_ID);
+  assert.strictEqual(swI1Conns.length, 2, 'SW-RUIJIE-DEMO-01 must preserve exact 2 dummy client connections');
+  const betaCon = swI1Conns.find(c => c.CUSTOMER_NAME.includes('Access Beta'));
+  const duaVlanCon = swI1Conns.find(c => c.CUSTOMER_NAME.includes('DualVlan Tiga'));
+  assert.ok(betaCon && betaCon.PORT_NAME === 'Te0/20' && betaCon.ALLOWED_VLANS === '250-251,253-260' && betaCon.KETERANGAN_DATA_CENTER.includes('Te0/20'));
+  assert.ok(duaVlanCon && duaVlanCon.PORT_NAME === 'Te0/24' && duaVlanCon.ALLOWED_VLANS === '300,1500' && duaVlanCon.KETERANGAN_DATA_CENTER.includes('Te0/24'));
+
+  // Verify idempotency on second run
+  const rjSeedRes2 = rjBox.apiImportSwitchCliConfig(rjTok, { mode: 'text', switchId: rjSwObj.SWITCH_ID, cliText: rjDemoCliLines.join('\n') });
+  assert.strictEqual(rjSeedRes2.portsCreated, 0);
+  assert.strictEqual(rjSeedRes2.cleanedDuplicates, 0);
+  assert.strictEqual(rjSeedRes2.connectionsCreated, 0);
+
+  // 18c. Test Bulk Generate prefix replacement (replaceExistingSameSlot: true does NOT add a duplicate board underneath!)
+  const swDemo4 = rjCleanInv.switches.find(s => s.HOSTNAME === 'SW-ARISTA-DEMO-04');
+  rjBox.apiGenerateSwitchPorts(rjTok, { switchId: swDemo4.SWITCH_ID, portCount: 52, prefix: 'Ethernet1/', startNumber: 1, portType: '10G SFP+' });
+  const repPrefixRes = rjBox.apiGenerateSwitchPorts(rjTok, {
+    switchId: swDemo4.SWITCH_ID,
+    portCount: 52,
+    prefix: 'Et',
+    startNumber: 1,
+    portType: '10G SFP+',
+    replaceExistingSameSlot: true
+  });
+  assert.strictEqual(repPrefixRes.success, true);
+  assert.strictEqual(repPrefixRes.createdCount, 0, 'Replacing prefix on existing 52 ports must NOT create extra duplicate ports');
+  const demo4PortsAfter = rjBox.apiGetPortsBySwitch(rjTok, swDemo4.SWITCH_ID, true).filter(p => !p.IS_BONDING);
+  assert.strictEqual(demo4PortsAfter.length, 52, 'SW-ARISTA-DEMO-04 must remain exact 52 ports after prefix change');
+  assert.strictEqual(demo4PortsAfter[0].PORT_NAME, 'Et1');
+
+  // Verify #mPortBulkReplaceWrap and #btnSyncCliSeedSecondary exist and default hidden
+  assert.ok(componentsHtml.includes('id="mPortBulkReplaceWrap"') && /id="btnSyncCliSeedSecondary"[^>]*class="[^"]*\bhidden\b/.test(componentsHtml));
+
+  // ---- STAGE 19: Juniper QFX5200 Hierarchical show configuration CLI Auto-Paste & Sanitizer ----
+  console.log('19. Testing Juniper QFX5200 Hierarchical show configuration Parser, Stub Filter & Auto-Paste...');
+  const qfxSampleCli = [
+    'demoops@SW-QFX5200-DEMO-01> show configuration',
+    '## Last commit: 2026-11-19 05:10:25 UTC by tester',
+    'system {',
+    '    host-name SW-QFX5200-DEMO-01;',
+    '    root-authentication {',
+    '        encrypted-password "$6$FAKEHASH$SHOULDNEVERAPPEARANYWHERE12345"; ## SECRET-DATA',
+    '    }',
+    '    login {',
+    '        user testops {',
+    '            uid 2001;',
+    '            class super-user;',
+    '            authentication {',
+    '                encrypted-password "$6$FAKEUSER$SECRETUSERHASH999"; ## SECRET-DATA',
+    '            }',
+    '        }',
+    '    }',
+    '}',
+    'chassis {',
+    '    aggregated-devices { ethernet { device-count 5; } }',
+    '    inactive: auto-image-upgrade;',
+    '}',
+    'interfaces {',
+    '    et-0/0/0 {',
+    '        mtu 9216;',
+    '        unit 0 {',
+    '            description TO-RUIJIE-DEMO-40G-FO0/50;',
+    '            family ethernet-switching {',
+    '                interface-mode trunk;',
+    '                vlan {',
+    '                    members [ default v1061',
+    '                    v2740 v3904 ];',
+    '                }',
+    '                storm-control default;',
+    '            }',
+    '        }',
+    '    }',
+    '    xe-0/0/0:0 {',
+    '        unit 0 { family ethernet-switching { vlan { members default; } storm-control default; } }',
+    '    }',
+    '    xe-0/0/0:1 {',
+    '        unit 0 { family ethernet-switching { vlan { members default; } storm-control default; } }',
+    '    }',
+    '    et-0/0/1 {',
+    '        unit 0 { family ethernet-switching { vlan { members default; } storm-control default; } }',
+    '    }',
+    '    et-0/0/6 {',
+    '        description HUAWEI-DEMO-PEERING_100GE0/2/25;',
+    '        unit 0 {',
+    '            family ethernet-switching {',
+    '                interface-mode trunk;',
+    '                vlan { members [ default v2740 ]; }',
+    '            }',
+    '        }',
+    '    }',
+    '    et-0/0/12 {',
+    '        disable;',
+    '        unit 0 {',
+    '            family ethernet-switching {',
+    '                interface-mode trunk;',
+    '                vlan { members [ default v150 ]; }',
+    '            }',
+    '        }',
+    '    }',
+    '    et-0/0/24 {',
+    '        description BACKHAUL-DEMO-QINQ-3904;',
+    '        flexible-vlan-tagging;',
+    '        mtu 9216;',
+    '        encapsulation extended-vlan-bridge;',
+    '        unit 3904 {',
+    '            vlan-id-list 2-4094;',
+    '            input-vlan-map { push; vlan-id 3904; }',
+    '            output-vlan-map pop;',
+    '        }',
+    '    }',
+    '    et-0/0/25 {',
+    '        description TO-HUAWEI-DEMO-1/0/8;',
+    '        encapsulation extended-vlan-bridge;',
+    '        unit 0 {',
+    '            family ethernet-switching {',
+    '                interface-mode trunk;',
+    '                vlan { members [ 2-3903 3905-4093 v3907 ]; }',
+    '            }',
+    '        }',
+    '        unit 3904 { vlan-id 3904; }',
+    '    }',
+    '    et-0/0/26 {',
+    '        flexible-vlan-tagging;',
+    '        encapsulation extended-vlan-bridge;',
+    '        unit 0 {',
+    '            family ethernet-switching {',
+    '                interface-mode trunk;',
+    '                vlan { members [ default v1061 v2740 ]; }',
+    '            }',
+    '        }',
+    '        unit 3904 { vlan-id 3904; }',
+    '    }',
+    '    et-0/0/28 {',
+    '        description TO-HUAWEI-LAG-DEMO_Port1;',
+    '        ether-options { 802.3ad ae0; }',
+    '    }',
+    '    et-0/0/29 {',
+    '        description TO-HUAWEI-LAG-DEMO_Port2;',
+    '        ether-options { 802.3ad ae0; }',
+    '        gigether-options { fec none; }',
+    '    }',
+    '    ae0 {',
+    '        description BONDING-DEMO-CORE;',
+    '        encapsulation extended-vlan-bridge;',
+    '        unit 0 {',
+    '            family ethernet-switching {',
+    '                interface-mode trunk;',
+    '                vlan { members [ 2-3903 3905-4093 v3907 ]; }',
+    '            }',
+    '        }',
+    '        unit 3904 { vlan-id 3904; }',
+    '    }',
+    '    em1 { unit 0 { family inet { dhcp { vendor-id Juniper-qfx5200-32c-32q-WH00000001; } } } }',
+    '    irb {',
+    '        unit 0 { family inet { dhcp { vendor-id Juniper-qfx5200-32c-32q-WH00000001; } } }',
+    '        unit 3 { family inet { address 10.199.86.50/24; } }',
+    '        unit 980 { family inet { address 10.199.98.1/24; } }',
+    '    }',
+    '    lo0 { unit 0 { family inet { address 127.0.0.1/32; } } }',
+    '}',
+    'snmp {',
+    '    community SECRET-SNMP-SHOULD-STRIP {',
+    '        authorization read-write;',
+    '    }',
+    '}',
+    'vlans {',
+    '    default { vlan-id 1; l3-interface irb.0; }',
+    '    v150 { description DEMO-VLAN-150; vlan-id 150; }',
+    '    v1061 { description DEMO-VLAN-1061; vlan-id 1061; }',
+    '    v2740 { description DEMO-VLAN-2740; vlan-id 2740; }',
+    '    v3904 { vlan-id 3904; }',
+    '    v3907 { description DEMO-VLAN-3907; vlan-id 3907; }',
+    '}'
+  ].join('\n');
+
+  const qfxParsed = JSON.parse(JSON.stringify(llGas.parseSwitchCliConfig_(qfxSampleCli)));
+  const qfxParsedStr = JSON.stringify(qfxParsed);
+  assert.strictEqual(qfxParsedStr.includes('SHOULDNEVERAPPEAR') || qfxParsedStr.includes('SECRET-SNMP-SHOULD-STRIP') || qfxParsedStr.includes('SECRETUSERHASH'), false, 'Junos parser must strictly scrub encrypted passwords & SNMP communities');
+  assert.strictEqual(qfxParsed.meta.vendor, 'Juniper');
+  assert.strictEqual(qfxParsed.meta.model, 'QFX5200-32C');
+  assert.strictEqual(qfxParsed.meta.hostname, 'SW-QFX5200-DEMO-01');
+  assert.strictEqual(qfxParsed.meta.managementIp, '10.199.86.50', 'Must pick primary static IRB IP (irb.3)');
+  assert.strictEqual(qfxParsed.bondingList.length, 1);
+  assert.strictEqual(qfxParsed.bondingList[0].name, 'ae0');
+  assert.strictEqual(qfxParsed.bondingList[0].description, 'BONDING-DEMO-CORE');
+  assert.deepStrictEqual(qfxParsed.bondingList[0].members, ['et-0/0/28', 'et-0/0/29']);
+
+  // Factory breakout stubs xe-0/0/0:0..1 must be filtered out; em1/irb/lo0 must not appear as physical ports
+  assert.strictEqual(qfxParsed.interfaces.some(i => /^xe-0\/0\/0:/i.test(i.rawPort)), false, 'Default xe-0/0/0:x breakout stubs must be filtered out');
+  assert.strictEqual(qfxParsed.interfaces.some(i => /^(?:em|irb|lo)/i.test(i.rawPort)), false, 'Mgmt/loopback interfaces must not become switch ports');
+
+  const qIf0 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/0');
+  const qIf1 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/1');
+  const qIf6 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/6');
+  const qIf12 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/12');
+  const qIf24 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/24');
+  const qIf25 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/25');
+  const qIf26 = qfxParsed.interfaces.find(i => i.rawPort === 'et-0/0/26');
+  assert.ok(qIf0 && qIf0.role === 'Uplink' && qIf0.isConnected && qIf0.allowedVlans === '1061,2740,3904');
+  assert.ok(qIf1 && !qIf1.isConnected && !qIf1.isDown, 'Factory default et-0/0/1 must stay grey Kosong (notconnect)');
+  assert.ok(qIf6 && qIf6.role === 'Uplink' && qIf6.description === 'HUAWEI-DEMO-PEERING_100GE0/2/25');
+  assert.ok(qIf12 && qIf12.isDown && !qIf12.isConnected, 'Disabled Junos port et-0/0/12 must be marked Down (red)');
+  assert.ok(qIf24 && qIf24.role === 'Client' && qIf24.vlanMode === 'QinQ' && qIf24.vlanId === '3904' && qIf24.isConnected);
+  assert.ok(qIf25 && qIf25.role === 'Uplink' && qIf25.allowedVlans === '2-4093');
+  assert.ok(qIf26 && qIf26.role === 'Uplink' && qIf26.isConnected, 'Unlabeled extended-vlan-bridge multi-VLAN trunk et-0/0/26 must be Uplink (no fake Customer)');
+  assert.strictEqual(qfxParsed.vlans.some(v => v.vlanId === 3950), false, 'Wide trunk wildcard ranges (3905-4093) must not create unconfigured dummy VLAN rows');
+  assert.strictEqual(qfxParsed.vlans.find(v => v.vlanId === 1061).name, 'DEMO-VLAN-1061');
+
+  // Test full sync on SW-QFX5200-DEMO-01 in fresh sandbox seeded with dummy Local Loop CSV
+  const qfxBox = createGasSandbox();
+  const qfxTok = qfxBox.apiGetAuthState().sessionToken;
+  qfxBox.apiImportLocalLoopCsv(qfxTok, { mode: 'seed' });
+  const qfxRes = qfxBox.apiImportSwitchCliConfig(qfxTok, { mode: 'text', cliText: qfxSampleCli });
+  console.log('    ' + qfxRes.message);
+  assert.strictEqual(qfxRes.success, true);
+  assert.strictEqual(qfxRes.customersCreated, 0, 'Must NOT invent fake customers for unlabeled QFX trunk ports');
+  assert.strictEqual(qfxRes.bondingSynced, 1);
+
+  const qfxInv = qfxBox.apiGetInventoryOverview(qfxTok);
+  const swQfxDemo = qfxInv.switches.find(s => s.HOSTNAME === 'SW-QFX5200-DEMO-01');
+  assert.strictEqual(swQfxDemo.MANAGEMENT_IP, '10.199.86.50');
+  assert.strictEqual(swQfxDemo.VENDOR, 'Juniper');
+  assert.strictEqual(swQfxDemo.MODEL, 'QFX5200-32C');
+
+  const qfxPorts = qfxInv.ports.filter(p => p.SWITCH_ID === swQfxDemo.SWITCH_ID);
+  assert.strictEqual(qfxPorts.filter(p => !p.IS_BONDING).length, 32, 'SW-QFX5200-DEMO-01 must keep exact 32 physical 100G ports');
+  assert.ok(qfxPorts.every(p => p.IS_BONDING || p.PORT_TYPE === '100G QSFP28'), 'et-0/0/0..31 including cage 0 must all resolve to 100G QSFP28');
+  const qAe0 = qfxPorts.find(p => p.IS_BONDING && p.PORT_NAME === 'ae0');
+  assert.ok(qAe0 && qAe0.OPERATIONAL_STATUS === 'Up' && qAe0.UPLINK_TARGET === 'BONDING-DEMO-CORE');
+  assert.strictEqual(qfxPorts.find(p => p.PORT_NAME === 'et-0/0/12').OPERATIONAL_STATUS, 'Down');
+  const qDemoPanelHtml = renderPortsPanelFn(swQfxDemo, qfxPorts, { mode: 'inventory' });
+  assert.ok(qDemoPanelHtml.includes('AGGREGATED ETHERNET / ae (1)') && qDemoPanelHtml.includes('200G (2×100G)'), 'SW-QFX5200-DEMO-01 panel must plot ae0 with 200G (2x100G) aggregate speed');
+
+  // Verify PT Contoh QinQ Network stays bound to et-0/0/24 without duplicates and re-paste is idempotent
+  const qfxConns = qfxBox.apiGetInterconnections(qfxTok, {}).filter(c => c.SWITCH_ID === swQfxDemo.SWITCH_ID);
+  assert.strictEqual(qfxConns.length, 1);
+  assert.strictEqual(qfxConns[0].PORT_NAME, 'et-0/0/24');
+  assert.strictEqual(qfxConns[0].VLAN_ID, '3904');
+  const qfxRes2 = qfxBox.apiImportSwitchCliConfig(qfxTok, { mode: 'text', switchId: swQfxDemo.SWITCH_ID, cliText: qfxSampleCli });
+  assert.strictEqual(qfxRes2.portsCreated, 0);
+  assert.strictEqual(qfxRes2.connectionsCreated, 0);
+
+  // Verify combined show interfaces terse + show configuration live link override & frontend auto-detect hook
+  const qfxTerseCombined = llGas.parseSwitchCliConfig_('et-0/0/6 up down\n' + qfxSampleCli);
+  assert.strictEqual(qfxTerseCombined.interfaces.find(i => i.rawPort === 'et-0/0/6').isConnected, false, 'Live show interfaces terse up/down must override config inferred active state');
+  assert.ok(componentsHtml.includes('id="swCliAutoDetectHint"') && scriptBody.includes('detectCliTextVendorAndHostname'));
+
+  // ---- STAGE 20: Move Switch Across Data Centers (DC Dropdown + Cascade Interconnections & Validation) ----
+  console.log('20. Testing Switch Relocation Across Data Centers & Cascade Connection Sync...');
+  assert.ok(componentsHtml.includes('id="mSwDcId"') && componentsHtml.includes('id="mSwRackId"') && componentsHtml.includes('id="mSwNewRackWrap"'), 'Edit Switch modal must provide Data Center dropdown and cascading/new Rack controls');
+  assert.ok(scriptBody.includes('function onMasterSwitchDcChange(') && scriptBody.includes('function onMasterSwitchRackChange('));
+
+  // Take SW-RUIJIE-BETA-DEMO (which has active connections) in qfxBox sandbox and move it across DCs
+  const inv20 = qfxBox.apiGetInventoryOverview(qfxTok);
+  const swDemoMove = inv20.switches.find(s => s.HOSTNAME === 'SW-RUIJIE-BETA-DEMO');
+  const dcAlpha20 = inv20.dataCenters.find(d => d.DC_CODE === 'DC-DEMO-ALPHA');
+  const alphaRacks20 = inv20.racks.filter(r => r.DC_ID === dcAlpha20.DC_ID);
+  assert.ok(swDemoMove && dcAlpha20 && alphaRacks20.length > 0);
+  const moveConnsBefore = qfxBox.apiGetInterconnections(qfxTok, {}).filter(c => c.SWITCH_ID === swDemoMove.SWITCH_ID);
+  assert.ok(moveConnsBefore.length > 0, 'SW-RUIJIE-BETA-DEMO must have active client connections to test cascade');
+
+  // Guard: mismatched dcId vs rackId must throw clear error
+  assert.throws(() => qfxBox.apiSaveSwitch(qfxTok, {
+    switchId: swDemoMove.SWITCH_ID,
+    dcId: inv20.dataCenters.find(d => d.DC_CODE !== 'DC-DEMO-ALPHA').DC_ID,
+    rackId: alphaRacks20[0].RACK_ID,
+    hostname: swDemoMove.HOSTNAME,
+    confirmImpact: true
+  }), /tidak berada di Data Center/);
+
+  // Create a brand new empty Data Center (DC-DEMO-MOVE) with 0 racks and move SW-RUIJIE-BETA-DEMO there using inline newRackName
+  const newDcRes = qfxBox.apiSaveDataCenter(qfxTok, { dcCode: 'DC-DEMO-MOVE', dcName: 'Demo DC Relokasi', status: 'Active' });
+  const targetEmptyDcId = newDcRes.dcId;
+
+  // Impact confirmation must trigger BEFORE creating the inline rack
+  const moveConfirm = qfxBox.apiSaveSwitch(qfxTok, {
+    switchId: swDemoMove.SWITCH_ID,
+    dcId: targetEmptyDcId,
+    rackId: '',
+    newRackName: 'RACK-DEMO-MOVE-02',
+    hostname: swDemoMove.HOSTNAME,
+    vendor: swDemoMove.VENDOR,
+    model: swDemoMove.MODEL,
+    status: 'Active',
+    confirmImpact: false
+  });
+  assert.strictEqual(moveConfirm.requiresConfirmation, true, 'Moving switch with connections across DCs must request confirmation first');
+  assert.strictEqual(qfxBox.apiGetInventoryOverview(qfxTok).racks.filter(r => r.DC_ID === targetEmptyDcId).length, 0, 'Cancelling confirmation must not leave orphan rack');
+
+  // Execute confirmed move to DC-DEMO-MOVE / RACK-DEMO-MOVE-02
+  const moveExec = qfxBox.apiSaveSwitch(qfxTok, {
+    switchId: swDemoMove.SWITCH_ID,
+    dcId: targetEmptyDcId,
+    rackId: '',
+    newRackName: 'RACK-DEMO-MOVE-02',
+    hostname: swDemoMove.HOSTNAME,
+    vendor: swDemoMove.VENDOR,
+    model: swDemoMove.MODEL,
+    status: 'Active',
+    confirmImpact: true
+  });
+  assert.strictEqual(moveExec.success, true);
+  assert.strictEqual(moveExec.dcId, targetEmptyDcId);
+
+  const invAfterMove = qfxBox.apiGetInventoryOverview(qfxTok);
+  const movedSw = invAfterMove.switches.find(s => s.SWITCH_ID === swDemoMove.SWITCH_ID);
+  const createdMoveRack = invAfterMove.racks.find(r => r.RACK_ID === movedSw.RACK_ID);
+  assert.ok(createdMoveRack && createdMoveRack.DC_ID === targetEmptyDcId && createdMoveRack.RACK_NAME === 'RACK-DEMO-MOVE-02');
+
+  // Verify ALL interconnections of SW-RUIJIE-BETA-DEMO automatically updated DATA_CENTER_ID, RACK_ID, KETERANGAN_DATA_CENTER & pass validation cleanly!
+  const moveConnsAfter = qfxBox.apiGetInterconnections(qfxTok, {}).filter(c => c.SWITCH_ID === swDemoMove.SWITCH_ID);
+  assert.strictEqual(moveConnsAfter.length, moveConnsBefore.length);
+  moveConnsAfter.forEach(c => {
+    assert.strictEqual(c.DATA_CENTER_ID, targetEmptyDcId, 'Connection DATA_CENTER_ID must cascade to new DC');
+    assert.strictEqual(c.RACK_ID, createdMoveRack.RACK_ID, 'Connection RACK_ID must cascade to new Rack');
+    assert.ok(c.KETERANGAN_DATA_CENTER.startsWith('DC-DEMO-MOVE / RACK-DEMO-MOVE-02 / SW-RUIJIE-BETA-DEMO'), 'KETERANGAN_DATA_CENTER must reflect new DC/Rack: ' + c.KETERANGAN_DATA_CENTER);
+  });
+
+  // Ensure zero stale Data Quality INVALID rack/DC mismatch errors were introduced
+  const dqAfterMove = qfxBox.apiGetDataIssues(qfxTok, {});
+  const dqList = Array.isArray(dqAfterMove) ? dqAfterMove : (dqAfterMove.issues || []);
+  const hierarchyIssues = dqList.filter(iss => /tidak berada di (?:Data Center|Rack) terpilih/i.test(iss.ISSUE_MESSAGE || iss.MESSAGE || ''));
+  assert.strictEqual(hierarchyIssues.length, 0, 'Moving switch across DCs must leave zero Rack/DC hierarchy validation errors');
+
+  // ---- STAGE 21: Delete Switch & Delete Data Center (Impact Check, Cascade Cleanup & RBAC) ----
+  console.log('21. Testing Delete Switch, Rack & Data Center (Cascade Cleanup, RBAC & UI)...');
+  assert.ok(componentsHtml.includes('id="mDcDeleteBtn"') && componentsHtml.includes('id="mSwDeleteBtn"'), 'Modals must include Delete Data Center and Delete Switch buttons');
+  assert.ok(scriptBody.includes('function deleteDataCenterPrompt(') && scriptBody.includes('function deleteSwitchPrompt('));
+
+  // Verify RBAC rejects non-manager Staff & Viewer roles from deleting DC or Switch
+  qfxBox.apiSaveUser(qfxTok, { name: 'Staff Test', email: 'staff@company.local', role: 'Staff', status: 'Active' });
+  qfxBox.apiSaveUser(qfxTok, { name: 'Viewer Test', email: 'viewer@company.local', role: 'Viewer', status: 'Active' });
+  const staffSwitchTok = qfxBox.apiSwitchOperator(qfxTok, 'staff@company.local').sessionToken;
+  const viewerSwitchTok = qfxBox.apiSwitchOperator(qfxTok, 'viewer@company.local').sessionToken;
+  assert.throws(() => qfxBox.apiDeleteSwitch(staffSwitchTok, { switchId: swDemoMove.SWITCH_ID, confirmCascade: true }), /izin|Akses|ditolak/i);
+  assert.throws(() => qfxBox.apiDeleteDataCenter(viewerSwitchTok, { dcId: targetEmptyDcId, confirmCascade: true }), /izin|Akses|ditolak/i);
+
+  // Create a dedicated test DC + Rack + Switch (+ Ports + VLAN) + unrelated DC so cascade isolation is verified
+  const delDcRes = qfxBox.apiSaveDataCenter(qfxTok, { dcCode: 'DC-TEMP-DEL', dcName: 'Temp DC To Delete', status: 'Active' });
+  const keepDcRes = qfxBox.apiSaveDataCenter(qfxTok, { dcCode: 'DC-KEEP-SAFE', dcName: 'Keep Safe DC', status: 'Active' });
+  const keepSwRes = qfxBox.apiSaveSwitch(qfxTok, {
+    dcId: keepDcRes.dcId,
+    newRackName: 'RACK-SAFE-01',
+    hostname: 'SW-SAFE-KEEP',
+    vendor: 'Cisco',
+    model: 'Catalyst',
+    initialPortCount: 4,
+    status: 'Active'
+  });
+  const delSwRes = qfxBox.apiSaveSwitch(qfxTok, {
+    dcId: delDcRes.dcId,
+    newRackName: 'RACK-DEL-01',
+    hostname: 'SW-TEMP-DEL',
+    vendor: 'Arista',
+    model: 'DCS-7050S-52-R',
+    initialPortCount: 8,
+    status: 'Active'
+  });
+  const delSwId = delSwRes.switchId;
+
+  // Test Switch delete impact confirmation guard
+  const swDelGuard = qfxBox.apiDeleteSwitch(qfxTok, { switchId: delSwId, confirmCascade: false });
+  assert.strictEqual(swDelGuard.requiresConfirmation, true);
+  assert.strictEqual(swDelGuard.impact.portCount, 8);
+  assert.ok(qfxBox.apiGetInventoryOverview(qfxTok).switches.some(s => s.SWITCH_ID === delSwId), 'Guard must not delete switch before confirmation');
+
+  // Execute confirmed Switch delete
+  const swDelExec = qfxBox.apiDeleteSwitch(qfxTok, { switchId: delSwId, confirmCascade: true });
+  assert.strictEqual(swDelExec.success, true);
+  assert.strictEqual(swDelExec.deletedPorts, 8);
+  const invPostSwDel = qfxBox.apiGetInventoryOverview(qfxTok);
+  assert.strictEqual(invPostSwDel.switches.some(s => s.SWITCH_ID === delSwId), false, 'Deleted switch must vanish from inventory');
+  assert.strictEqual(invPostSwDel.ports.filter(p => p.SWITCH_ID === delSwId).length, 0, 'Deleted switch ports must be purged');
+  assert.ok(invPostSwDel.switches.some(s => s.SWITCH_ID === keepSwRes.switchId), 'Unrelated switches must stay untouched');
+
+  // Test deleting SW-RUIJIE-BETA-DEMO (moved into DC-DEMO-MOVE in Stage 20 with active connections!) via apiDeleteDataCenter guard & cascade
+  const dcDelGuard = qfxBox.apiDeleteDataCenter(qfxTok, { dcId: targetEmptyDcId, confirmCascade: false });
+  assert.strictEqual(dcDelGuard.requiresConfirmation, true);
+  assert.strictEqual(dcDelGuard.impact.rackCount, 1);
+  assert.strictEqual(dcDelGuard.impact.switchCount, 1);
+  assert.ok(dcDelGuard.impact.activeConnectionCount > 0);
+
+  const dcDelExec = qfxBox.apiDeleteDataCenter(qfxTok, { dcId: targetEmptyDcId, confirmCascade: true });
+  assert.strictEqual(dcDelExec.success, true);
+  assert.strictEqual(dcDelExec.deletedDataCenters, 1);
+  assert.strictEqual(dcDelExec.deletedRacks, 1);
+  assert.strictEqual(dcDelExec.deletedSwitches, 1);
+  assert.ok(dcDelExec.archivedConnections > 0);
+
+  // Delete empty temp DC too (no children -> deletes directly cleanly)
+  const emptyDcDel = qfxBox.apiDeleteDataCenter(qfxTok, delDcRes.dcId);
+  assert.strictEqual(emptyDcDel.requiresConfirmation, true, 'Temp DC still had RACK-DEL-01');
+  const emptyDcDelExec = qfxBox.apiDeleteDataCenter(qfxTok, { dcId: delDcRes.dcId, confirmCascade: true });
+  assert.strictEqual(emptyDcDelExec.success, true);
+  assert.strictEqual(emptyDcDelExec.deletedRacks, 1);
+
+  const invPostDcDel = qfxBox.apiGetInventoryOverview(qfxTok);
+  assert.strictEqual(invPostDcDel.dataCenters.some(d => d.DC_ID === targetEmptyDcId), false, 'Deleted DC must vanish');
+  assert.strictEqual(invPostDcDel.switches.some(s => s.SWITCH_ID === swDemoMove.SWITCH_ID), false, 'Switch inside deleted DC must vanish');
+  assert.strictEqual(invPostDcDel.ports.filter(p => p.SWITCH_ID === swDemoMove.SWITCH_ID).length, 0);
+  assert.strictEqual(invPostDcDel.vlans.filter(v => v.SWITCH_ID === swDemoMove.SWITCH_ID).length, 0);
+  assert.strictEqual(qfxBox.apiGetInterconnections(qfxTok, {}).filter(c => c.SWITCH_ID === swDemoMove.SWITCH_ID).length, 0, 'Active connections of deleted DC/Switch must be archived');
+  assert.ok(invPostDcDel.switches.some(s => s.SWITCH_ID === keepSwRes.switchId) && invPostDcDel.ports.filter(p => p.SWITCH_ID === keepSwRes.switchId).length === 4, 'Other DCs, switches & ports must remain 100% intact');
+
+  // Test Delete Rack (RBAC, guard & cascade deleting child switch + ports + keeping DC-KEEP-SAFE & empty other racks intact)
+  assert.ok(componentsHtml.includes('id="mRackDeleteBtn"') && scriptBody.includes('function deleteRackPrompt('));
+  assert.throws(() => qfxBox.apiDeleteRack(staffSwitchTok, { rackId: keepSwRes.rackId, confirmCascade: true }), /izin|Akses|ditolak/i);
+  const keepRack2 = qfxBox.apiSaveRack(qfxTok, { dcId: keepDcRes.dcId, rackName: 'RACK-SAFE-EMPTY', status: 'Active' });
+  const rackGuard = qfxBox.apiDeleteRack(qfxTok, { rackId: keepSwRes.rackId, confirmCascade: false });
+  assert.strictEqual(rackGuard.requiresConfirmation, true);
+  assert.strictEqual(rackGuard.impact.switchCount, 1);
+  assert.strictEqual(rackGuard.impact.portCount, 4);
+  const rackDelExec = qfxBox.apiDeleteRack(qfxTok, { rackId: keepSwRes.rackId, confirmCascade: true });
+  assert.strictEqual(rackDelExec.success, true);
+  assert.strictEqual(rackDelExec.deletedRacks, 1);
+  assert.strictEqual(rackDelExec.deletedSwitches, 1);
+  assert.strictEqual(rackDelExec.deletedPorts, 4);
+  const invPostRackDel = qfxBox.apiGetInventoryOverview(qfxTok);
+  assert.strictEqual(invPostRackDel.racks.some(r => r.RACK_ID === keepSwRes.rackId), false, 'Deleted rack must vanish');
+  assert.strictEqual(invPostRackDel.switches.some(s => s.SWITCH_ID === keepSwRes.switchId), false, 'Switch inside deleted rack must vanish');
+  assert.ok(invPostRackDel.dataCenters.some(d => d.DC_ID === keepDcRes.dcId) && invPostRackDel.racks.some(r => r.RACK_ID === keepRack2.rackId), 'Parent DC and sibling rack must remain untouched');
+
+  console.log('ALL TESTS PASSED SUCCESSFULLY!');
+}
+
+runTests();

@@ -1,0 +1,90 @@
+<section id="view-customers" class="view-section hidden">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div id="customersEyebrow" class="eyebrow mb-1.5">Customer management</div>
+      <h1 id="customersTitle" class="page-title">All Customers</h1>
+      <p id="customersSubtitle" class="text-[12px] text-slate-500 mt-1">Kelola seluruh data pelanggan, status layanan, dan kelengkapan informasi.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="btnCustSyncSheets" class="btn-secondary permission-customer-edit" onclick="syncSheetsNow()">⇄ Sync Sheets</button>
+      <button class="btn-secondary permission-report-import" onclick="switchView('reports'); switchReportTab('import');">↑ Import CSV</button>
+      <button class="btn-secondary permission-report-export" onclick="exportCustomersCurrentView()">↓ Export CSV</button>
+      <button id="btnCustExportExcel" class="btn-secondary permission-report-export" onclick="exportCompleteExcel('btnCustExportExcel')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Excel</span></button>
+      <button class="btn-primary permission-customer-create" onclick="openCustomerModal()">＋ Add Customer</button>
+    </div>
+  </div>
+
+  <!-- QUICK SUB-TABS -->
+  <div class="flex flex-wrap items-center gap-2 mb-4">
+    <button class="tab-pill active" id="custTab-all" onclick="setCustomerTab('all')">All Customers</button>
+    <button class="tab-pill" id="custTab-CIFO" onclick="setCustomerTab('CIFO')">CIFO</button>
+    <button class="tab-pill" id="custTab-SIMAYA" onclick="setCustomerTab('SIMAYA')">SIMAYA</button>
+    <button class="tab-pill" id="custTab-FORTIVA" onclick="setCustomerTab('FORTIVA')">FORTIVA</button>
+    <button class="tab-pill" id="custTab-localloop" onclick="setCustomerTab('localloop')">Local Loop</button>
+    <button class="tab-pill" id="custTab-bundling" onclick="setCustomerTab('bundling')">Bundling Sites</button>
+    <button class="tab-pill" id="custTab-archived" onclick="setCustomerTab('archived')">Archived</button>
+  </div>
+
+  <div class="card p-4 mb-4">
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      <div class="lg:col-span-2">
+        <label class="field-label">Search customer</label>
+        <input id="customerSearch" class="field" placeholder="ID, nama, perusahaan, telepon, email, kota..." oninput="debouncedCustomerSearch()">
+      </div>
+      <div>
+        <label class="field-label">Customer type</label>
+        <select id="customerTypeFilter" class="field" onchange="state.customerPage=1; loadCustomers();">
+          <option value="">All types</option>
+          <option value="Local Loop">Local Loop</option>
+          <option value="Corporate">Corporate</option>
+          <option value="Enterprise">Enterprise</option>
+          <option value="Dedicated">Dedicated</option>
+          <option value="Retail">Retail</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Service status</label>
+        <select id="customerStatusFilter" class="field" onchange="state.customerPage=1; loadCustomers();">
+          <option value="">All statuses</option>
+          <option value="Active">Active</option>
+          <option value="Prospect">Prospect</option>
+          <option value="Draft">Draft</option>
+          <option value="Suspended">Suspended</option>
+          <option value="Inactive">Inactive</option>
+        </select>
+      </div>
+      <div>
+        <label class="field-label">Completeness</label>
+        <select id="customerCompletenessFilter" class="field" onchange="state.customerPage=1; loadCustomers();">
+          <option value="">All completeness</option>
+          <option value="Complete">Complete</option>
+          <option value="Incomplete">Incomplete</option>
+          <option value="Invalid">Invalid</option>
+          <option value="Needs Review">Needs Review</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="card overflow-hidden">
+    <div class="px-5 py-3.5 flex items-center justify-between border-b border-slate-100">
+      <div>
+        <div class="font-display font-bold text-[13px]">Customer Directory</div>
+        <div id="customerResultCount" class="text-[10.5px] text-slate-400 mt-0.5">Loading records...</div>
+      </div>
+      <div class="flex items-center gap-2">
+        <select id="customerPageSize" class="field !w-auto !py-1.5 !text-[11px]" onchange="state.pageSize=Number(this.value); state.customerPage=1; loadCustomers();">
+          <option value="10">10 / page</option>
+          <option value="25">25 / page</option>
+          <option value="50">50 / page</option>
+        </select>
+        <button class="btn-secondary !py-1.5" onclick="loadCustomers()">↻ Refresh</button>
+      </div>
+    </div>
+    <div id="customerTable" class="table-wrap">
+      <div class="p-5 space-y-3"><div class="skeleton h-10"></div><div class="skeleton h-10"></div></div>
+    </div>
+    <div id="customerPagination" class="px-5 py-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2"></div>
+  </div>
+</section>

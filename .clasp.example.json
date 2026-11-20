@@ -1,0 +1,22 @@
+{
+  "scriptId": "<YOUR_GOOGLE_APPS_SCRIPT_ID>",
+  "rootDir": "src",
+  "scriptExtensions": [
+    ".js",
+    ".gs"
+  ],
+  "htmlExtensions": [
+    ".html"
+  ],
+  "jsonExtensions": [
+    ".json"
+  ],
+  "filePushOrder": [
+    "src/backend/Config.js",
+    "src/backend/UtilityService.js",
+    "src/backend/DataRepository.js",
+    "src/backend/AuditService.js",
+    "src/backend/AuthService.js"
+  ],
+  "skipSubdirectories": false
+}

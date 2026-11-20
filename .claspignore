@@ -1,0 +1,7 @@
+# Ignore non-Apps Script local files
+tests/**
+*.md
+.git/**
+node_modules/**
+scratch/**
+package*.json

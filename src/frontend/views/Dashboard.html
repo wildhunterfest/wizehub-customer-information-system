@@ -1,0 +1,145 @@
+<section id="view-dashboard" class="view-section">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div class="eyebrow mb-1.5">Workspace overview</div>
+      <h1 class="page-title">Customer &amp; Interconnection Hub</h1>
+      <p class="text-[12px] text-slate-500 mt-1">Pantau data pelanggan, interkoneksi Local Loop, dan kesehatan kualitas data secara real-time.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button class="btn-secondary" onclick="refreshAll()">↻ <span>Refresh</span></button>
+      <button id="btnDashSyncSheets" class="btn-secondary permission-customer-edit" onclick="syncSheetsNow()">⇄ <span>Sync Sheets</span></button>
+      <button id="btnDashValidate" class="btn-secondary permission-issue-manage" onclick="triggerFullValidation()">✓ <span>Scan Data Quality</span></button>
+      <button id="btnDashExportExcel" class="btn-secondary permission-report-export" onclick="exportCompleteExcel('btnDashExportExcel')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Excel</span></button>
+      <button class="btn-primary permission-customer-create" onclick="openCustomerModal()">＋ Add Customer</button>
+    </div>
+  </div>
+
+  <!-- MULTI-SHEET SYNC STATUS STRIP -->
+  <div class="card px-4 py-3 mb-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-gradient-to-r from-indigo-50/60 via-white to-emerald-50/40">
+    <div class="flex flex-wrap items-center gap-2 text-[11px]">
+      <span class="font-bold text-slate-700">Live Sync Spreadsheet:</span>
+      <button type="button" class="badge badge-blue cursor-pointer hover:opacity-80" onclick="openCustomersFromSheet('CIFO')">CIFO: <b id="syncCountCifo" class="ml-1">0</b></button>
+      <button type="button" class="badge badge-purple cursor-pointer hover:opacity-80" onclick="openCustomersFromSheet('SIMAYA')">SIMAYA: <b id="syncCountSimaya" class="ml-1">0</b></button>
+      <button type="button" class="badge badge-green cursor-pointer hover:opacity-80" onclick="openCustomersFromSheet('FORTIVA')">FORTIVA: <b id="syncCountFortiva" class="ml-1">0</b></button>
+      <span class="badge badge-gray">Lainnya: <b id="syncCountOther" class="ml-1">0</b></span>
+    </div>
+    <div class="text-[11px] text-slate-500 flex items-center gap-2">
+      <span>Sync terakhir: <b id="dashLastSyncAt" class="text-slate-700">Belum pernah</b></span>
+      <span id="dashLastSyncSummary" class="hidden xl:inline text-slate-400 truncate max-w-[320px]"></span>
+    </div>
+  </div>
+
+  <!-- PRIMARY KPI CARDS -->
+  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
+    <div class="card p-4">
+      <div class="flex justify-between items-start"><div class="eyebrow">Total Customers</div><div class="icon-box">♙</div></div>
+      <div id="statCustomers" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
+      <div class="text-[10.5px] text-slate-400 mt-1">Pelanggan aktif non-arsip</div>
+    </div>
+    <div class="card p-4">
+      <div class="flex justify-between items-start"><div class="eyebrow">Local Loop</div><div class="icon-box !bg-violet-50 !text-violet-600">⌘</div></div>
+      <div id="statLocalLoop" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
+      <div class="text-[10.5px] text-slate-400 mt-1">Pelanggan dengan tipe Local Loop</div>
+    </div>
+    <div class="card p-4">
+      <div class="flex justify-between items-start"><div class="eyebrow">Complete Data</div><div class="icon-box !bg-emerald-50 !text-emerald-700">✓</div></div>
+      <div id="statComplete" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
+      <div class="text-[10.5px] text-slate-400 mt-1">Lolos seluruh aturan validasi</div>
+    </div>
+    <div class="card p-4">
+      <div class="flex justify-between items-start"><div class="eyebrow">Interconnections</div><div class="icon-box !bg-sky-50 !text-sky-600">⇄</div></div>
+      <div id="statConnections" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
+      <div class="text-[10.5px] text-slate-400 mt-1">Total record koneksi aktif</div>
+    </div>
+  </div>
+
+  <!-- DASHBOARD ALERT CARDS (PRD SECTION 6) -->
+  <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-5">
+    <button onclick="openQualityFiltered('incomplete')" class="card p-4 text-left hover:border-amber-300 transition">
+      <div class="flex items-center justify-between">
+        <span class="badge badge-yellow">Incomplete Data</span>
+        <span class="text-slate-400 text-xs">→</span>
+      </div>
+      <div id="alertIncomplete" class="font-display text-[22px] font-extrabold mt-2 text-amber-700">0</div>
+      <div class="text-[10.5px] text-slate-500 mt-0.5">Pelanggan / draft belum lengkap</div>
+    </button>
+    <button onclick="openQualityFiltered('invalid')" class="card p-4 text-left hover:border-rose-300 transition">
+      <div class="flex items-center justify-between">
+        <span class="badge badge-red">Invalid Records</span>
+        <span class="text-slate-400 text-xs">→</span>
+      </div>
+      <div id="alertInvalid" class="font-display text-[22px] font-extrabold mt-2 text-rose-700">0</div>
+      <div class="text-[10.5px] text-slate-500 mt-0.5">Format, relasi, atau VLAN tidak valid</div>
+    </button>
+    <button onclick="openQualityFiltered('incomplete')" class="card p-4 text-left hover:border-orange-300 transition">
+      <div class="flex items-center justify-between">
+        <span class="badge badge-purple">Missing Local Loop</span>
+        <span class="text-slate-400 text-xs">→</span>
+      </div>
+      <div id="alertMissingLL" class="font-display text-[22px] font-extrabold mt-2 text-violet-700">0</div>
+      <div class="text-[10.5px] text-slate-500 mt-0.5">Local Loop tanpa detail interkoneksi</div>
+    </button>
+    <button onclick="openQualityFiltered('all')" class="card p-4 text-left hover:border-blue-300 transition">
+      <div class="flex items-center justify-between">
+        <span class="badge badge-blue">Unresolved Issues</span>
+        <span class="text-slate-400 text-xs">→</span>
+      </div>
+      <div id="alertIssues" class="font-display text-[22px] font-extrabold mt-2 text-brand">0</div>
+      <div class="text-[10.5px] text-slate-500 mt-0.5">Termasuk <span id="alertNeedsReview">0</span> Needs Review</div>
+    </button>
+  </div>
+
+  <!-- CHARTS & DATA HEALTH -->
+  <div class="grid grid-cols-1 xl:grid-cols-3 gap-4 mb-5">
+    <div class="card p-5">
+      <div class="font-display font-bold text-[14px]">Data Health</div>
+      <div class="text-[10.5px] text-slate-400 mt-0.5 mb-4">Kualitas kelengkapan &amp; validitas</div>
+      <div class="flex items-center gap-4">
+        <div class="relative w-[104px] h-[104px] shrink-0">
+          <svg viewBox="0 0 120 120" class="w-full h-full -rotate-90">
+            <circle cx="60" cy="60" r="48" fill="none" stroke="#EEF1F6" stroke-width="12"/>
+            <circle id="healthRing" cx="60" cy="60" r="48" fill="none" stroke="#3157D5" stroke-width="12" stroke-linecap="round" stroke-dasharray="301.6" stroke-dashoffset="301.6"/>
+          </svg>
+          <div class="absolute inset-0 grid place-items-center text-center">
+            <div><div id="healthPercent" class="font-display font-extrabold text-[19px]">—</div><div class="text-[9px] text-slate-400">Complete</div></div>
+          </div>
+        </div>
+        <div class="flex-1 space-y-2">
+          <div class="flex justify-between text-[11px]"><span class="text-slate-500">Complete</span><b id="healthComplete">0</b></div>
+          <div class="h-1.5 rounded-full bg-slate-100 overflow-hidden"><div id="healthCompleteBar" class="h-full bg-emerald-500 rounded-full" style="width:0%"></div></div>
+          <div class="flex justify-between text-[11px]"><span class="text-slate-500">Incomplete</span><b id="healthIncomplete">0</b></div>
+          <div class="h-1.5 rounded-full bg-slate-100 overflow-hidden"><div id="healthIncompleteBar" class="h-full bg-amber-400 rounded-full" style="width:0%"></div></div>
+          <div class="flex justify-between text-[11px]"><span class="text-slate-500">Invalid / Review</span><b id="healthInvalid">0</b></div>
+          <div class="h-1.5 rounded-full bg-slate-100 overflow-hidden"><div id="healthInvalidBar" class="h-full bg-rose-500 rounded-full" style="width:0%"></div></div>
+        </div>
+      </div>
+      <button class="btn-secondary w-full mt-5" onclick="switchView('quality')">Open Data Quality Center →</button>
+    </div>
+
+    <div class="card p-5">
+      <div class="font-display font-bold text-[14px]">Customers by Type</div>
+      <div class="text-[10.5px] text-slate-400 mt-0.5 mb-3">Distribusi segmen pelanggan</div>
+      <div class="h-[200px] relative"><canvas id="chartCustomerType"></canvas></div>
+    </div>
+
+    <div class="card p-5">
+      <div class="font-display font-bold text-[14px]">Interconnections by Data Center</div>
+      <div class="text-[10.5px] text-slate-400 mt-0.5 mb-3">Sebaran koneksi per lokasi DC</div>
+      <div class="h-[200px] relative"><canvas id="chartDcConnections"></canvas></div>
+    </div>
+  </div>
+
+  <!-- RECENT CUSTOMERS -->
+  <div class="card overflow-hidden">
+    <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+      <div>
+        <div class="font-display font-bold text-[14px]">Recent Customers</div>
+        <div class="text-[10.5px] text-slate-400 mt-0.5">Pelanggan terbaru yang tercatat di sistem</div>
+      </div>
+      <button class="text-[11px] font-bold text-brand" onclick="switchView('customers')">View all →</button>
+    </div>
+    <div id="dashboardRecentTable" class="table-wrap">
+      <div class="p-5 space-y-3"><div class="skeleton h-9"></div><div class="skeleton h-9"></div></div>
+    </div>
+  </div>
+</section>

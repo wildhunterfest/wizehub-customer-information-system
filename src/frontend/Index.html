@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <base target="_top">
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <title>WizeHub</title>
+  <?!= include('frontend/Styles'); ?>
+</head>
+<body>
+
+  <!-- INITIAL LOADING SCREEN (AUTO-ENTRY WITHOUT LOGIN) -->
+  <div id="authScreen" class="min-h-screen flex items-center justify-center p-4 bg-canvas">
+    <div class="card w-full max-w-[400px] p-6 sm:p-8">
+      <div class="flex items-center gap-3 mb-6">
+        <div class="brand-logo w-10 h-10 rounded-xl shrink-0">
+          <img class="brand-logo-img" alt="WizeHub Logo">
+        </div>
+        <div>
+          <div class="font-display font-extrabold text-[15px] text-ink">Wize<span class="text-brand">Hub</span></div>
+          <div class="text-[10px] font-bold tracking-wider text-slate-400 uppercase">Customer Information System</div>
+        </div>
+      </div>
+
+      <div id="authCheckingState" class="py-6 text-center">
+        <div class="skeleton h-4 w-3/4 mx-auto mb-3"></div>
+        <div class="skeleton h-4 w-1/2 mx-auto"></div>
+        <div class="text-[11px] text-slate-400 mt-4">Memuat WizeHub...</div>
+      </div>
+
+      <div id="authRetryBox" class="hidden space-y-3 pt-2">
+        <div id="authRetryMsg" class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-[11px] text-rose-700"></div>
+        <button type="button" class="btn-primary w-full py-2.5" onclick="initAuth()">Coba Lagi</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN APPLICATION SHELL -->
+  <div id="appShell" class="app-shell flex shell-hidden">
+    <div id="mobileOverlay" class="mobile-overlay" onclick="toggleSidebar(false)"></div>
+
+    <!-- SIDEBAR (PRD SECTION 9) -->
+    <aside id="sidebar" class="sidebar flex flex-col min-h-screen shrink-0">
+      <div class="h-[72px] px-4 flex items-center gap-2.5 border-b border-slate-100">
+        <div class="brand-logo w-9 h-9 rounded-xl shrink-0">
+          <img class="brand-logo-img" alt="WizeHub Logo">
+        </div>
+        <div class="min-w-0">
+          <div class="font-display font-extrabold text-[13.5px] tracking-tight text-ink">Wize<span class="text-brand">Hub</span></div>
+          <div class="text-[9px] text-slate-400 font-bold tracking-wide uppercase whitespace-nowrap">Customer Information System</div>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto px-3.5 py-4 space-y-5">
+        <div>
+          <div class="eyebrow px-2.5 mb-1.5">Overview</div>
+          <nav class="space-y-0.5">
+            <button class="nav-item active" data-view="dashboard" onclick="switchView('dashboard')">
+              <span class="nav-icon">▦</span><span>Dashboard</span>
+            </button>
+          </nav>
+        </div>
+
+        <div>
+          <div class="eyebrow px-2.5 mb-1.5">Customers</div>
+          <nav class="space-y-0.5">
+            <button class="nav-item" data-view="customers" data-sub="all" onclick="openCustomersSub('all')">
+              <span class="nav-icon">♙</span><span>All Customers</span>
+              <span id="sidebarCustomerCount" class="ml-auto text-[10px] text-slate-400"></span>
+            </button>
+            <button class="nav-item permission-customer-create" onclick="openCustomerModal()">
+              <span class="nav-icon">＋</span><span>Add Client</span>
+            </button>
+            <button class="nav-item" data-view="customers" data-sub="localloop" onclick="openCustomersSub('localloop')">
+              <span class="nav-icon">⇄</span><span>Local Loop</span>
+            </button>
+            <button class="nav-item" data-view="bundling" onclick="switchView('bundling')">
+              <span class="nav-icon">⬢</span><span>Bundling &amp; Rekonsiliasi</span>
+              <span id="sidebarBundlingCount" class="ml-auto text-[10px] text-brand font-bold"></span>
+            </button>
+            <button class="nav-item" data-view="customers" data-sub="archived" onclick="openCustomersSub('archived')">
+              <span class="nav-icon">◫</span><span>Archived</span>
+            </button>
+          </nav>
+        </div>
+
+        <div>
+          <div class="eyebrow px-2.5 mb-1.5">Interconnection</div>
+          <nav class="space-y-0.5">
+            <button class="nav-item" data-view="connections" data-sub="list" onclick="openConnectionsSub('list')">
+              <span class="nav-icon">⌘</span><span>Connections</span>
+            </button>
+            <button class="nav-item" data-view="connections" data-sub="inventory" onclick="openConnectionsSub('inventory')">
+              <span class="nav-icon">▤</span><span>Data Center Inventory</span>
+            </button>
+          </nav>
+        </div>
+
+        <div>
+          <div class="eyebrow px-2.5 mb-1.5">Data Quality</div>
+          <nav class="space-y-0.5">
+            <button class="nav-item" data-view="quality" data-sub="incomplete" onclick="openQualityFiltered('incomplete')">
+              <span class="nav-icon">!</span><span>Incomplete</span>
+              <span id="sidebarIssueCount" class="ml-auto text-[10px] text-amber-600 font-bold"></span>
+            </button>
+            <button class="nav-item" data-view="quality" data-sub="invalid" onclick="openQualityFiltered('invalid')">
+              <span class="nav-icon">✕</span><span>Invalid</span>
+            </button>
+            <button class="nav-item" data-view="quality" data-sub="needs_review" onclick="openQualityFiltered('needs_review')">
+              <span class="nav-icon">⚑</span><span>Needs Review</span>
+            </button>
+          </nav>
+        </div>
+
+        <div>
+          <div class="eyebrow px-2.5 mb-1.5">Reports</div>
+          <nav class="space-y-0.5">
+            <button class="nav-item" data-view="reports" data-sub="customers" onclick="openReportSub('customers')">
+              <span class="nav-icon">◔</span><span>Customer Reports</span>
+            </button>
+            <button class="nav-item" data-view="reports" data-sub="interconnections" onclick="openReportSub('interconnections')">
+              <span class="nav-icon">☍</span><span>Interconnection Reports</span>
+            </button>
+            <button class="nav-item" data-view="reports" data-sub="quality" onclick="openReportSub('quality')">
+              <span class="nav-icon">◈</span><span>Data Quality Reports</span>
+            </button>
+          </nav>
+        </div>
+
+        <div id="sidebarAdminGroup">
+          <div class="eyebrow px-2.5 mb-1.5">Administration</div>
+          <nav class="space-y-0.5">
+            <button class="nav-item permission-user-manage" data-view="settings" data-sub="users" onclick="openSettingsSub('users')">
+              <span class="nav-icon">♟</span><span>Users</span>
+            </button>
+            <button class="nav-item" data-view="settings" data-sub="master" onclick="openSettingsSub('master')">
+              <span class="nav-icon">⚙</span><span>Master Data</span>
+            </button>
+            <button class="nav-item" data-view="settings" data-sub="rules" onclick="openSettingsSub('rules')">
+              <span class="nav-icon">✓</span><span>Validation Rules</span>
+            </button>
+            <button class="nav-item permission-audit-view" data-view="settings" data-sub="audit" onclick="openSettingsSub('audit')">
+              <span class="nav-icon">☰</span><span>Audit Logs</span>
+            </button>
+            <button class="nav-item permission-settings-manage" data-view="settings" data-sub="system" onclick="openSettingsSub('system')">
+              <span class="nav-icon">⚒</span><span>Settings</span>
+            </button>
+          </nav>
+        </div>
+      </div>
+
+      <div class="p-3.5 border-t border-slate-100">
+        <div class="rounded-xl bg-slate-50 border border-slate-100 p-3">
+          <div class="flex items-center justify-between mb-1">
+            <span class="text-[10px] font-bold text-slate-600">SYSTEM STATUS</span>
+            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+          </div>
+          <div id="dbStatus" class="text-[10.5px] font-bold text-emerald-700">Connected · PRD v1.2</div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- MAIN CONTENT -->
+    <main class="main-area flex-1 min-h-screen">
+      <header class="h-[72px] bg-white border-b border-slate-200/80 flex items-center justify-between px-6 topbar-pad sticky top-0 z-40">
+        <div class="flex items-center gap-3 min-w-0">
+          <button class="lg:hidden btn-ghost text-lg" onclick="toggleSidebar(true)" aria-label="Open menu">☰</button>
+          <div class="min-w-0">
+            <div id="breadcrumb" class="text-[10px] font-bold text-slate-400 tracking-wide uppercase">Overview / Dashboard</div>
+            <div id="topbarTitle" class="font-display font-bold text-[14.5px] text-ink mt-0.5 truncate">Dashboard</div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 sm:gap-3">
+          <div class="relative hidden md:block">
+            <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">⌕</span>
+            <input id="globalSearch" class="field !w-[210px] !py-1.5 !pl-8 !text-[11.5px]" placeholder="Cari pelanggan (Enter)..." onkeydown="if(event.key==='Enter'){openCustomersSub('all');document.getElementById('customerSearch').value=this.value;state.customerPage=1;loadCustomers();}">
+          </div>
+
+          <!-- NOTIFICATION CENTER -->
+          <div class="relative">
+            <button class="relative btn-ghost !p-2" onclick="toggleNotifications()" aria-label="Notifications">
+              <span class="text-[16px]">🔔</span>
+              <span id="notificationBadge" class="hidden absolute -top-0.5 -right-0.5 min-w-[16px] h-4 px-1 rounded-full bg-rose-600 text-white text-[9px] font-bold grid place-items-center">0</span>
+            </button>
+            <div id="notificationPanel" class="notification-panel hidden">
+              <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
+                <div>
+                  <div class="font-bold text-[12.5px] text-ink">Notification Center</div>
+                  <div id="notificationSub" class="text-[10px] text-slate-400">0 unread</div>
+                </div>
+                <div class="flex gap-2">
+                  <button class="text-[10px] font-bold text-slate-500 hover:text-ink" onclick="markAllRead()">Mark all read</button>
+                  <button class="text-[10px] font-bold text-brand" onclick="loadNotifications()">Refresh</button>
+                </div>
+              </div>
+              <div id="notificationList" class="max-h-[340px] overflow-y-auto">
+                <div class="empty-state !py-7"><div class="text-xs">No notifications</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="hidden sm:block h-7 w-px bg-slate-200 mx-0.5"></div>
+
+          <!-- OPERATOR MENU -->
+          <div class="flex items-center gap-2">
+            <div id="userAvatar" class="w-8 h-8 rounded-full bg-indigo-50 text-brand grid place-items-center text-[11px] font-extrabold">US</div>
+            <div class="hidden sm:block leading-tight">
+              <div id="userDisplayName" class="text-[11.5px] font-bold text-slate-800">Operator</div>
+              <div id="userDisplayRole" class="text-[10px] text-brand font-semibold">Super Admin</div>
+            </div>
+            <button class="btn-ghost !px-2.5 !py-1 text-[11px] font-semibold" title="Ganti Operator Aktif" onclick="openSwitchOperatorModal()">⇄ Ganti</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="content-pad p-6 max-w-[1600px] mx-auto">
+        <?!= include('frontend/views/Dashboard'); ?>
+        <?!= include('frontend/views/Customers'); ?>
+        <?!= include('frontend/views/CustomerDetail'); ?>
+        <?!= include('frontend/views/Bundling'); ?>
+        <?!= include('frontend/views/Interconnections'); ?>
+        <?!= include('frontend/views/DataQuality'); ?>
+        <?!= include('frontend/views/Reports'); ?>
+        <?!= include('frontend/views/Settings'); ?>
+      </div>
+    </main>
+  </div>
+
+  <?!= include('frontend/partials/CustomerForm'); ?>
+  <?!= include('frontend/partials/Components'); ?>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <?!= include('frontend/Scripts'); ?>
+</body>
+</html>

@@ -1,0 +1,139 @@
+<section id="view-settings" class="view-section hidden">
+  <div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4 mb-5">
+    <div>
+      <div class="eyebrow mb-1.5">Administration</div>
+      <h1 class="page-title">System &amp; Master Management</h1>
+      <p class="text-[12px] text-slate-500 mt-1">Kelola Data Center, Rack, Switch, Port, VLAN Policies, Validation Rules, Pengguna, Audit Log, dan Pengaturan.</p>
+    </div>
+  </div>
+
+  <!-- ADMIN TABS -->
+  <div class="flex flex-wrap items-center gap-2 mb-4">
+    <button class="tab-pill active" id="admTab-master" onclick="switchSettingsTab('master')">Master Data</button>
+    <button class="tab-pill" id="admTab-rules" onclick="switchSettingsTab('rules')">Validation Rules</button>
+    <button class="tab-pill permission-user-manage" id="admTab-users" onclick="switchSettingsTab('users')">Users &amp; Roles</button>
+    <button class="tab-pill permission-audit-view" id="admTab-audit" onclick="switchSettingsTab('audit')">Audit Logs</button>
+    <button class="tab-pill permission-settings-manage" id="admTab-system" onclick="switchSettingsTab('system')">Settings</button>
+  </div>
+
+  <!-- TAB 1: MASTER DATA -->
+  <div id="admPanel-master" class="space-y-4">
+    <div class="card p-3 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap gap-1.5">
+        <button class="tab-pill active" id="mdSub-dc" onclick="switchMasterSubTab('dc')">Data Centers</button>
+        <button class="tab-pill" id="mdSub-rack" onclick="switchMasterSubTab('rack')">Racks</button>
+        <button class="tab-pill" id="mdSub-switch" onclick="switchMasterSubTab('switch')">Switches</button>
+        <button class="tab-pill" id="mdSub-port" onclick="switchMasterSubTab('port')">Ports</button>
+        <button class="tab-pill" id="mdSub-vlan" onclick="switchMasterSubTab('vlan')">VLAN Policies</button>
+        <button class="tab-pill" id="mdSub-ref" onclick="switchMasterSubTab('ref')">References</button>
+      </div>
+      <div class="flex gap-2">
+        <button class="btn-secondary !py-1.5 permission-master-manage" onclick="seedSampleInventoryAction()">⚡ Seed Sample Rack/Switch/Port</button>
+        <button class="btn-primary !py-1.5 permission-master-manage" onclick="openActiveMasterModal()">＋ Add Item</button>
+      </div>
+    </div>
+
+    <div id="masterPortExplorerWrap" class="hidden space-y-4">
+      <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <div>
+            <label class="field-label">Filter Switch</label>
+            <select id="masterPortSwitchFilter" class="field sm:!w-64" onchange="renderMasterPortsSection()">
+              <option value="">Semua Switch</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Klasifikasi / Status Isi</label>
+            <select id="masterPortRoleFilter" class="field sm:!w-52" onchange="renderMasterPortsSection()">
+              <option value="">Semua Port</option>
+              <option value="Client">Port Arah Client</option>
+              <option value="Uplink">Port Uplink</option>
+              <option value="Occupied">Terisi (Menyala Hijau)</option>
+              <option value="Empty">Kosong (Available)</option>
+            </select>
+          </div>
+        </div>
+        <button type="button" class="btn-primary !py-1.5 permission-master-manage" onclick="openMasterPortModal('', valueOf('masterPortSwitchFilter'))">＋ Add / Generate Port</button>
+      </div>
+      <div id="masterPortGraphicContainer" class="space-y-4"></div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div id="masterSubTitle" class="font-display font-bold text-[13.5px]">Data Centers</div>
+        <div class="flex items-center gap-2">
+          <input id="masterDataSearch" type="search" class="field !py-1 !px-2.5 !text-[11.5px] !w-56" placeholder="Search master data..." oninput="renderMasterTable()">
+          <button class="btn-secondary !py-1.5" onclick="loadMasterDataAll()">↻ Refresh</button>
+        </div>
+      </div>
+      <div id="masterDataTable" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- TAB 2: VALIDATION RULES -->
+  <div id="admPanel-rules" class="hidden space-y-4">
+    <div class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="font-display font-bold text-[13.5px]">Validation Rules (Completeness Policies)</div>
+          <div class="text-[10.5px] text-slate-400">Konfigurasi field wajib berdasarkan tipe pelanggan.</div>
+        </div>
+        <button class="btn-primary !py-1.5 permission-master-manage" onclick="openValidationRuleModal()">＋ Add Rule</button>
+      </div>
+      <div id="validationRulesTable" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: USERS & ROLES -->
+  <div id="admPanel-users" class="hidden space-y-4">
+    <div class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="font-display font-bold text-[13.5px]">Users &amp; Role-Based Access Control</div>
+          <div class="text-[10.5px] text-slate-400">Kelola daftar operator, role RBAC, dan scope akses (masuk otomatis tanpa password).</div>
+        </div>
+        <button class="btn-primary !py-1.5" onclick="openUserModal()">＋ Add User</button>
+      </div>
+      <div id="usersTable" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- TAB 4: AUDIT LOGS -->
+  <div id="admPanel-audit" class="hidden space-y-4">
+    <div class="card p-4 grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <input id="auditSearch" class="field" placeholder="Cari aktor, entity ID, deskripsi..." oninput="loadAuditLogs(1)">
+      <select id="auditEntityFilter" class="field" onchange="loadAuditLogs(1)">
+        <option value="">Semua Entity</option>
+        <option>CUSTOMER</option><option>INTERCONNECTION</option><option>MASTER_DC</option>
+        <option>MASTER_RACK</option><option>MASTER_SWITCH</option><option>MASTER_PORT</option>
+        <option>MASTER_VLAN</option><option>USER</option><option>CUSTOMER_SITE</option><option>BUNDLING</option><option>DATA_ISSUE</option><option>REPORT</option>
+        <option>SHEET_SYNC</option>
+      </select>
+      <select id="auditActionFilter" class="field" onchange="loadAuditLogs(1)">
+        <option value="">Semua Action</option>
+        <option>CREATE</option><option>UPDATE</option><option>DELETE</option><option>STATUS_CHANGE</option><option>ARCHIVE</option><option>RESTORE</option>
+        <option>PERMANENT_DELETE</option><option>EXPORT</option><option>IMPORT</option><option>VALIDATE_ALL</option>
+        <option>SYNC</option>
+      </select>
+    </div>
+    <div class="card overflow-hidden">
+      <div id="auditLogsTable" class="table-wrap"></div>
+      <div id="auditPagination" class="px-5 py-3 border-t border-slate-100 flex justify-between items-center"></div>
+    </div>
+  </div>
+
+  <!-- TAB 5: SYSTEM SETTINGS -->
+  <div id="admPanel-system" class="hidden space-y-4">
+    <div class="card p-5 space-y-4">
+      <div class="font-display font-bold text-[14px]">Konfigurasi Kebijakan &amp; Otomasi</div>
+      <div id="systemSettingsForm" class="space-y-3"></div>
+      <div class="pt-3 border-t border-slate-100 flex flex-wrap gap-2">
+        <button class="btn-primary" onclick="saveSystemSettings()">Simpan Pengaturan</button>
+        <button class="btn-secondary" onclick="syncSheetsNow()">⇄ Sync CIFO / SIMAYA / FORTIVA</button>
+        <button class="btn-secondary" onclick="runSetupDatabaseAction()">Setup / Migrasi Schema Database</button>
+        <button class="btn-secondary" onclick="installTriggersAction()">Pasang Trigger Real-Time (onEdit &amp; Harian)</button>
+        <button class="btn-secondary" onclick="sendDigestNowAction()">Kirim Email Digest Sekarang</button>
+      </div>
+    </div>
+  </div>
+</section>
