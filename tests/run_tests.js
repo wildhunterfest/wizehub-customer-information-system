@@ -1507,6 +1507,30 @@ function runTests() {
   assert.strictEqual(termRes.items[0].CUSTOMER_STATUS, 'Inactive');
   assert.strictEqual(termRes.items[0].SITE_TERMINATE, 1);
 
+  // Verify shifted 14-column CSV, trailing note ("belum di tambahkan"), continuation-row VLAN/DC/Switch/Port inheritance, and re-import idempotency
+  const inhBox = createGasSandbox();
+  const inhTok = inhBox.apiGetAuthState('').sessionToken;
+  const shiftedCsv = [
+    'No,PERUSAHAAN,Site,Layanan,Data Center/POP,Switch,Data Center pasangan,Switch pasangan,Port Switch pasangan,Vlan,Mode Vlan,Port,Keterangan,',
+    '1,PT Demo Inherit Corp,Site Induk,Localloop Metro E 100 Mbps (Site Induk),DC-DEMO-ZETA,SW-RUIJIE-ZETA,-,-,-,2891,Trunk,4,,',
+    ',,Site Ekspansi,Localloop Metro E 50 Mbps (Site Ekspansi),,,,,,2892,,,,belum di tambahkan',
+    '2,PT Demo SameSwitch Corp,Cabang A,Localloop Metro E 500 Mbps (Cabang A),DC-DEMO-ZETA,SW-RUIJIE-ZETA,-,-,-,1922,Trunk,2,,',
+    ',,Cabang B,Localloop Metro E 500 Mbps (Cabang B),DC-DEMO-ZETA,SW-RUIJIE-ZETA,,,,1921,,,,'
+  ].join('\n');
+  const inhRes1 = inhBox.apiImportLocalLoopCsv(inhTok, { mode: 'csv', csvText: shiftedCsv });
+  assert.strictEqual(inhRes1.connectionsCreated, 4, 'Must register primary AND inherited continuation-row VLANs (2891, 2892, 1922, 1921)');
+  const inhInv = inhBox.apiGetInventoryOverview(inhTok);
+  const zetaSw = inhInv.switches.find(s => s.HOSTNAME === 'SW-RUIJIE-ZETA');
+  assert.ok(inhInv.vlans.some(v => v.SWITCH_ID === zetaSw.SWITCH_ID && v.VLAN_ID === 2892), 'Continuation VLAN 2892 must register in MASTER_VLAN');
+  const inhConns = inhBox.apiGetInterconnections(inhTok, {});
+  const c2892 = inhConns.find(c => (c.ALLOWED_VLANS || c.VLAN_ID) === '2892');
+  const c1921 = inhConns.find(c => (c.ALLOWED_VLANS || c.VLAN_ID) === '1921');
+  assert.ok(c2892 && c2892.PORT_NAME === 'Te0/4' && c2892.VLAN_MODE === 'Trunk' && c2892.CONNECTION_STATUS === 'Active', 'Inherited row 2892 must bind to Te0/4 Trunk & stay Active');
+  assert.ok(c2892.INTERCONNECTION_NOTES.includes('belum di tambahkan'), 'Trailing remark must be saved in notes');
+  assert.ok(c1921 && c1921.PORT_NAME === 'Te0/2' && c1921.VLAN_MODE === 'Trunk', 'Same-switch row 1921 must inherit Te0/2');
+  const inhReRes = inhBox.apiImportLocalLoopCsv(inhTok, { mode: 'csv', csvText: shiftedCsv });
+  assert.strictEqual(inhReRes.connectionsCreated, 0, 'Re-importing shifted CSV must remain 100% idempotent');
+
   // Verify apiSyncSwitchPortsSpec corrects legacy mismatched port rates on DCS-7050S-52-R
   const p52 = swDemo5Ports.find(p => p.PORT_NAME === 'Ethernet1/52');
   llGas.apiSavePort(llTok, { portId: p52.PORT_ID, switchId: preSw.switchId, portName: 'Ethernet1/52', portType: '40G QSFP+', operationalStatus: 'Up', assignmentPolicy: 'Shared', portRole: 'Client' });

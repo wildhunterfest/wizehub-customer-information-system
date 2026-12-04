@@ -4,6 +4,8 @@
  * Switch, Port, VLAN, Pelanggan, Site, dan Interkoneksi.
  ******************************************************/
 
+var LOCAL_LOOP_SEED_SCHEMA_VERSION = "2026-12-04-v2";
+
 function cleanCsvDash_(val) {
   var s = clean_(val).replace(/[\r\n\s]+/g, " ").trim();
   if (!s || /^[-—–]+$/.test(s)) return "";
@@ -235,6 +237,12 @@ function parseLocalLoopCsvRows_(csvText) {
   var idxVlan = findIdx(["VLAN", "S-VLAN", "VLAN ID"]);
   var idxMode = findIdx(["MODE VLAN", "VLAN MODE", "MODE"]);
   var idxNote = findIdx(["KETERANGAN", "STATUS", "NOTES"]);
+  var extraNoteIdxs = [];
+  for (var hi = 0; hi < headerNorms.length; hi++) {
+    if (!headerNorms[hi] && hi > Math.max(idxNote, idxPort, idxMode, idxVlan)) {
+      extraNoteIdxs.push(hi);
+    }
+  }
 
   if (idxComp === -1 || (idxDc === -1 && idxSw === -1 && idxVlan === -1)) {
     throw new Error("Header CSV Local Loop tidak dikenali. Pastikan memuat kolom PERUSAHAAN, Data Center/POP, Switch, Port, Vlan, dan Mode Vlan.");
@@ -248,6 +256,7 @@ function parseLocalLoopCsvRows_(csvText) {
   var currentNo = "";
   var currentCompany = "";
   var modeMemoryByCompSwitch = {};
+  var lastActiveTopology = null;
 
   for (var r = 1; r < grid.length; r++) {
     var row = grid[r];
@@ -258,6 +267,7 @@ function parseLocalLoopCsvRows_(csvText) {
     if (rawComp) {
       currentCompany = rawComp;
       currentNo = rawNo || String(parsed.length + 1);
+      lastActiveTopology = null;
     } else if (!currentCompany) {
       continue;
     }
@@ -273,9 +283,34 @@ function parseLocalLoopCsvRows_(csvText) {
     var vlanClean = dedupeVlanString_(idxVlan >= 0 ? row[idxVlan] : "");
     var modeRaw = cell(row, idxMode);
     var ketVal = cell(row, idxNote);
+    var extraTrailingNotes = [];
+    extraNoteIdxs.forEach(function(ei) {
+      var ev = cell(row, ei);
+      if (ev) extraTrailingNotes.push(ev);
+    });
+    for (var ti = headerNorms.length; ti < row.length; ti++) {
+      var tv = cell(row, ti);
+      if (tv) extraTrailingNotes.push(tv);
+    }
+    var extraNoteStr = extraTrailingNotes.join("; ");
 
     var isTerminated = /^(?:ter|term|terminate|terminated|nonaktif|putus)$/i.test(ketVal) ||
       /terminat/i.test(ketVal);
+
+    var topologyInherited = false;
+    if (!isTerminated && !rawComp && vlanClean && lastActiveTopology) {
+      if (!dcVal && !swVal && (lastActiveTopology.dcCode || lastActiveTopology.switchName)) {
+        dcVal = lastActiveTopology.dcCode;
+        swVal = lastActiveTopology.switchName;
+        if (!portVal && lastActiveTopology.portName) portVal = lastActiveTopology.portName;
+        topologyInherited = true;
+      } else if (!portVal && lastActiveTopology.portName &&
+          normalizeCompactKey_(dcVal) === normalizeCompactKey_(lastActiveTopology.dcCode) &&
+          normalizeCompactKey_(swVal) === normalizeCompactKey_(lastActiveTopology.switchName)) {
+        portVal = lastActiveTopology.portName;
+        topologyInherited = true;
+      }
+    }
 
     var resolvedMode = "";
     if (/qinq/i.test(modeRaw)) resolvedMode = "QinQ";
@@ -291,9 +326,24 @@ function parseLocalLoopCsvRows_(csvText) {
         resolvedMode = "Trunk";
       } else if (swVal && modeMemoryByCompSwitch[memKey]) {
         resolvedMode = modeMemoryByCompSwitch[memKey];
+      } else if (topologyInherited && lastActiveTopology && lastActiveTopology.vlanMode) {
+        resolvedMode = lastActiveTopology.vlanMode;
       } else if (dcVal || swVal) {
         resolvedMode = "Access";
       }
+    }
+
+    if (!isTerminated && (dcVal || swVal)) {
+      var prevSameSwPort = (lastActiveTopology &&
+        normalizeCompactKey_(dcVal) === normalizeCompactKey_(lastActiveTopology.dcCode) &&
+        normalizeCompactKey_(swVal) === normalizeCompactKey_(lastActiveTopology.switchName))
+        ? lastActiveTopology.portName : "";
+      lastActiveTopology = {
+        dcCode: dcVal,
+        switchName: swVal,
+        portName: portVal || prevSameSwPort,
+        vlanMode: resolvedMode || (lastActiveTopology ? lastActiveTopology.vlanMode : "")
+      };
     }
 
     var hasPrimaryEndpoint = !!(dcVal || swVal || portVal);
@@ -322,7 +372,9 @@ function parseLocalLoopCsvRows_(csvText) {
       vlanRaw: vlanClean,
       vlanMode: resolvedMode,
       vlanModeInferred: !modeRaw && !!resolvedMode,
+      topologyInherited: topologyInherited,
       keterangan: ketVal,
+      extraNote: extraNoteStr,
       isTerminated: isTerminated,
       siteStatus: isTerminated ? "Terminate" : "Active",
       connectionStatus: isTerminated ? "Inactive" : "Active"
@@ -548,10 +600,18 @@ function importLocalLoopRecordsInternal_(actor, options) {
   });
   var maxConnNum = 0;
   var existingConnSigs = {};
+  var existingConnsByCustSw = {};
+  var existingConnsBySwPort = {};
+  var customerById = {};
+  allCustomers.forEach(function(c) {
+    customerById[clean_(c.CUSTOMER_ID)] = c;
+  });
+  var activeConnsList = [];
   allConns.forEach(function(cn) {
     var m = clean_(cn.INTERCONNECTION_ID).match(/^CON-(\d+)$/i);
     if (m) maxConnNum = Math.max(maxConnNum, parseInt(m[1], 10) || 0);
     if (!isTrue_(cn.IS_DELETED)) {
+      activeConnsList.push(cn);
       var pt = portMap[clean_(cn.PORT_ID)];
       var ptKey = pt ? getPortIdentityKeyForMatch_(pt.PORT_NAME) : "";
       var cSig = [
@@ -563,8 +623,27 @@ function importLocalLoopRecordsInternal_(actor, options) {
         clean_(cn.ALLOWED_VLANS)
       ].join("|");
       existingConnSigs[cSig] = cn;
+      var csKey = clean_(cn.CUSTOMER_ID) + "|" + clean_(cn.SWITCH_ID);
+      if (!existingConnsByCustSw[csKey]) existingConnsByCustSw[csKey] = [];
+      existingConnsByCustSw[csKey].push(cn);
+      if (ptKey) {
+        var spKey = clean_(cn.SWITCH_ID) + "|" + ptKey;
+        if (!existingConnsBySwPort[spKey]) existingConnsBySwPort[spKey] = [];
+        existingConnsBySwPort[spKey].push(cn);
+      }
     }
   });
+
+  var getConnVlanMap = function(cn) {
+    var set = {};
+    [clean_(cn.VLAN_ID), clean_(cn.ALLOWED_VLANS)].filter(Boolean).forEach(function(spec) {
+      var p = parseVlanSpec_(spec);
+      if (p && p.valid && p.vlans) {
+        p.vlans.forEach(function(v) { set[String(v)] = true; });
+      }
+    });
+    return set;
+  };
 
   var padId = function(prefix, num) {
     var s = String(num);
@@ -588,7 +667,9 @@ function importLocalLoopRecordsInternal_(actor, options) {
     newCustomers: [],
     dirtyCustomersMap: {},
     newSites: [],
+    dirtySitesMap: {},
     newConnections: [],
+    dirtyConnsMap: {},
     nextRackId: function() { return padId("RCK", ++maxRackNum); },
     nextSwitchId: function() { return padId("SW", ++maxSwNum); },
     nextPortId: function() { return padId("PRT", ++maxPortNum); },
@@ -604,6 +685,12 @@ function importLocalLoopRecordsInternal_(actor, options) {
     },
     markCustomerDirty: function(c) {
       if (c && c._row) ctx.dirtyCustomersMap[c.CUSTOMER_ID] = c;
+    },
+    markSiteDirty: function(s) {
+      if (s && s._row) ctx.dirtySitesMap[s.SITE_RECORD_ID] = s;
+    },
+    markConnDirty: function(cn) {
+      if (cn && cn._row) ctx.dirtyConnsMap[cn.INTERCONNECTION_ID] = cn;
     }
   };
 
@@ -769,6 +856,7 @@ function importLocalLoopRecordsInternal_(actor, options) {
   var createdCustomersCount = 0;
   var insertedSitesCount = 0;
   var insertedConnsCount = 0;
+  var updatedConnsCount = 0;
 
   companyGroups.forEach(function(grp) {
     var activeRows = grp.rows.filter(function(r) { return !r.isTerminated; });
@@ -879,7 +967,8 @@ function importLocalLoopRecordsInternal_(actor, options) {
     grp.rows.forEach(function(rec) {
       var siteSig = [clean_(cust.CUSTOMER_ID), normalizeCompactKey_(rec.siteName), normalizeCompactKey_(rec.serviceName)].join("|");
       var techSummary = [rec.dcCode, rec.switchName, rec.portName, rec.vlanMode, rec.vlanRaw ? ("VLAN " + rec.vlanRaw) : ""].filter(Boolean).join(" / ");
-      if (!existingSiteSigs[siteSig] && (rec.explicitSite || grp.rows.length > 1 || rec.vlanRaw || rec.dcCode || rec.isTerminated)) {
+      var existingSiteObj = existingSiteSigs[siteSig];
+      if (!existingSiteObj && (rec.explicitSite || grp.rows.length > 1 || rec.vlanRaw || rec.dcCode || rec.isTerminated)) {
         var siteObj = {
           SITE_RECORD_ID: ctx.nextSiteId(),
           CUSTOMER_ID: clean_(cust.CUSTOMER_ID),
@@ -906,7 +995,10 @@ function importLocalLoopRecordsInternal_(actor, options) {
           MATCH_NOTE: "Diimpor dari CSV Local Loop",
           STATUS_REASON: rec.isTerminated ? (rec.keterangan || "Terminate di CSV") : "",
           STATUS_CHANGED_AT: nowIso,
-          NOTES: rec.pairSwitchName ? ("Pasangan: " + [rec.pairDcCode, rec.pairSwitchName, rec.pairPortName].filter(Boolean).join(" / ")) : "",
+          NOTES: [
+            rec.pairSwitchName ? ("Pasangan: " + [rec.pairDcCode, rec.pairSwitchName, rec.pairPortName].filter(Boolean).join(" / ")) : "",
+            rec.extraNote ? ("Catatan CSV: " + rec.extraNote) : ""
+          ].filter(Boolean).join(" · "),
           CREATED_AT: now,
           CREATED_BY: actor,
           UPDATED_AT: "",
@@ -916,6 +1008,12 @@ function importLocalLoopRecordsInternal_(actor, options) {
         ctx.newSites.push(siteObj);
         existingSiteSigs[siteSig] = siteObj;
         insertedSitesCount++;
+      } else if (existingSiteObj && techSummary && clean_(existingSiteObj.TECH_SERVICE) !== techSummary && rec.topologyInherited) {
+        existingSiteObj.SITE_BY_OLT = clean_(existingSiteObj.SITE_BY_OLT) || rec.switchName;
+        existingSiteObj.TECH_SERVICE = techSummary;
+        existingSiteObj.UPDATED_AT = now;
+        existingSiteObj.UPDATED_BY = actor;
+        ctx.markSiteDirty(existingSiteObj);
       }
 
       // Helper to add 1 endpoint connection (Primary or Paired Endpoint B)
@@ -939,9 +1037,10 @@ function importLocalLoopRecordsInternal_(actor, options) {
         }
 
         var portKey = portObj ? getPortIdentityKeyForMatch_(portObj.PORT_NAME) : "";
+        var swIdStr = swObj ? clean_(swObj.SWITCH_ID) : "";
         var cSig = [
           clean_(cust.CUSTOMER_ID),
-          swObj ? clean_(swObj.SWITCH_ID) : "",
+          swIdStr,
           portKey,
           clean_(rec.vlanMode).toUpperCase(),
           vlanIdVal,
@@ -949,13 +1048,76 @@ function importLocalLoopRecordsInternal_(actor, options) {
         ].join("|");
         if (existingConnSigs[cSig]) return;
 
+        var recParsedVlans = rec.vlanRaw ? parseVlanSpec_(rec.vlanRaw) : { valid: false, vlans: [] };
+        var recVlanList = (recParsedVlans.valid && recParsedVlans.vlans) ? recParsedVlans.vlans.map(function(v) { return String(v); }) : [];
+
+        // Check existing connections for this customer+switch (e.g. CLI-upgraded mode or legacy portless CSV row)
+        if (swObj) {
+          var csList = existingConnsByCustSw[clean_(cust.CUSTOMER_ID) + "|" + swIdStr] || [];
+          for (var ci = 0; ci < csList.length; ci++) {
+            var exCn = csList[ci];
+            if (isTrue_(exCn.IS_DELETED)) continue;
+            var exPt = portMap[clean_(exCn.PORT_ID)];
+            var exPtKey = exPt ? getPortIdentityKeyForMatch_(exPt.PORT_NAME) : "";
+            var samePortOrUpgrade = (portKey && exPtKey === portKey) || (!exPtKey && portKey) || (!portKey && !exPtKey);
+            if (!samePortOrUpgrade) continue;
+
+            var exVlanMap = getConnVlanMap(exCn);
+            var coversAll = recVlanList.length > 0 && recVlanList.every(function(v) { return !!exVlanMap[v]; });
+            var sameRawVlan = !recVlanList.length && clean_(exCn.VLAN_ID) === vlanIdVal && clean_(exCn.ALLOWED_VLANS) === allowedVlansVal;
+            var cliSinglePortAuth = portKey && exPtKey === portKey &&
+              clean_(exCn.CONNECTION_STATUS).toLowerCase() !== "inactive" &&
+              clean_(exCn.INTERCONNECTION_NOTES).indexOf("CLI:") !== -1 &&
+              (clean_(exCn.VLAN_MODE) === "Access" || clean_(exCn.VLAN_MODE) === "QinQ") &&
+              (rec.vlanMode === "Access" || rec.vlanMode === "QinQ");
+            if (coversAll || sameRawVlan || cliSinglePortAuth) {
+              // Upgrade portless legacy connection cleanly when port is now known
+              if (!clean_(exCn.PORT_ID) && portObj) {
+                exCn.PORT_ID = clean_(portObj.PORT_ID);
+                exCn.RACK_ID = rackObj ? clean_(rackObj.RACK_ID) : exCn.RACK_ID;
+                exCn.DATA_CENTER_ID = dcRes.dc ? clean_(dcRes.dc.DC_ID) : exCn.DATA_CENTER_ID;
+                exCn.KETERANGAN_DATA_CENTER = [
+                  dcRes.dc ? clean_(dcRes.dc.DC_CODE) : "",
+                  rackObj ? clean_(rackObj.RACK_NAME) : "",
+                  swObj ? clean_(swObj.HOSTNAME) : "",
+                  portObj ? clean_(portObj.PORT_NAME) : "",
+                  formatVlanSummarySegment_(exCn),
+                  clean_(exCn.VLAN_MODE)
+                ].filter(Boolean).join(" / ");
+                exCn.UPDATED_AT = now;
+                exCn.UPDATED_BY = actor;
+                ctx.markConnDirty(exCn);
+                existingConnSigs[cSig] = exCn;
+                updatedConnsCount++;
+              }
+              return;
+            }
+          }
+
+          // Also guard against duplicating a port already carrying this exact VLAN under a short CLI-created client name
+          if (portKey && recVlanList.length > 0) {
+            var spList = existingConnsBySwPort[swIdStr + "|" + portKey] || [];
+            for (var si = 0; si < spList.length; si++) {
+              var spCn = spList[si];
+              if (isTrue_(spCn.IS_DELETED) || clean_(spCn.CONNECTION_STATUS).toLowerCase() === "inactive") continue;
+              var spOwner = customerById[clean_(spCn.CUSTOMER_ID)];
+              var isCliPlaceholder = spOwner && clean_(spOwner.CUSTOMER_SOURCE) === "Switch CLI Config";
+              if (clean_(spCn.CUSTOMER_ID) !== clean_(cust.CUSTOMER_ID) && !isCliPlaceholder) continue;
+              var spVMap = getConnVlanMap(spCn);
+              if (recVlanList.every(function(v) { return !!spVMap[v]; })) {
+                return;
+              }
+            }
+          }
+        }
+
         var connId = ctx.nextConnId();
         var connObj = {
           INTERCONNECTION_ID: connId,
           CUSTOMER_ID: clean_(cust.CUSTOMER_ID),
           DATA_CENTER_ID: dcRes.dc ? clean_(dcRes.dc.DC_ID) : "",
           RACK_ID: rackObj ? clean_(rackObj.RACK_ID) : "",
-          SWITCH_ID: swObj ? clean_(swObj.SWITCH_ID) : "",
+          SWITCH_ID: swIdStr,
           PORT_ID: portObj ? clean_(portObj.PORT_ID) : "",
           VLAN_MODE: rec.vlanMode,
           VLAN_ID: vlanIdVal,
@@ -968,7 +1130,8 @@ function importLocalLoopRecordsInternal_(actor, options) {
             rec.serviceName,
             peerDesc || "",
             rec.vlanModeInferred ? "Mode VLAN disimpulkan otomatis" : "",
-            rec.keterangan ? ("Ket: " + rec.keterangan) : ""
+            rec.keterangan ? ("Ket: " + rec.keterangan) : "",
+            rec.extraNote ? ("Info CSV: " + rec.extraNote) : ""
           ].filter(Boolean).join(" · "),
           CONNECTION_STATUS: rec.connectionStatus,
           CREATED_AT: now,
@@ -990,6 +1153,14 @@ function importLocalLoopRecordsInternal_(actor, options) {
 
         ctx.newConnections.push(connObj);
         existingConnSigs[cSig] = connObj;
+        var csAddKey = clean_(cust.CUSTOMER_ID) + "|" + swIdStr;
+        if (!existingConnsByCustSw[csAddKey]) existingConnsByCustSw[csAddKey] = [];
+        existingConnsByCustSw[csAddKey].push(connObj);
+        if (portKey && swIdStr) {
+          var spAddKey = swIdStr + "|" + portKey;
+          if (!existingConnsBySwPort[spAddKey]) existingConnsBySwPort[spAddKey] = [];
+          existingConnsBySwPort[spAddKey].push(connObj);
+        }
         insertedConnsCount++;
       }
 
@@ -1021,12 +1192,17 @@ function importLocalLoopRecordsInternal_(actor, options) {
   var dirtyCusts = Object.keys(ctx.dirtyCustomersMap).map(function(k) { return ctx.dirtyCustomersMap[k]; });
   if (dirtyCusts.length > 0) writeObjectsBatch_(DB.CUSTOMERS, dirtyCusts);
   if (ctx.newSites.length > 0) appendObjectsBatch_(DB.SITES, ctx.newSites);
+  var dirtySites = Object.keys(ctx.dirtySitesMap).map(function(k) { return ctx.dirtySitesMap[k]; });
+  if (dirtySites.length > 0) writeObjectsBatch_(DB.SITES, dirtySites);
   if (ctx.newConnections.length > 0) appendObjectsBatch_(DB.CONNECTIONS, ctx.newConnections);
+  var dirtyConns = Object.keys(ctx.dirtyConnsMap).map(function(k) { return ctx.dirtyConnsMap[k]; });
+  if (dirtyConns.length > 0) writeObjectsBatch_(DB.CONNECTIONS, dirtyConns);
 
   runBatchValidationNoLock_(actor, { skipNotifications: true });
 
   if (mode === "seed") {
     upsertSetting_("LOCAL_LOOP_CSV_SEED_IMPORTED", "true", actor);
+    upsertSetting_("LOCAL_LOOP_CSV_SEED_VERSION", LOCAL_LOOP_SEED_SCHEMA_VERSION, actor);
   }
   invalidateAllCaches_();
 
@@ -1034,7 +1210,8 @@ function importLocalLoopRecordsInternal_(actor, options) {
     ctx.newSwitches.length + " Switch, +" + ctx.newPorts.length + " Port, +" +
     ctx.newVlans.length + " VLAN, +" + createdCustomersCount + " Pelanggan baru (" +
     matchedCustomersCount + " cocok DB), +" + insertedSitesCount + " Site, +" +
-    insertedConnsCount + " Interkoneksi.";
+    insertedConnsCount + " Interkoneksi" +
+    (updatedConnsCount > 0 ? (" (" + updatedConnsCount + " diperbarui)") : "") + ".";
   logAction_(actor, "IMPORT", "LOCAL_LOOP_CSV", mode.toUpperCase(), msg);
 
   return {
@@ -1050,6 +1227,7 @@ function importLocalLoopRecordsInternal_(actor, options) {
     customersCreated: createdCustomersCount,
     sitesCreated: insertedSitesCount,
     connectionsCreated: insertedConnsCount,
+    connectionsUpdated: updatedConnsCount,
     message: msg
   };
 }
@@ -1064,7 +1242,8 @@ function apiImportLocalLoopCsv(sessionToken, options) {
   return withLock_(function() {
     if (mode === "seed" && !isTrue_(options.force)) {
       var settings = getSettingsMap_();
-      if (isTrue_(settings.LOCAL_LOOP_CSV_SEED_IMPORTED)) {
+      if (isTrue_(settings.LOCAL_LOOP_CSV_SEED_IMPORTED) &&
+          clean_(settings.LOCAL_LOOP_CSV_SEED_VERSION) === LOCAL_LOOP_SEED_SCHEMA_VERSION) {
         return { success: true, skipped: true, totalRows: 0, message: "Dataset CSV Local Loop awal sudah diimpor sebelumnya." };
       }
     }

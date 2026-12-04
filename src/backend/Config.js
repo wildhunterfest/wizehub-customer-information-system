@@ -298,6 +298,7 @@ var DEFAULT_SETTINGS = [
   ["BUNDLING_SEED_IMPORTED", "false", "Status apakah dataset bundling awal sudah diimpor & direkonsiliasi.", "", "SYSTEM"],
   ["LAST_BUNDLING_SYNC_AT", "", "Waktu terakhir sinkronisasi & rekonsiliasi data bundling multi-site dijalankan.", "", "SYSTEM"],
   ["LOCAL_LOOP_CSV_SEED_IMPORTED", "false", "Status apakah dataset CSV Local Loop awal sudah diimpor ke Master & Interkoneksi.", "", "SYSTEM"],
+  ["LOCAL_LOOP_CSV_SEED_VERSION", "", "Versi skema dataset CSV Local Loop yang terakhir diterapkan.", "", "SYSTEM"],
   ["CLI_SEED_PRIMARY_IMPORTED", "false", "Status apakah snapshot CLI switch utama lokal sudah disinkronkan.", "", "SYSTEM"],
   ["CLI_SEED_SECONDARY_IMPORTED", "false", "Status apakah snapshot CLI switch sekunder lokal sudah disinkronkan.", "", "SYSTEM"],
   ["STRICT_VLAN_POLICY", "false", "Jika true, switch yang memiliki policy MASTER_VLAN menolak VLAN di luar daftar preset.", "", "SYSTEM"]

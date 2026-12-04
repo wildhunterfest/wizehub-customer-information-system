@@ -184,6 +184,10 @@ function apiGetAuthState(sessionToken) {
   var infra = (typeof LOCAL_INFRA_OVERRIDES !== "undefined" && LOCAL_INFRA_OVERRIDES) ? LOCAL_INFRA_OVERRIDES : {};
   var primaryKey = clean_(infra.PRIMARY_CLI_SETTING_KEY) || "CLI_SEED_PRIMARY_IMPORTED";
   var secondaryKey = clean_(infra.SECONDARY_CLI_SETTING_KEY) || "CLI_SEED_SECONDARY_IMPORTED";
+  var hasLocalLoopSeed = (typeof getLocalLoopSeedCsvText_ === "function" && clean_(getLocalLoopSeedCsvText_()) !== "");
+  var seedSchemaVer = (typeof LOCAL_LOOP_SEED_SCHEMA_VERSION !== "undefined") ? LOCAL_LOOP_SEED_SCHEMA_VERSION : "";
+  var needsLocalLoopSeed = !isTrue_(settingsMap.LOCAL_LOOP_CSV_SEED_IMPORTED) ||
+    (hasLocalLoopSeed && seedSchemaVer && clean_(settingsMap.LOCAL_LOOP_CSV_SEED_VERSION) !== seedSchemaVer);
 
   return {
     authenticated: true,
@@ -194,7 +198,7 @@ function apiGetAuthState(sessionToken) {
     user: sanitizeUserProfile_(resolved.user, settingsMap),
     operators: listActiveOperatorSummaries_(),
     bundlingNeedsSeed: !isTrue_(settingsMap.BUNDLING_SEED_IMPORTED) && readObjects_(DB.SITES).length === 0,
-    localLoopNeedsSeed: !isTrue_(settingsMap.LOCAL_LOOP_CSV_SEED_IMPORTED),
+    localLoopNeedsSeed: needsLocalLoopSeed,
     cliSeedPrimaryNeedsSync: !isTrue_(settingsMap[primaryKey]),
     cliSeedSecondaryNeedsSync: !isTrue_(settingsMap[secondaryKey]),
     cliSeedPrimaryRegex: clean_(infra.PRIMARY_CLI_HOST_REGEX),
