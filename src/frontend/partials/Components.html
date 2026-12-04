@@ -249,7 +249,7 @@
 </div>
 
 <div id="masterRackModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('masterRackModal')">
-  <div class="modal-panel modal-sm">
+  <div class="modal-panel max-w-xl">
     <div class="modal-header flex items-start justify-between">
       <div><div class="eyebrow mb-1">Master Rack</div><h2 id="mRackTitle" class="font-display font-extrabold text-[16px]">Rack</h2></div>
       <button type="button" class="btn-ghost text-lg" onclick="closeModal('masterRackModal')">×</button>
@@ -257,12 +257,34 @@
     <form onsubmit="submitMasterRack(event)">
       <div class="p-5 space-y-3">
         <input type="hidden" id="mRackId">
-        <div><label class="field-label">Data Center *</label><select id="mRackDcId" class="field" required></select></div>
-        <div><label class="field-label">Rack Name / Number *</label><input id="mRackName" class="field" required placeholder="RACK-A-01"></div>
-        <div class="grid grid-cols-2 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div><label class="field-label">Data Center *</label><select id="mRackDcId" class="field" required></select></div>
+          <div><label class="field-label">Rack Name / Number *</label><input id="mRackName" class="field" required placeholder="RACK-A-01"></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div><label class="field-label">Physical Location</label><input id="mRackLocation" class="field" placeholder="Lt. 2 Row A"></div>
           <div><label class="field-label">Status</label><select id="mRackStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
         </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 border-t border-slate-100">
+          <div><label class="field-label">Rack Type</label><input id="mRackType" class="field" placeholder="Closed Rack 42U / Sub Rack 15U"></div>
+          <div><label class="field-label">Rack Size / Dimension</label><input id="mRackSize" class="field" placeholder="42 U / 73.5 inch (H), 19 inch (W)"></div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div><label class="field-label">Power Capacity</label><input id="mRackPowerCapacity" class="field" placeholder="10 A"></div>
+          <div>
+            <label class="field-label">Type MMR</label>
+            <input id="mRackTypeMmr" list="rackMmrOptionsList" class="field" placeholder="Yes / No / NER">
+            <datalist id="rackMmrOptionsList">
+              <option value="Yes"></option>
+              <option value="No"></option>
+              <option value="NER"></option>
+            </datalist>
+          </div>
+          <div><label class="field-label">Weight Rack</label><input id="mRackWeight" class="field" placeholder="200 Kg"></div>
+          <div><label class="field-label">Weight Maximum</label><input id="mRackWeightMax" class="field" placeholder="500 Kg"></div>
+        </div>
+        <div><label class="field-label">Tenant / Owner</label><input id="mRackTenant" class="field" placeholder="Nama perusahaan / tenant rack"></div>
+        <div><label class="field-label">Notes</label><textarea id="mRackNotes" class="field" rows="2" placeholder="Catatan tambahan spesifikasi rack..."></textarea></div>
       </div>
       <div class="modal-footer flex justify-between items-center gap-2">
         <button id="mRackDeleteBtn" type="button" class="btn-danger !text-xs hidden" onclick="deleteRackFromModal()">Hapus Rack</button>

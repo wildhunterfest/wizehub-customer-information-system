@@ -326,12 +326,17 @@ async function initAuth() {
         }
       };
 
-      if (res.localLoopNeedsSeed && !state.localLoopAutoTriggered && res.user?.permissions?.['interconnection:manage']) {
-        state.localLoopAutoTriggered = true;
-        runAutoLocalLoopSeedOnce().then(triggerPendingCliSeeds);
-      } else {
-        triggerPendingCliSeeds();
-      }
+      const syncRackAndLocalLoop = async () => {
+        if (res.rackMasterNeedsSync && !state.rackMasterAutoTriggered && res.user?.permissions?.['master:manage']) {
+          state.rackMasterAutoTriggered = true;
+          await runAutoRackMasterSyncOnce();
+        }
+        if (res.localLoopNeedsSeed && !state.localLoopAutoTriggered && res.user?.permissions?.['interconnection:manage']) {
+          state.localLoopAutoTriggered = true;
+          await runAutoLocalLoopSeedOnce();
+        }
+      };
+      syncRackAndLocalLoop().then(triggerPendingCliSeeds);
       return;
     }
     throw new Error('Gagal memuat profil operator aktif.');
@@ -3303,9 +3308,15 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
             <div class="min-w-0">
               <div class="flex flex-wrap items-center gap-1.5">
                 <span class="font-bold text-[12.5px] text-slate-800">${escapeHtml(r.RACK_NAME)}</span>
+                ${r.RACK_TYPE ? `<span class="badge badge-gray !text-[10px]">${escapeHtml(r.RACK_TYPE)}</span>` : ''}
+                ${r.POWER_CAPACITY ? `<span class="badge badge-blue !text-[10px]">${escapeHtml(r.POWER_CAPACITY)}</span>` : ''}
+                ${r.TYPE_MMR ? `<span class="badge ${String(r.TYPE_MMR).toLowerCase() === 'yes' ? 'badge-green' : 'badge-gray'} !text-[10px]">MMR: ${escapeHtml(r.TYPE_MMR)}</span>` : ''}
                 ${serviceStatusBadge(r.STATUS)}
               </div>
-              <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(r.LOCATION || 'Lokasi rack belum diisi')}</div>
+              <div class="text-[10px] text-slate-500 mt-0.5">
+                ${escapeHtml(r.LOCATION || 'Lokasi rack belum diisi')}${r.RACK_SIZE ? ' · ' + escapeHtml(r.RACK_SIZE) : ''}${(r.WEIGHT_RACK || r.WEIGHT_MAX) ? ` · Weight: ${escapeHtml([r.WEIGHT_RACK, r.WEIGHT_MAX].filter(Boolean).join(' / Max '))}` : ''}${r.TENANT ? ' · Tenant: ' + escapeHtml(r.TENANT) : ''}
+              </div>
+              ${r.NOTES ? `<div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(r.NOTES)}</div>` : ''}
             </div>
             ${canManage ? `
               <div class="flex items-center gap-1 shrink-0">
@@ -3436,7 +3447,7 @@ function renderDcInventoryFromState(inv) {
     const matchedRacks = [];
     dcRacks.forEach(r => {
       const rSwitches = allSwitches.filter(s => s.RACK_ID === r.RACK_ID);
-      const rackMatch = dcMatch || [r.RACK_NAME, r.LOCATION].join(' ').toLowerCase().includes(searchQ);
+      const rackMatch = dcMatch || [r.RACK_NAME, r.LOCATION, r.RACK_TYPE, r.RACK_SIZE, r.POWER_CAPACITY, r.TYPE_MMR, r.TENANT, r.NOTES].join(' ').toLowerCase().includes(searchQ);
       const filteredSw = (rackMatch
         ? rSwitches
         : rSwitches.filter(sw => switchMatchesSearchQuery(
@@ -4258,9 +4269,23 @@ function renderMasterTable() {
     </tbody></table>` : '<div class="empty-state text-xs">Tidak ada Data Center cocok.</div>';
   } else if (sub === 'rack') {
     const dcMap = Object.fromEntries((inv.dataCenters || []).map(d => [d.DC_ID, d]));
-    const rows = (inv.racks || []).filter(x => matchRow([x.RACK_ID, x.RACK_NAME, x.LOCATION, dcMap[x.DC_ID]?.DC_CODE, x.STATUS]));
-    box.innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>Data Center</th><th>Rack Name</th><th>Lokasi</th><th>Status</th><th class="text-right">Aksi</th></tr></thead><tbody>
-      ${rows.map(x => `<tr><td class="font-mono text-[11px]">${escapeHtml(x.RACK_ID)}</td><td><b>${escapeHtml(dcMap[x.DC_ID]?.DC_CODE || x.DC_ID)}</b></td><td>${escapeHtml(x.RACK_NAME)}</td><td>${escapeHtml(x.LOCATION || '—')}</td><td>${serviceStatusBadge(x.STATUS)}</td><td class="text-right whitespace-nowrap">${canEdit ? `<button class="btn-ghost" onclick="openMasterRackModal('${escapeHtml(x.RACK_ID)}')">Edit</button><button class="btn-ghost text-rose-600 hover:bg-rose-50" onclick="deleteRackPrompt('${escapeHtml(x.RACK_ID)}')">Hapus</button>` : '—'}</td></tr>`).join('')}
+    const rows = (inv.racks || []).filter(x => matchRow([
+      x.RACK_ID, x.RACK_NAME, x.LOCATION, dcMap[x.DC_ID]?.DC_CODE, x.STATUS,
+      x.RACK_TYPE, x.RACK_SIZE, x.POWER_CAPACITY, x.WEIGHT_RACK, x.WEIGHT_MAX, x.TYPE_MMR, x.TENANT, x.NOTES
+    ]));
+    box.innerHTML = rows.length ? `<table><thead><tr><th>ID</th><th>Data Center</th><th>Rack Name</th><th>Lokasi</th><th>Tipe &amp; Ukuran</th><th>Power &amp; Berat</th><th>MMR</th><th>Tenant</th><th>Status</th><th class="text-right">Aksi</th></tr></thead><tbody>
+      ${rows.map(x => `<tr>
+        <td class="font-mono text-[11px]">${escapeHtml(x.RACK_ID)}</td>
+        <td><b>${escapeHtml(dcMap[x.DC_ID]?.DC_CODE || x.DC_ID)}</b></td>
+        <td><b>${escapeHtml(x.RACK_NAME)}</b>${x.NOTES ? `<div class="text-[10px] text-slate-400">${escapeHtml(x.NOTES)}</div>` : ''}</td>
+        <td>${escapeHtml(x.LOCATION || '—')}</td>
+        <td><div>${escapeHtml(x.RACK_TYPE || '—')}</div>${x.RACK_SIZE ? `<div class="text-[10px] text-slate-400">${escapeHtml(x.RACK_SIZE)}</div>` : ''}</td>
+        <td><div>${escapeHtml(x.POWER_CAPACITY || '—')}</div>${(x.WEIGHT_RACK || x.WEIGHT_MAX) ? `<div class="text-[10px] text-slate-400">${escapeHtml([x.WEIGHT_RACK, x.WEIGHT_MAX].filter(Boolean).join(' / Max '))}</div>` : ''}</td>
+        <td>${x.TYPE_MMR ? `<span class="badge ${String(x.TYPE_MMR).toLowerCase() === 'yes' ? 'badge-green' : 'badge-gray'}">${escapeHtml(x.TYPE_MMR)}</span>` : '—'}</td>
+        <td>${escapeHtml(x.TENANT || '—')}</td>
+        <td>${serviceStatusBadge(x.STATUS)}</td>
+        <td class="text-right whitespace-nowrap">${canEdit ? `<button class="btn-ghost" onclick="openMasterRackModal('${escapeHtml(x.RACK_ID)}')">Edit</button><button class="btn-ghost text-rose-600 hover:bg-rose-50" onclick="deleteRackPrompt('${escapeHtml(x.RACK_ID)}')">Hapus</button>` : '—'}</td>
+      </tr>`).join('')}
     </tbody></table>` : '<div class="empty-state text-xs">Tidak ada Rack cocok.</div>';
   } else if (sub === 'switch') {
     const rackMap = Object.fromEntries((inv.racks || []).map(r => [r.RACK_ID, r]));
@@ -4512,6 +4537,14 @@ async function openMasterRackModal(rackId = '', presetDcId = '') {
   document.getElementById('mRackName').value = item?.RACK_NAME || '';
   document.getElementById('mRackLocation').value = item?.LOCATION || '';
   document.getElementById('mRackStatus').value = item?.STATUS || 'Active';
+  document.getElementById('mRackType').value = item?.RACK_TYPE || '';
+  document.getElementById('mRackSize').value = item?.RACK_SIZE || '';
+  document.getElementById('mRackPowerCapacity').value = item?.POWER_CAPACITY || '';
+  document.getElementById('mRackTypeMmr').value = item?.TYPE_MMR || '';
+  document.getElementById('mRackWeight').value = item?.WEIGHT_RACK || '';
+  document.getElementById('mRackWeightMax').value = item?.WEIGHT_MAX || '';
+  document.getElementById('mRackTenant').value = item?.TENANT || '';
+  document.getElementById('mRackNotes').value = item?.NOTES || '';
   document.getElementById('mRackDeleteBtn')?.classList.toggle('hidden', !item || !state.permissions['master:manage']);
   openModal('masterRackModal');
 }
@@ -4561,6 +4594,14 @@ async function submitMasterRack(e, confirmImpact = false) {
       rackName: valueOf('mRackName'),
       location: valueOf('mRackLocation'),
       status: valueOf('mRackStatus'),
+      rackType: valueOf('mRackType'),
+      rackSize: valueOf('mRackSize'),
+      powerCapacity: valueOf('mRackPowerCapacity'),
+      weightRack: valueOf('mRackWeight'),
+      weightMax: valueOf('mRackWeightMax'),
+      typeMmr: valueOf('mRackTypeMmr'),
+      tenant: valueOf('mRackTenant'),
+      notes: valueOf('mRackNotes'),
       confirmImpact
     });
     if (res.requiresConfirmation) {
@@ -5380,6 +5421,18 @@ async function runAutoBundlingSeedOnce() {
     }
   } catch (err) {
     console.warn('Auto bundling sync skipped:', err.message);
+  }
+}
+
+async function runAutoRackMasterSyncOnce() {
+  try {
+    const res = await apiCall('apiSyncRackMasterCatalog', {});
+    if (res && !res.skipped && (res.dcsCreated > 0 || res.racksCreated > 0 || res.racksUpdated > 0)) {
+      showToast(res.message);
+      await refreshAfterMasterSave();
+    }
+  } catch (err) {
+    console.warn('Auto rack catalog sync skipped:', err.message);
   }
 }
 

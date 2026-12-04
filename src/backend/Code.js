@@ -76,6 +76,13 @@ function ensureDatabaseInitialized_() {
         needsSetup = true;
       }
     }
+    var rackSheet = ss.getSheetByName(DB.RACK);
+    if (!needsSetup && rackSheet && rackSheet.getLastRow() >= 1) {
+      var rackHeaders = rackSheet.getRange(1, 1, 1, Math.max(rackSheet.getLastColumn(), 1)).getValues()[0].map(clean_);
+      if (rackHeaders.indexOf("RACK_TYPE") === -1 || rackHeaders.indexOf("POWER_CAPACITY") === -1 || rackHeaders.indexOf("TYPE_MMR") === -1 || rackHeaders.indexOf("TENANT") === -1 || rackHeaders.indexOf("NOTES") === -1) {
+        needsSetup = true;
+      }
+    }
   }
 
   if (needsSetup) {
@@ -174,9 +181,9 @@ function apiSeedSampleInventory(sessionToken) {
     }
 
     var racks = [
-      { RACK_ID: "RCK-0001", DC_ID: "DC-ALPHA", RACK_NAME: "RACK-A-01", LOCATION: "Lt. 1 Row A", STATUS: "Active" },
-      { RACK_ID: "RCK-0002", DC_ID: "DC-BETA", RACK_NAME: "RACK-B-01", LOCATION: "Hall 1", STATUS: "Active" },
-      { RACK_ID: "RCK-0003", DC_ID: "DC-GAMMA", RACK_NAME: "RACK-C-01", LOCATION: "Suite B", STATUS: "Active" }
+      { RACK_ID: "RCK-0001", DC_ID: "DC-ALPHA", RACK_NAME: "RACK-A-01", LOCATION: "Lt. 1 Row A", STATUS: "Active", RACK_TYPE: "Closed Rack 42U", RACK_SIZE: "42 U / 73.5 inch (Height), 19 inch (width)", POWER_CAPACITY: "10 A", WEIGHT_RACK: "200 Kg", WEIGHT_MAX: "500 Kg", TYPE_MMR: "Yes", TENANT: "PT Demo Tenant Alpha", NOTES: "" },
+      { RACK_ID: "RCK-0002", DC_ID: "DC-BETA", RACK_NAME: "RACK-B-01", LOCATION: "Hall 1", STATUS: "Active", RACK_TYPE: "Closed Rack 45U", RACK_SIZE: "45 U / 73.5 inch (Height), 19 inch (width)", POWER_CAPACITY: "10 A", WEIGHT_RACK: "200 Kg", WEIGHT_MAX: "500 Kg", TYPE_MMR: "Yes", TENANT: "PT Demo Tenant Beta", NOTES: "" },
+      { RACK_ID: "RCK-0003", DC_ID: "DC-GAMMA", RACK_NAME: "RACK-C-01", LOCATION: "Suite B", STATUS: "Active", RACK_TYPE: "Sub Rack 15U", RACK_SIZE: "15 U / 73.5 inch (Height), 19 inch (width)", POWER_CAPACITY: "4 A", WEIGHT_RACK: "200 Kg", WEIGHT_MAX: "500 Kg", TYPE_MMR: "No", TENANT: "PT Demo Tenant Gamma", NOTES: "" }
     ];
     appendObjectsBatch_(DB.RACK, racks);
 

@@ -80,7 +80,9 @@ var HEADERS = {
   ],
 
   MASTER_RACK: [
-    "RACK_ID", "DC_ID", "RACK_NAME", "LOCATION", "STATUS"
+    "RACK_ID", "DC_ID", "RACK_NAME", "LOCATION", "STATUS",
+    "RACK_TYPE", "RACK_SIZE", "POWER_CAPACITY", "WEIGHT_RACK",
+    "WEIGHT_MAX", "TYPE_MMR", "TENANT", "NOTES"
   ],
 
   MASTER_SWITCH: [
@@ -301,6 +303,8 @@ var DEFAULT_SETTINGS = [
   ["LOCAL_LOOP_CSV_SEED_VERSION", "", "Versi skema dataset CSV Local Loop yang terakhir diterapkan.", "", "SYSTEM"],
   ["CLI_SEED_PRIMARY_IMPORTED", "false", "Status apakah snapshot CLI switch utama lokal sudah disinkronkan.", "", "SYSTEM"],
   ["CLI_SEED_SECONDARY_IMPORTED", "false", "Status apakah snapshot CLI switch sekunder lokal sudah disinkronkan.", "", "SYSTEM"],
+  ["RACK_MASTER_SEED_IMPORTED", "false", "Status apakah katalog awal Master DC & Rack sudah disinkronkan.", "", "SYSTEM"],
+  ["RACK_MASTER_SEED_VERSION", "", "Versi katalog Master DC & Rack yang terakhir diterapkan.", "", "SYSTEM"],
   ["STRICT_VLAN_POLICY", "false", "Jika true, switch yang memiliki policy MASTER_VLAN menolak VLAN di luar daftar preset.", "", "SYSTEM"]
 ];
 

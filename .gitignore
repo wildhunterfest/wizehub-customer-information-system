@@ -17,4 +17,5 @@ src/backend/LocalSecrets.local.js
 # Dataset operasional pelanggan & snapshot CLI switch internal
 src/backend/BundlingSeedData.js
 src/backend/LocalLoopSeedData.js
+src/backend/RackMasterSeedData.js
 src/backend/SwitchConfigSeedData.js

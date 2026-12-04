@@ -1,7 +1,41 @@
 /******************************************************
  * RACKSERVICE.JS
- * Pengelolaan MASTER_RACK dan impact check perubahan parent.
+ * Pengelolaan MASTER_RACK, katalog spesifikasi Rack/DC,
+ * dan impact check perubahan parent.
  ******************************************************/
+
+var RACK_MASTER_SEED_VERSION = "2026-12-04-v1";
+
+var RACK_SPEC_FIELD_PAIRS_ = [
+  ["rackType", "RACK_TYPE"],
+  ["rackSize", "RACK_SIZE"],
+  ["powerCapacity", "POWER_CAPACITY"],
+  ["weightRack", "WEIGHT_RACK"],
+  ["weightMax", "WEIGHT_MAX"],
+  ["typeMmr", "TYPE_MMR"],
+  ["tenant", "TENANT"],
+  ["notes", "NOTES"]
+];
+
+function extractRackSpecFields_(payload, existing) {
+  var out = {};
+  RACK_SPEC_FIELD_PAIRS_.forEach(function(pair) {
+    var pKey = pair[0];
+    var col = pair[1];
+    if (payload && payload[pKey] !== undefined) {
+      out[col] = clean_(payload[pKey]);
+    } else if (existing) {
+      out[col] = clean_(existing[col]);
+    } else {
+      out[col] = "";
+    }
+  });
+  return out;
+}
+
+function compactRackMasterKey_(val) {
+  return clean_(val).toUpperCase().replace(/[^A-Z0-9]+/g, "");
+}
 
 function apiGetRacksByDataCenter(sessionToken, dcId, includeInactive) {
   requireAuth_(sessionToken, "master:view");
@@ -41,6 +75,7 @@ function apiSaveRack(sessionToken, payload) {
     var location = clean_(payload.location);
     var status = clean_(payload.status) || "Active";
     var confirmImpact = isTrue_(payload.confirmImpact);
+    var specs = extractRackSpecFields_(payload, null);
 
     if (!dcId) throw new Error("Data Center wajib dipilih.");
     var dc = findById_(DB.DC, "DC_ID", dcId);
@@ -76,6 +111,10 @@ function apiSaveRack(sessionToken, payload) {
       existing.RACK_NAME = rackName;
       existing.LOCATION = location;
       existing.STATUS = status;
+      var updatedSpecs = extractRackSpecFields_(payload, existing);
+      Object.keys(updatedSpecs).forEach(function(col) {
+        existing[col] = updatedSpecs[col];
+      });
       writeObject_(DB.RACK, existing._row, existing);
       logAction_(auth.actor, "UPDATE", "MASTER_RACK", rackId, "Memperbarui Rack " + rackName + " (DC: " + dc.DC_CODE + ", Status: " + status + ")");
 
@@ -100,13 +139,17 @@ function apiSaveRack(sessionToken, payload) {
       return { success: true, rackId: rackId, message: "Rack berhasil diperbarui." };
     } else {
       var newId = generateSequentialId_("RCK", all, "RACK_ID", 4);
-      appendObject_(DB.RACK, {
+      var newRackObj = {
         RACK_ID: newId,
         DC_ID: dcId,
         RACK_NAME: rackName,
         LOCATION: location,
         STATUS: status
+      };
+      Object.keys(specs).forEach(function(col) {
+        newRackObj[col] = specs[col];
       });
+      appendObject_(DB.RACK, newRackObj);
       logAction_(auth.actor, "CREATE", "MASTER_RACK", newId, "Menambahkan Rack " + rackName + " di " + dc.DC_CODE);
       return { success: true, rackId: newId, message: "Rack berhasil ditambahkan." };
     }
@@ -180,5 +223,258 @@ function apiDeleteRack(sessionToken, payload) {
           ? (" (" + purged.deletedSwitches + " switch, " + purged.deletedPorts + " port" + (purged.archivedConnections ? (", " + purged.archivedConnections + " interkoneksi diarsipkan") : "") + ").")
           : ".")
     };
+  });
+}
+
+function indexDcLookupMaps_(dcList, byId, byKey) {
+  (dcList || []).forEach(function(d) {
+    byId[clean_(d.DC_ID)] = d;
+    if (clean_(d.DC_CODE)) byKey[compactRackMasterKey_(d.DC_CODE)] = d;
+    if (clean_(d.DC_NAME)) byKey[compactRackMasterKey_(d.DC_NAME)] = d;
+  });
+}
+
+function resolveCatalogTargetDc_(item, dcById, dcByKey) {
+  if (!item) return null;
+  if (clean_(item.dcId) && dcById[clean_(item.dcId)]) return dcById[clean_(item.dcId)];
+  var candidates = [item.dcCode, item.dcName].concat(Array.isArray(item.aliases) ? item.aliases : []);
+  for (var i = 0; i < candidates.length; i++) {
+    var k = compactRackMasterKey_(candidates[i]);
+    if (k && dcByKey[k]) return dcByKey[k];
+  }
+  return null;
+}
+
+function findMatchingRackInDc_(dcRacks, rackName, renameFromList) {
+  var targetLower = clean_(rackName).toLowerCase();
+  var targetCompact = compactRackMasterKey_(rackName);
+  var exact = (dcRacks || []).find(function(r) {
+    return clean_(r.RACK_NAME).toLowerCase() === targetLower ||
+      (targetCompact && compactRackMasterKey_(r.RACK_NAME) === targetCompact);
+  });
+  if (exact) return { rack: exact, matchedAlias: false };
+
+  var aliases = Array.isArray(renameFromList) ? renameFromList : [];
+  for (var i = 0; i < aliases.length; i++) {
+    var aLower = clean_(aliases[i]).toLowerCase();
+    var aCompact = compactRackMasterKey_(aliases[i]);
+    var hit = (dcRacks || []).find(function(r) {
+      return clean_(r.RACK_NAME).toLowerCase() === aLower ||
+        (aCompact && compactRackMasterKey_(r.RACK_NAME) === aCompact);
+    });
+    if (hit) return { rack: hit, matchedAlias: true };
+  }
+  return { rack: null, matchedAlias: false };
+}
+
+/**
+ * Menyelaraskan katalog Master DC & Master Rack dari dataset lokal (tanpa menyentuh data klien).
+ */
+function syncRackMasterCatalogInternal_(actor, options) {
+  options = options || {};
+  var seed = (typeof getRackMasterCatalogSeed_ === "function") ? getRackMasterCatalogSeed_() : null;
+  if (!seed || (!Array.isArray(seed.dataCenters) && !Array.isArray(seed.racks))) {
+    return {
+      success: true,
+      skipped: true,
+      dcsCreated: 0,
+      dcsUpdated: 0,
+      racksCreated: 0,
+      racksUpdated: 0,
+      racksRenamed: 0,
+      message: "Katalog seed Master DC & Rack tidak tersedia pada lingkungan ini."
+    };
+  }
+
+  ensureSheetHeaders_(getSheet_(DB.DC), HEADERS.MASTER_DC);
+  ensureSheetHeaders_(getSheet_(DB.RACK), HEADERS.MASTER_RACK);
+
+  var allDcs = readObjects_(DB.DC, true);
+  var allRacks = readObjects_(DB.RACK, true);
+  var dcById = {};
+  var dcByKey = {};
+  indexDcLookupMaps_(allDcs, dcById, dcByKey);
+
+  var racksByDc = {};
+  var maxRackNum = 0;
+  allRacks.forEach(function(r) {
+    var did = clean_(r.DC_ID);
+    if (!racksByDc[did]) racksByDc[did] = [];
+    racksByDc[did].push(r);
+    var m = clean_(r.RACK_ID).match(/^RCK-(\d+)$/i);
+    if (m) maxRackNum = Math.max(maxRackNum, parseInt(m[1], 10) || 0);
+  });
+
+  var newDcs = [];
+  var dirtyDcMap = {};
+
+  (seed.dataCenters || []).forEach(function(dcSeed) {
+    var existing = resolveCatalogTargetDc_(dcSeed, dcById, dcByKey);
+    var dcCode = clean_(dcSeed.dcCode).toUpperCase();
+    var dcName = clean_(dcSeed.dcName) || dcCode;
+    if (!dcCode) return;
+
+    if (!existing) {
+      var candidateId = clean_(dcSeed.dcId) || ("DC-" + dcCode.replace(/[^A-Z0-9]/g, ""));
+      if (!candidateId || dcById[candidateId]) candidateId = generateId_("DC");
+      var newDc = {
+        DC_ID: candidateId,
+        DC_CODE: dcCode,
+        DC_NAME: dcName,
+        LOCATION: clean_(dcSeed.location),
+        STATUS: clean_(dcSeed.status) || "Active",
+        NOTES: clean_(dcSeed.notes)
+      };
+      newDcs.push(newDc);
+      dcById[newDc.DC_ID] = newDc;
+      dcByKey[compactRackMasterKey_(newDc.DC_CODE)] = newDc;
+      dcByKey[compactRackMasterKey_(newDc.DC_NAME)] = newDc;
+    } else {
+      var changedDc = false;
+      if (!clean_(existing.LOCATION) && clean_(dcSeed.location)) {
+        existing.LOCATION = clean_(dcSeed.location);
+        changedDc = true;
+      }
+      if (!clean_(existing.NOTES) && clean_(dcSeed.notes)) {
+        existing.NOTES = clean_(dcSeed.notes);
+        changedDc = true;
+      }
+      if (changedDc && existing._row) dirtyDcMap[existing.DC_ID] = existing;
+    }
+    if (Array.isArray(dcSeed.aliases)) {
+      var resolvedDc = existing || newDcs[newDcs.length - 1];
+      dcSeed.aliases.forEach(function(al) {
+        var ak = compactRackMasterKey_(al);
+        if (ak && !dcByKey[ak] && resolvedDc) dcByKey[ak] = resolvedDc;
+      });
+    }
+  });
+
+  var newRacks = [];
+  var dirtyRackMap = {};
+  var renamedRackIds = {};
+  var renamedCount = 0;
+
+  (seed.racks || []).forEach(function(rkSeed) {
+    var targetDc = resolveCatalogTargetDc_(rkSeed, dcById, dcByKey);
+    var targetRackName = clean_(rkSeed.rackName);
+    if (!targetDc || !targetRackName) return;
+
+    var dcId = clean_(targetDc.DC_ID);
+    if (!racksByDc[dcId]) racksByDc[dcId] = [];
+    var match = findMatchingRackInDc_(racksByDc[dcId], targetRackName, rkSeed.renameFrom);
+
+    if (match.rack) {
+      var r = match.rack;
+      var changed = false;
+
+      if (match.matchedAlias && clean_(r.RACK_NAME).toLowerCase() !== targetRackName.toLowerCase()) {
+        r.RACK_NAME = targetRackName;
+        renamedRackIds[clean_(r.RACK_ID)] = true;
+        renamedCount++;
+        changed = true;
+      }
+
+      var curLoc = clean_(r.LOCATION);
+      var replaceLocList = Array.isArray(rkSeed.replaceGenericLocations) ? rkSeed.replaceGenericLocations : [];
+      var isGenericLoc = replaceLocList.some(function(g) {
+        return curLoc.toLowerCase() === clean_(g).toLowerCase();
+      });
+      if (clean_(rkSeed.location) && (!curLoc || isGenericLoc) && curLoc !== clean_(rkSeed.location)) {
+        r.LOCATION = clean_(rkSeed.location);
+        changed = true;
+      }
+
+      RACK_SPEC_FIELD_PAIRS_.forEach(function(pair) {
+        var pKey = pair[0];
+        var col = pair[1];
+        var incoming = clean_(rkSeed[pKey]);
+        if (incoming && (!clean_(r[col]) || isTrue_(options.overwriteSpecs)) && clean_(r[col]) !== incoming) {
+          r[col] = incoming;
+          changed = true;
+        }
+      });
+
+      if (changed && r._row) dirtyRackMap[r.RACK_ID] = r;
+    } else {
+      var nextNum = String(++maxRackNum);
+      while (nextNum.length < 4) nextNum = "0" + nextNum;
+      var createdSpecs = extractRackSpecFields_(rkSeed, null);
+      var newRack = {
+        RACK_ID: "RCK-" + nextNum,
+        DC_ID: dcId,
+        RACK_NAME: targetRackName,
+        LOCATION: clean_(rkSeed.location),
+        STATUS: clean_(rkSeed.status) || "Active"
+      };
+      Object.keys(createdSpecs).forEach(function(col) {
+        newRack[col] = createdSpecs[col];
+      });
+      newRacks.push(newRack);
+      racksByDc[dcId].push(newRack);
+    }
+  });
+
+  if (newDcs.length > 0) appendObjectsBatch_(DB.DC, newDcs);
+  var dirtyDcs = Object.keys(dirtyDcMap).map(function(k) { return dirtyDcMap[k]; });
+  if (dirtyDcs.length > 0) writeObjectsBatch_(DB.DC, dirtyDcs);
+
+  if (newRacks.length > 0) appendObjectsBatch_(DB.RACK, newRacks);
+  var dirtyRacks = Object.keys(dirtyRackMap).map(function(k) { return dirtyRackMap[k]; });
+  if (dirtyRacks.length > 0) writeObjectsBatch_(DB.RACK, dirtyRacks);
+
+  if (Object.keys(renamedRackIds).length > 0) {
+    var cascade = syncInterconnectionHierarchy_(actor, function(c) {
+      return !!renamedRackIds[clean_(c.RACK_ID)];
+    });
+    if (cascade && Array.isArray(cascade.customerIds) && cascade.customerIds.length > 0) {
+      cascade.customerIds.forEach(function(cid) { validateCustomer_(cid); });
+    }
+  }
+
+  upsertSetting_("RACK_MASTER_SEED_IMPORTED", "true", actor);
+  upsertSetting_("RACK_MASTER_SEED_VERSION", RACK_MASTER_SEED_VERSION, actor);
+  invalidateAllCaches_();
+
+  var msg = "Sinkronisasi Katalog Master DC & Rack selesai: +" +
+    newDcs.length + " DC baru, +" +
+    newRacks.length + " Rack baru, " +
+    dirtyRacks.length + " Rack diperbarui" +
+    (renamedCount > 0 ? (" (" + renamedCount + " di-rename)") : "") + ".";
+  logAction_(actor, "SYNC", "MASTER_RACK", "CATALOG_SEED", msg);
+
+  return {
+    success: true,
+    skipped: false,
+    dcsCreated: newDcs.length,
+    dcsUpdated: dirtyDcs.length,
+    racksCreated: newRacks.length,
+    racksUpdated: dirtyRacks.length,
+    racksRenamed: renamedCount,
+    message: msg
+  };
+}
+
+function apiSyncRackMasterCatalog(sessionToken, options) {
+  var auth = requireAuth_(sessionToken, "master:manage");
+  options = options || {};
+  return withLock_(function() {
+    if (!isTrue_(options.force)) {
+      var settings = getSettingsMap_();
+      if (isTrue_(settings.RACK_MASTER_SEED_IMPORTED) &&
+          clean_(settings.RACK_MASTER_SEED_VERSION) === RACK_MASTER_SEED_VERSION) {
+        return {
+          success: true,
+          skipped: true,
+          dcsCreated: 0,
+          dcsUpdated: 0,
+          racksCreated: 0,
+          racksUpdated: 0,
+          racksRenamed: 0,
+          message: "Katalog Master DC & Rack sudah disinkronkan sebelumnya."
+        };
+      }
+    }
+    return syncRackMasterCatalogInternal_(auth.actor, options);
   });
 }

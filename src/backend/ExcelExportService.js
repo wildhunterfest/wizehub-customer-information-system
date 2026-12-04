@@ -1085,7 +1085,9 @@ function buildGenericDataSheet_(sheetName, headers, rawObjects, badgeCols, dateC
 function buildDcInventorySheet_(inventory) {
   var headers = [
     "LEVEL", "DC_CODE", "DC_NAME", "DC_LOCATION", "DC_STATUS",
-    "RACK_NAME", "RACK_LOCATION", "SWITCH_HOSTNAME", "VENDOR", "MODEL",
+    "RACK_NAME", "RACK_LOCATION", "RACK_TYPE", "RACK_SIZE", "POWER_CAPACITY",
+    "WEIGHT_RACK", "WEIGHT_MAX", "TYPE_MMR", "TENANT",
+    "SWITCH_HOSTNAME", "VENDOR", "MODEL",
     "MANAGEMENT_IP", "SUPPORTS_HYBRID", "PORT_OR_VLAN_NAME", "PORT_ROLE",
     "TYPE_OR_MODE", "OPERATIONAL_STATUS", "POLICY_OR_STATUS",
     "ASSIGNMENT_STATUS", "CONNECTED_TO"
@@ -1120,7 +1122,7 @@ function buildDcInventorySheet_(inventory) {
 
   var pushLine = function(arr) {
     var isAlt = rows.length % 2 === 0;
-    var badgeIdx = { 4: true, 13: true, 15: true, 17: true };
+    var badgeIdx = { 4: true, 20: true, 22: true, 24: true };
     rows.push(arr.map(function(v, i) {
       return formatExcelTextCell_(v, isAlt, !!badgeIdx[i]);
     }));
@@ -1129,26 +1131,32 @@ function buildDcInventorySheet_(inventory) {
   dcs.forEach(function(dc) {
     var dcRacks = rackByDc[dc.DC_ID] || [];
     if (!dcRacks.length) {
-      pushLine(["DATA CENTER", dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS, "", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
+      pushLine(["DATA CENTER", dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS, "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""]);
       return;
     }
     dcRacks.forEach(function(rk) {
+      var rkBase = [
+        dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS,
+        rk.RACK_NAME, rk.LOCATION, rk.RACK_TYPE, rk.RACK_SIZE,
+        rk.POWER_CAPACITY, rk.WEIGHT_RACK, rk.WEIGHT_MAX, rk.TYPE_MMR, rk.TENANT
+      ];
       var rkSwitches = swByRack[rk.RACK_ID] || [];
       if (!rkSwitches.length) {
-        pushLine(["RACK", dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS, rk.RACK_NAME, rk.LOCATION, "", "", "", "", "", "", "", "", "", rk.STATUS, "", ""]);
+        pushLine(["RACK"].concat(rkBase, ["", "", "", "", "", "", "", "", "", rk.STATUS, "", ""]));
         return;
       }
       rkSwitches.forEach(function(sw) {
+        var swBase = rkBase.concat([sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP, isTrue_(sw.SUPPORTS_HYBRID) ? "Ya" : "Tidak"]);
         var swPorts = portBySw[sw.SWITCH_ID] || [];
         var swVlans = vlanBySw[sw.SWITCH_ID] || [];
         if (!swPorts.length && !swVlans.length) {
-          pushLine(["SWITCH", dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS, rk.RACK_NAME, rk.LOCATION, sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP, isTrue_(sw.SUPPORTS_HYBRID) ? "Ya" : "Tidak", "", "", "", sw.STATUS, "", "", ""]);
+          pushLine(["SWITCH"].concat(swBase, ["", "", "", sw.STATUS, "", "", ""]));
         }
         swPorts.forEach(function(pt) {
-          pushLine(["PORT", dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS, rk.RACK_NAME, rk.LOCATION, sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP, isTrue_(sw.SUPPORTS_HYBRID) ? "Ya" : "Tidak", pt.PORT_NAME, pt.PORT_ROLE_LABEL || "Port Arah Client", pt.PORT_TYPE, pt.OPERATIONAL_STATUS, pt.ASSIGNMENT_POLICY, pt.ASSIGNMENT_STATUS, pt.CONNECTED_SUMMARY || (pt.UPLINK_TARGET ? "Uplink -> " + pt.UPLINK_TARGET : "Kosong")]);
+          pushLine(["PORT"].concat(swBase, [pt.PORT_NAME, pt.PORT_ROLE_LABEL || "Port Arah Client", pt.PORT_TYPE, pt.OPERATIONAL_STATUS, pt.ASSIGNMENT_POLICY, pt.ASSIGNMENT_STATUS, pt.CONNECTED_SUMMARY || (pt.UPLINK_TARGET ? "Uplink -> " + pt.UPLINK_TARGET : "Kosong")]));
         });
         swVlans.forEach(function(vl) {
-          pushLine(["VLAN POLICY", dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS, rk.RACK_NAME, rk.LOCATION, sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP, isTrue_(sw.SUPPORTS_HYBRID) ? "Ya" : "Tidak", "VLAN " + vl.VLAN_ID + " (" + vl.VLAN_NAME + ")", "VLAN Policy", vl.MODE_ALLOWED, vl.STATUS, "VLAN Policy", "", ""]);
+          pushLine(["VLAN POLICY"].concat(swBase, ["VLAN " + vl.VLAN_ID + " (" + vl.VLAN_NAME + ")", "VLAN Policy", vl.MODE_ALLOWED, vl.STATUS, "VLAN Policy", "", ""]));
         });
       });
     });

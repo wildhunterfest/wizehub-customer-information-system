@@ -188,6 +188,11 @@ function apiGetAuthState(sessionToken) {
   var seedSchemaVer = (typeof LOCAL_LOOP_SEED_SCHEMA_VERSION !== "undefined") ? LOCAL_LOOP_SEED_SCHEMA_VERSION : "";
   var needsLocalLoopSeed = !isTrue_(settingsMap.LOCAL_LOOP_CSV_SEED_IMPORTED) ||
     (hasLocalLoopSeed && seedSchemaVer && clean_(settingsMap.LOCAL_LOOP_CSV_SEED_VERSION) !== seedSchemaVer);
+  var hasRackMasterSeed = (typeof getRackMasterCatalogSeed_ === "function");
+  var rackSeedVer = (typeof RACK_MASTER_SEED_VERSION !== "undefined") ? RACK_MASTER_SEED_VERSION : "";
+  var needsRackMasterSync = hasRackMasterSeed &&
+    (!isTrue_(settingsMap.RACK_MASTER_SEED_IMPORTED) ||
+      (rackSeedVer && clean_(settingsMap.RACK_MASTER_SEED_VERSION) !== rackSeedVer));
 
   return {
     authenticated: true,
@@ -199,6 +204,7 @@ function apiGetAuthState(sessionToken) {
     operators: listActiveOperatorSummaries_(),
     bundlingNeedsSeed: !isTrue_(settingsMap.BUNDLING_SEED_IMPORTED) && readObjects_(DB.SITES).length === 0,
     localLoopNeedsSeed: needsLocalLoopSeed,
+    rackMasterNeedsSync: needsRackMasterSync,
     cliSeedPrimaryNeedsSync: !isTrue_(settingsMap[primaryKey]),
     cliSeedSecondaryNeedsSync: !isTrue_(settingsMap[secondaryKey]),
     cliSeedPrimaryRegex: clean_(infra.PRIMARY_CLI_HOST_REGEX),

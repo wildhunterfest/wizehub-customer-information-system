@@ -329,6 +329,59 @@ function installDummyTestSeeds(sandbox) {
     function getLocalLoopSeedCsvText_() { return LOCAL_LOOP_CSV_SEED_LINES.join("\\n"); }
     function getPrimarySwitchCliSeedText_() { return ""; }
     function getSecondarySwitchCliSeedText_() { return ""; }
+    function getRackMasterCatalogSeed_() {
+      return {
+        dataCenters: [
+          {
+            dcId: "DC-DEMO-ALPHA",
+            dcCode: "DC-DEMO-ALPHA",
+            aliases: ["Demo Alpha Facility"]
+          },
+          {
+            dcId: "DC-DEMO-NEWCAT",
+            dcCode: "DC-DEMO-NEWCAT",
+            dcName: "Demo New Catalog Facility",
+            location: "Jl. Simulasi Data Center No. 10, Jakarta",
+            status: "Active",
+            notes: "Dummy DC created via Rack Catalog Sync"
+          }
+        ],
+        racks: [
+          {
+            dcId: "DC-DEMO-ALPHA",
+            dcCode: "DC-DEMO-ALPHA",
+            rackName: "RACK-ALPHA-MAIN",
+            renameFrom: ["RACK-DC-DEMO-ALPHA-01"],
+            location: "Lt. 1 Suite A",
+            replaceGenericLocations: ["Main POP", "Jakarta"],
+            status: "Active",
+            rackType: "Closed Rack 42U",
+            rackSize: "42 U / 73.5 inch (Height), 19 inch (width)",
+            powerCapacity: "10 A",
+            weightRack: "200 Kg",
+            weightMax: "500 Kg",
+            typeMmr: "Yes",
+            tenant: "PT Demo Tenant Alpha",
+            notes: "Dummy enriched rack"
+          },
+          {
+            dcId: "DC-DEMO-NEWCAT",
+            dcCode: "DC-DEMO-NEWCAT",
+            rackName: "RACK-NEW-01",
+            location: "Lt. 2 Room B",
+            status: "Active",
+            rackType: "Sub Rack 15U",
+            rackSize: "15 U / 73.5 inch (Height), 19 inch (width)",
+            powerCapacity: "4 A",
+            weightRack: "200 Kg",
+            weightMax: "500 Kg",
+            typeMmr: "No",
+            tenant: "PT Demo Tenant NewCat",
+            notes: "Dummy rack in newly created DC"
+          }
+        ]
+      };
+    }
   `;
   vm.runInContext(dummySeedScript, sandbox, { filename: 'dummy_seeds.vm.js' });
 }
@@ -2621,6 +2674,130 @@ function runTests() {
   assert.strictEqual(invPostRackDel.racks.some(r => r.RACK_ID === keepSwRes.rackId), false, 'Deleted rack must vanish');
   assert.strictEqual(invPostRackDel.switches.some(s => s.SWITCH_ID === keepSwRes.switchId), false, 'Switch inside deleted rack must vanish');
   assert.ok(invPostRackDel.dataCenters.some(d => d.DC_ID === keepDcRes.dcId) && invPostRackDel.racks.some(r => r.RACK_ID === keepRack2.rackId), 'Parent DC and sibling rack must remain untouched');
+
+  // ---- STAGE 22: Rack Technical Specs Schema, Migration, UI Parity & Catalog Sync ----
+  console.log('22. Testing Rack Technical Specs Schema, Migration & Catalog Sync (No Clients Added)...');
+  assert.ok(componentsHtml.includes('id="mRackType"') && componentsHtml.includes('id="mRackPowerCapacity"') && componentsHtml.includes('id="mRackTypeMmr"') && componentsHtml.includes('id="mRackTenant"'));
+  assert.ok(scriptBody.includes('function runAutoRackMasterSyncOnce('));
+
+  // Verify legacy 5-column MASTER_RACK sheet auto-migrates non-destructively when apiGetAuthState runs
+  const migBox = createGasSandbox();
+  migBox.setupDatabase();
+  const ssMig = migBox._getSpreadsheet();
+  const migRackSheet = ssMig.getSheetByName('MASTER_RACK');
+  migRackSheet._rows = [
+    ['RACK_ID', 'DC_ID', 'RACK_NAME', 'LOCATION', 'STATUS'],
+    ['RCK-0001', 'DC-DEMO-ALPHA', 'RACK-DC-DEMO-ALPHA-01', 'Main POP', 'Active']
+  ];
+  const migDcSheet = ssMig.getSheetByName('MASTER_DC');
+  migDcSheet._rows = [
+    ['DC_ID', 'DC_CODE', 'DC_NAME', 'LOCATION', 'STATUS', 'NOTES'],
+    ['DC-DEMO-ALPHA', 'DC-DEMO-ALPHA', 'Demo Alpha Facility', 'Jakarta', 'Active', '']
+  ];
+  const preMigAuth = migBox.apiGetAuthState('');
+  assert.strictEqual(preMigAuth.rackMasterNeedsSync, true, 'authState should report rackMasterNeedsSync=true before sync');
+  const migratedHdrs = migRackSheet.getRange(1, 1, 1, migRackSheet.getLastColumn()).getValues()[0];
+  ['RACK_TYPE', 'RACK_SIZE', 'POWER_CAPACITY', 'WEIGHT_RACK', 'WEIGHT_MAX', 'TYPE_MMR', 'TENANT', 'NOTES'].forEach(col => {
+    assert.ok(migratedHdrs.includes(col), 'Auto-migration must add column ' + col + ' to legacy MASTER_RACK sheet');
+  });
+  const migTok = preMigAuth.sessionToken;
+
+  // Test apiSaveRack persists all technical spec fields & supports clearing them on edit
+  const customSpecSave = migBox.apiSaveRack(migTok, {
+    dcId: 'DC-DEMO-ALPHA',
+    rackName: 'RACK-SPEC-TEST',
+    location: 'Lt. 4',
+    status: 'Active',
+    rackType: 'Closed Rack 45U',
+    rackSize: '45 U / 73.5 inch',
+    powerCapacity: '10 A',
+    weightRack: '200 Kg',
+    weightMax: '500 Kg',
+    typeMmr: 'NER',
+    tenant: 'PT Demo Spec Tenant',
+    notes: 'Spec notes'
+  });
+  assert.strictEqual(customSpecSave.success, true);
+  let specInv = migBox.apiGetInventoryOverview(migTok);
+  let specRack = specInv.racks.find(r => r.RACK_ID === customSpecSave.rackId);
+  assert.strictEqual(specRack.RACK_TYPE, 'Closed Rack 45U');
+  assert.strictEqual(specRack.POWER_CAPACITY, '10 A');
+  assert.strictEqual(specRack.TYPE_MMR, 'NER');
+  assert.strictEqual(specRack.TENANT, 'PT Demo Spec Tenant');
+
+  // Partial update without spec keys preserves existing specs; explicit empty string clears them
+  migBox.apiSaveRack(migTok, {
+    rackId: customSpecSave.rackId,
+    dcId: 'DC-DEMO-ALPHA',
+    rackName: 'RACK-SPEC-TEST',
+    location: 'Lt. 5',
+    status: 'Active'
+  });
+  specRack = migBox.apiGetInventoryOverview(migTok).racks.find(r => r.RACK_ID === customSpecSave.rackId);
+  assert.strictEqual(specRack.LOCATION, 'Lt. 5');
+  assert.strictEqual(specRack.RACK_TYPE, 'Closed Rack 45U', 'Omitted spec fields should not be accidentally wiped');
+
+  // Create switch + customer + active connection on RCK-0001 BEFORE catalog rename sync to verify cascade
+  const preRenameSw = migBox.apiSaveSwitch(migTok, {
+    dcId: 'DC-DEMO-ALPHA',
+    rackId: 'RCK-0001',
+    hostname: 'SW-DEMO-RENAME',
+    vendor: 'Arista',
+    model: 'DCS-7050S-52-R',
+    initialPortCount: 4,
+    status: 'Active'
+  });
+  const preRenameCust = migBox.apiAddCustomer(migTok, {
+    customerName: 'PT Demo Existing Client',
+    customerType: 'Local Loop',
+    phone: '08120001112',
+    skipConnectionCheck: true
+  });
+  const preRenamePorts = migBox.apiGetInventoryOverview(migTok).ports.filter(p => p.SWITCH_ID === preRenameSw.switchId);
+  migBox.apiAddInterconnection(migTok, {
+    customerId: preRenameCust.customerId,
+    dataCenterId: 'DC-DEMO-ALPHA',
+    rackId: 'RCK-0001',
+    switchId: preRenameSw.switchId,
+    portId: preRenamePorts[0].PORT_ID,
+    vlanMode: 'Access',
+    vlanId: 210,
+    connectionStatus: 'Active'
+  });
+
+  const custCountBeforeCatalogSync = migBox.apiGetCustomers(migTok, {}).length;
+  const connCountBeforeCatalogSync = migBox.apiGetInterconnections(migTok, {}).length;
+
+  // Execute Catalog Sync (creates 1 dummy DC, creates 1 dummy Rack, renames RACK-DC-DEMO-ALPHA-01 -> RACK-ALPHA-MAIN)
+  const syncRes = migBox.apiSyncRackMasterCatalog(migTok, {});
+  assert.strictEqual(syncRes.success, true);
+  assert.strictEqual(syncRes.skipped, false);
+  assert.strictEqual(syncRes.dcsCreated, 1);
+  assert.strictEqual(syncRes.racksCreated, 1);
+  assert.strictEqual(syncRes.racksRenamed, 1);
+  assert.strictEqual(migBox.apiGetCustomers(migTok, {}).length, custCountBeforeCatalogSync, 'Rack catalog sync must NEVER add customers');
+  assert.strictEqual(migBox.apiGetInterconnections(migTok, {}).length, connCountBeforeCatalogSync, 'Rack catalog sync must NEVER add interconnections');
+
+  const postSyncInv = migBox.apiGetInventoryOverview(migTok);
+  const renamedRack = postSyncInv.racks.find(r => r.RACK_ID === 'RCK-0001');
+  assert.strictEqual(renamedRack.RACK_NAME, 'RACK-ALPHA-MAIN');
+  assert.strictEqual(renamedRack.LOCATION, 'Lt. 1 Suite A');
+  assert.strictEqual(renamedRack.POWER_CAPACITY, '10 A');
+  assert.strictEqual(renamedRack.TENANT, 'PT Demo Tenant Alpha');
+  const cascadedConn = migBox.apiGetInterconnections(migTok, {})[0];
+  assert.ok(cascadedConn.KETERANGAN_DATA_CENTER.includes('RACK-ALPHA-MAIN'), 'Active connection description must cascade to renamed rack');
+  assert.ok(postSyncInv.dataCenters.some(d => d.DC_CODE === 'DC-DEMO-NEWCAT'));
+  assert.ok(postSyncInv.racks.some(r => r.RACK_NAME === 'RACK-NEW-01' && r.TYPE_MMR === 'No' && r.POWER_CAPACITY === '4 A'));
+
+  // Repeat call must skip cleanly and authState must now show rackMasterNeedsSync=false
+  assert.strictEqual(migBox.apiGetAuthState(migTok).rackMasterNeedsSync, false);
+  const repeatSync = migBox.apiSyncRackMasterCatalog(migTok, {});
+  assert.strictEqual(repeatSync.skipped, true);
+
+  // Verify Excel workbook export still succeeds cleanly with expanded Rack columns
+  const wbExport = migBox.apiExportCompleteExcel(migTok);
+  assert.strictEqual(wbExport.success, true);
+  assert.strictEqual(wbExport.sheetCount, 10);
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
