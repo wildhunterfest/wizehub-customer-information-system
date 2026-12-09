@@ -90,7 +90,7 @@
       <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between">
         <div>
           <div class="font-display font-bold text-[13.5px]">Users &amp; Role-Based Access Control</div>
-          <div class="text-[10.5px] text-slate-400">Kelola daftar operator, role RBAC, dan scope akses (masuk otomatis tanpa password).</div>
+          <div class="text-[10.5px] text-slate-400">Kelola akun pengguna, password login, role RBAC, dan scope akses portal.</div>
         </div>
         <button class="btn-primary !py-1.5" onclick="openUserModal()">＋ Add User</button>
       </div>
@@ -106,11 +106,12 @@
         <option value="">Semua Entity</option>
         <option>CUSTOMER</option><option>INTERCONNECTION</option><option>MASTER_DC</option>
         <option>MASTER_RACK</option><option>MASTER_SWITCH</option><option>MASTER_PORT</option>
-        <option>MASTER_VLAN</option><option>USER</option><option>CUSTOMER_SITE</option><option>BUNDLING</option><option>DATA_ISSUE</option><option>REPORT</option>
+        <option>MASTER_VLAN</option><option>USER</option><option>AUTH</option><option>CUSTOMER_SITE</option><option>BUNDLING</option><option>DATA_ISSUE</option><option>REPORT</option>
         <option>SHEET_SYNC</option>
       </select>
       <select id="auditActionFilter" class="field" onchange="loadAuditLogs(1)">
         <option value="">Semua Action</option>
+        <option>LOGIN</option><option>LOGOUT</option><option>BOOTSTRAP</option><option>CHANGE_PASSWORD</option>
         <option>CREATE</option><option>UPDATE</option><option>DELETE</option><option>STATUS_CHANGE</option><option>ARCHIVE</option><option>RESTORE</option>
         <option>PERMANENT_DELETE</option><option>EXPORT</option><option>IMPORT</option><option>VALIDATE_ALL</option>
         <option>SYNC</option>

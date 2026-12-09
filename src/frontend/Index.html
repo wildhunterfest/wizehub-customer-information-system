@@ -10,9 +10,9 @@
 </head>
 <body>
 
-  <!-- INITIAL LOADING SCREEN (AUTO-ENTRY WITHOUT LOGIN) -->
+  <!-- PORTAL LOGIN & BOOTSTRAP SUPER ADMIN SCREEN -->
   <div id="authScreen" class="min-h-screen flex items-center justify-center p-4 bg-canvas">
-    <div class="card w-full max-w-[400px] p-6 sm:p-8">
+    <div class="card w-full max-w-[420px] p-6 sm:p-8">
       <div class="flex items-center gap-3 mb-6">
         <div class="brand-logo w-10 h-10 rounded-xl shrink-0">
           <img class="brand-logo-img" alt="WizeHub Logo">
@@ -26,8 +26,60 @@
       <div id="authCheckingState" class="py-6 text-center">
         <div class="skeleton h-4 w-3/4 mx-auto mb-3"></div>
         <div class="skeleton h-4 w-1/2 mx-auto"></div>
-        <div class="text-[11px] text-slate-400 mt-4">Memuat WizeHub...</div>
+        <div class="text-[11px] text-slate-400 mt-4">Memeriksa sesi login...</div>
       </div>
+
+      <form id="loginPortalForm" class="hidden space-y-4" onsubmit="submitLogin(event)">
+        <div>
+          <div class="eyebrow mb-1">Portal Akses</div>
+          <h1 class="font-display font-extrabold text-[18px] text-ink">Masuk ke WizeHub CIS</h1>
+          <p class="text-[11.5px] text-slate-500 mt-0.5">Masukkan username atau email serta password akun terdaftar.</p>
+        </div>
+        <div id="loginErrorBox" class="hidden rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-[11.5px] text-rose-700 font-medium"></div>
+        <div>
+          <label class="field-label" for="loginEmail">Username / Email *</label>
+          <input id="loginEmail" type="text" class="field" required autocomplete="username" placeholder="Username atau email terdaftar">
+        </div>
+        <div>
+          <label class="field-label" for="loginPassword">Password *</label>
+          <div class="relative">
+            <input id="loginPassword" type="password" class="field !pr-16" required autocomplete="current-password" placeholder="Masukkan password">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('loginPassword', this)">Lihat</button>
+          </div>
+        </div>
+        <button id="loginSubmitBtn" type="submit" class="btn-primary w-full py-2.5">Masuk ke Sistem</button>
+      </form>
+
+      <form id="bootstrapSetupForm" class="hidden space-y-3.5" onsubmit="submitBootstrap(event)">
+        <div class="rounded-lg border border-indigo-200 bg-indigo-50/70 px-3 py-2.5 text-[11px] text-indigo-900">
+          <b>Aktivasi Portal Login Pertama Kali</b><br>
+          Belum ada akun yang memiliki password. Atur akun Super Admin pertama untuk mengaktifkan portal login.
+        </div>
+        <div id="bootErrorBox" class="hidden rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 text-[11.5px] text-rose-700 font-medium"></div>
+        <div>
+          <label class="field-label" for="bootEmail">Username / Email Super Admin *</label>
+          <input id="bootEmail" type="text" class="field" required autocomplete="username" placeholder="Username atau email Super Admin">
+        </div>
+        <div>
+          <label class="field-label" for="bootName">Nama Lengkap *</label>
+          <input id="bootName" type="text" class="field" required placeholder="Super Admin">
+        </div>
+        <div>
+          <label class="field-label" for="bootPassword">Password Baru (min. 4 karakter) *</label>
+          <div class="relative">
+            <input id="bootPassword" type="password" class="field !pr-16" minlength="4" required autocomplete="new-password" placeholder="Minimal 4 karakter">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('bootPassword', this)">Lihat</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="bootConfirmPassword">Konfirmasi Password *</label>
+          <div class="relative">
+            <input id="bootConfirmPassword" type="password" class="field !pr-16" minlength="4" required autocomplete="new-password" placeholder="Ulangi password baru">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('bootConfirmPassword', this)">Lihat</button>
+          </div>
+        </div>
+        <button id="bootSubmitBtn" type="submit" class="btn-primary w-full py-2.5">Aktifkan Portal &amp; Masuk</button>
+      </form>
 
       <div id="authRetryBox" class="hidden space-y-3 pt-2">
         <div id="authRetryMsg" class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-[11px] text-rose-700"></div>
@@ -203,14 +255,15 @@
 
           <div class="hidden sm:block h-7 w-px bg-slate-200 mx-0.5"></div>
 
-          <!-- OPERATOR MENU -->
+          <!-- OPERATOR & SESSION MENU -->
           <div class="flex items-center gap-2">
             <div id="userAvatar" class="w-8 h-8 rounded-full bg-indigo-50 text-brand grid place-items-center text-[11px] font-extrabold">US</div>
             <div class="hidden sm:block leading-tight">
               <div id="userDisplayName" class="text-[11.5px] font-bold text-slate-800">Operator</div>
               <div id="userDisplayRole" class="text-[10px] text-brand font-semibold">Super Admin</div>
             </div>
-            <button class="btn-ghost !px-2.5 !py-1 text-[11px] font-semibold" title="Ganti Operator Aktif" onclick="openSwitchOperatorModal()">⇄ Ganti</button>
+            <button type="button" class="btn-ghost !px-2 !py-1 text-[11px] font-semibold" title="Ubah Password Akun" onclick="openChangePasswordModal()">🔑 Password</button>
+            <button type="button" id="logoutBtn" class="btn-ghost !px-2.5 !py-1 text-[11px] font-semibold text-rose-600 hover:bg-rose-50" title="Keluar dari Portal" onclick="logoutAction()">Keluar</button>
           </div>
         </div>
       </header>

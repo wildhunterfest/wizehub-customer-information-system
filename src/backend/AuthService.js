@@ -1,8 +1,12 @@
 /******************************************************
  * AUTHSERVICE.JS
- * Akses Langsung Tanpa Password (Auto Default / Google SSO)
- * serta Penggantian Operator Aktif & RBAC.
+ * Portal Autentikasi Session-Based (Login Email & Password),
+ * Bootstrap Super Admin Awal, Change Password & RBAC.
  ******************************************************/
+
+var LOGIN_MAX_FAILED_ATTEMPTS = 5;
+var LOGIN_LOCKOUT_SECONDS = 300;
+var MIN_PASSWORD_LENGTH = 4;
 
 function getGoogleActiveEmailSafe_() {
   try {
@@ -32,7 +36,6 @@ function computeUserPermissions_(user, settingsMap) {
   if (overrides && typeof overrides === "object") {
     Object.keys(overrides).forEach(function(k) {
       if (typeof overrides[k] === "boolean") {
-        // Viewer cannot be escalated to permanent delete, Super Admin stays super.
         if (k === "customer:permanent_delete" && role !== ROLES.SUPER_ADMIN) return;
         base[k] = overrides[k];
       }
@@ -67,8 +70,11 @@ function getUserBySessionToken_(sessionToken) {
     if (!raw) return null;
     var sessionData = JSON.parse(raw);
     var user = findById_(DB.USERS, "USER_ID", sessionData.userId);
-    if (!user || clean_(user.STATUS).toLowerCase() !== "active") return null;
-    // Extend rolling session TTL.
+    if (!user || clean_(user.STATUS).toLowerCase() !== "active" ||
+        !clean_(user.PASSWORD_HASH) || !clean_(user.PASSWORD_SALT)) {
+      CacheService.getScriptCache().remove("SESSION_" + token);
+      return null;
+    }
     CacheService.getScriptCache().put("SESSION_" + token, raw, CONFIG.SESSION_TTL_SECONDS);
     return user;
   } catch (e) {
@@ -76,17 +82,21 @@ function getUserBySessionToken_(sessionToken) {
   }
 }
 
-function findActiveUserByEmail_(email) {
+function findUserByEmailAnyStatus_(email) {
   var target = clean_(email).toLowerCase();
   if (!target) return null;
   var users = readObjects_(DB.USERS);
   for (var i = 0; i < users.length; i++) {
-    if (clean_(users[i].EMAIL).toLowerCase() === target &&
-        clean_(users[i].STATUS).toLowerCase() === "active") {
+    if (clean_(users[i].EMAIL).toLowerCase() === target) {
       return users[i];
     }
   }
   return null;
+}
+
+function findActiveUserByEmail_(email) {
+  var user = findUserByEmailAnyStatus_(email);
+  return (user && clean_(user.STATUS).toLowerCase() === "active") ? user : null;
 }
 
 function sanitizeUserProfile_(user, settingsMap) {
@@ -116,71 +126,44 @@ function listActiveOperatorSummaries_() {
     });
 }
 
-function getDefaultActiveUser_() {
-  var users = readObjects_(DB.USERS);
-  var activeUsers = users.filter(function(u) {
-    return clean_(u.STATUS).toLowerCase() === "active";
+function hasAnyActivePasswordUser_(users) {
+  return (users || []).some(function(u) {
+    return clean_(u.STATUS).toLowerCase() === "active" &&
+      clean_(u.PASSWORD_HASH) !== "" &&
+      clean_(u.PASSWORD_SALT) !== "";
   });
-
-  if (activeUsers.length > 0) {
-    var superAdmin = activeUsers.find(function(u) {
-      return clean_(u.ROLE) === ROLES.SUPER_ADMIN;
-    });
-    return superAdmin || activeUsers[0];
-  }
-
-  // Fallback jika seluruh row di USERS kosong atau inactive: buat Super Admin default otomatis.
-  var ownerEmail = getEffectiveDeployerEmailSafe_() || getGoogleActiveEmailSafe_() || "superadmin@company.local";
-  var now = new Date();
-  var fallbackUser = {
-    USER_ID: generateSequentialId_("USR", users, "USER_ID", 3),
-    EMAIL: ownerEmail,
-    NAME: "Super Admin",
-    ROLE: ROLES.SUPER_ADMIN,
-    STATUS: "Active",
-    PASSWORD_HASH: "",
-    PASSWORD_SALT: "",
-    PERMISSIONS_JSON: "",
-    LAST_LOGIN_AT: now,
-    CREATED_AT: now,
-    UPDATED_AT: now
-  };
-  appendObject_(DB.USERS, fallbackUser);
-  return findActiveUserByEmail_(ownerEmail) || fallbackUser;
 }
 
-function resolveCurrentUser_(sessionToken) {
-  var token = clean_(sessionToken);
-  var user = getUserBySessionToken_(token);
-  if (user) {
-    return { user: user, authMethod: "SESSION", sessionToken: token };
-  }
-
-  var googleEmail = getGoogleActiveEmailSafe_();
-  if (googleEmail) {
-    var ssoUser = findActiveUserByEmail_(googleEmail);
-    if (ssoUser) {
-      return {
-        user: ssoUser,
-        authMethod: "GOOGLE_SSO",
-        sessionToken: createSessionForUser_(ssoUser)
-      };
-    }
-  }
-
-  var defaultUser = getDefaultActiveUser_();
-  return {
-    user: defaultUser,
-    authMethod: "AUTO_DEFAULT",
-    sessionToken: createSessionForUser_(defaultUser)
-  };
+function getLoginFailCacheKey_(email) {
+  return "LOGIN_FAIL_" + clean_(email).toLowerCase();
 }
 
-function apiGetAuthState(sessionToken) {
-  ensureDatabaseInitialized_();
-  var settingsMap = getSettingsMap_();
-  var resolved = resolveCurrentUser_(sessionToken);
+function getLoginFailCount_(email) {
+  try {
+    var raw = CacheService.getScriptCache().get(getLoginFailCacheKey_(email));
+    return parseInt(raw, 10) || 0;
+  } catch (e) {
+    return 0;
+  }
+}
 
+function recordLoginFailure_(email) {
+  try {
+    var count = getLoginFailCount_(email) + 1;
+    CacheService.getScriptCache().put(getLoginFailCacheKey_(email), String(count), LOGIN_LOCKOUT_SECONDS);
+    return count;
+  } catch (e) {
+    return 0;
+  }
+}
+
+function clearLoginFailures_(email) {
+  try {
+    CacheService.getScriptCache().remove(getLoginFailCacheKey_(email));
+  } catch (e) {}
+}
+
+function buildAuthenticatedAuthState_(user, sessionToken, settingsMap, authMethod) {
   var infra = (typeof LOCAL_INFRA_OVERRIDES !== "undefined" && LOCAL_INFRA_OVERRIDES) ? LOCAL_INFRA_OVERRIDES : {};
   var primaryKey = clean_(infra.PRIMARY_CLI_SETTING_KEY) || "CLI_SEED_PRIMARY_IMPORTED";
   var secondaryKey = clean_(infra.SECONDARY_CLI_SETTING_KEY) || "CLI_SEED_SECONDARY_IMPORTED";
@@ -195,12 +178,12 @@ function apiGetAuthState(sessionToken) {
       (rackSeedVer && clean_(settingsMap.RACK_MASTER_SEED_VERSION) !== rackSeedVer));
 
   return {
+    success: true,
     authenticated: true,
-    authMethod: resolved.authMethod,
-    sessionToken: resolved.sessionToken,
-    googleEmail: getGoogleActiveEmailSafe_(),
+    authMethod: authMethod || "SESSION",
+    sessionToken: clean_(sessionToken),
     needsBootstrap: false,
-    user: sanitizeUserProfile_(resolved.user, settingsMap),
+    user: sanitizeUserProfile_(user, settingsMap),
     operators: listActiveOperatorSummaries_(),
     bundlingNeedsSeed: !isTrue_(settingsMap.BUNDLING_SEED_IMPORTED) && readObjects_(DB.SITES).length === 0,
     localLoopNeedsSeed: needsLocalLoopSeed,
@@ -215,72 +198,239 @@ function apiGetAuthState(sessionToken) {
   };
 }
 
-function apiSwitchOperator(sessionToken, targetUserIdOrEmail) {
+function apiGetAuthState(sessionToken) {
   ensureDatabaseInitialized_();
-  var previous = getUserBySessionToken_(sessionToken);
-  var targetKey = clean_(targetUserIdOrEmail).toLowerCase();
-  var settingsMap = getSettingsMap_();
+  var token = clean_(sessionToken);
+  var user = getUserBySessionToken_(token);
+  if (user) {
+    return buildAuthenticatedAuthState_(user, token, getSettingsMap_(), "SESSION");
+  }
+
+  var users = readObjects_(DB.USERS);
+  var hasPasswordUser = hasAnyActivePasswordUser_(users);
+  var bootstrapEmail = "";
+  var bootstrapName = "";
+
+  if (!hasPasswordUser) {
+    var existingSuper = users.find(function(u) {
+      return clean_(u.STATUS).toLowerCase() === "active" && clean_(u.ROLE) === ROLES.SUPER_ADMIN;
+    }) || null;
+    bootstrapEmail = existingSuper
+      ? clean_(existingSuper.EMAIL)
+      : (getEffectiveDeployerEmailSafe_() || getGoogleActiveEmailSafe_() || "superadmin@company.local");
+    bootstrapName = existingSuper ? (clean_(existingSuper.NAME) || "Super Admin") : "Super Admin";
+  }
+
+  return {
+    authenticated: false,
+    authMethod: "",
+    sessionToken: "",
+    needsBootstrap: !hasPasswordUser,
+    bootstrapEmail: bootstrapEmail,
+    bootstrapName: bootstrapName,
+    user: null,
+    appVersion: CONFIG.APP_VERSION
+  };
+}
+
+function apiBootstrapSuperAdmin(payload) {
+  payload = payload || {};
+  ensureDatabaseInitialized_();
 
   return withLock_(function() {
-    var target = null;
-    if (!targetKey) {
-      target = getDefaultActiveUser_();
+    var users = readObjects_(DB.USERS);
+    if (hasAnyActivePasswordUser_(users)) {
+      throw new Error("Portal login sudah aktif. Silakan login menggunakan akun Super Admin yang terdaftar.");
+    }
+
+    var email = clean_(payload.email).toLowerCase();
+    var name = clean_(payload.name) || "Super Admin";
+    var password = String(payload.password || "");
+
+    if (!isValidLoginIdentifier_(email)) throw new Error("Username atau email Super Admin tidak valid.");
+    if (password.length < MIN_PASSWORD_LENGTH) throw new Error("Password minimal " + MIN_PASSWORD_LENGTH + " karakter.");
+    if (payload.confirmPassword !== undefined && password !== String(payload.confirmPassword)) {
+      throw new Error("Konfirmasi password tidak cocok.");
+    }
+
+    var salt = generateSalt_();
+    var hash = hashPassword_(password, salt);
+    var now = new Date();
+
+    var target = users.find(function(u) {
+      return clean_(u.EMAIL).toLowerCase() === email;
+    }) || users.find(function(u) {
+      return clean_(u.STATUS).toLowerCase() === "active" &&
+        clean_(u.ROLE) === ROLES.SUPER_ADMIN &&
+        !clean_(u.PASSWORD_HASH) &&
+        clean_(u.EMAIL).toLowerCase() === "superadmin@company.local";
+    }) || null;
+
+    var userId = "";
+    if (target) {
+      target.EMAIL = email;
+      target.NAME = name;
+      target.ROLE = ROLES.SUPER_ADMIN;
+      target.STATUS = "Active";
+      target.PASSWORD_SALT = salt;
+      target.PASSWORD_HASH = hash;
+      target.LAST_LOGIN_AT = now;
+      target.UPDATED_AT = now;
+      writeObject_(DB.USERS, target._row, target);
+      userId = clean_(target.USER_ID);
     } else {
-      var users = readObjects_(DB.USERS);
-      target = users.find(function(u) {
-        return clean_(u.STATUS).toLowerCase() === "active" &&
-          (clean_(u.USER_ID).toLowerCase() === targetKey || clean_(u.EMAIL).toLowerCase() === targetKey);
-      }) || null;
+      userId = generateSequentialId_("USR", users, "USER_ID", 3);
+      target = {
+        USER_ID: userId,
+        EMAIL: email,
+        NAME: name,
+        ROLE: ROLES.SUPER_ADMIN,
+        STATUS: "Active",
+        PASSWORD_HASH: hash,
+        PASSWORD_SALT: salt,
+        PERMISSIONS_JSON: "",
+        LAST_LOGIN_AT: now,
+        CREATED_AT: now,
+        UPDATED_AT: now
+      };
+      appendObject_(DB.USERS, target);
     }
 
-    if (!target) {
-      throw new Error("Operator tidak ditemukan atau berstatus Inactive.");
+    clearLoginFailures_(email);
+    var activeUser = findActiveUserByEmail_(email) || target;
+    var token = createSessionForUser_(activeUser);
+    logAction_(email, "BOOTSTRAP", "AUTH", userId, "Aktivasi awal portal login Super Admin (" + email + ").");
+
+    var res = buildAuthenticatedAuthState_(activeUser, token, getSettingsMap_(), "BOOTSTRAP");
+    res.message = "Portal login berhasil diaktifkan. Selamat datang, " + name + ".";
+    return res;
+  });
+}
+
+function apiLogin(email, password) {
+  ensureDatabaseInitialized_();
+  var cleanEmail = clean_(email).toLowerCase();
+  var rawPassword = String(password || "");
+
+  if (!isValidLoginIdentifier_(cleanEmail)) {
+    throw new Error("Format username atau email tidak valid.");
+  }
+  if (!rawPassword) {
+    throw new Error("Password wajib diisi.");
+  }
+
+  return withLock_(function() {
+    if (getLoginFailCount_(cleanEmail) >= LOGIN_MAX_FAILED_ATTEMPTS) {
+      throw new Error("Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit.");
     }
 
-    target.LAST_LOGIN_AT = new Date();
-    if (target._row) writeObject_(DB.USERS, target._row, target);
+    var user = findUserByEmailAnyStatus_(cleanEmail);
+    if (!user) {
+      recordLoginFailure_(cleanEmail);
+      throw new Error("Username/email atau password salah.");
+    }
 
-    var token = createSessionForUser_(target);
-    var prevActor = previous ? clean_(previous.EMAIL || previous.NAME) : "SYSTEM";
-    logAction_(
-      clean_(target.EMAIL) || clean_(target.NAME) || "OPERATOR",
-      "SWITCH_OPERATOR",
-      "AUTH",
-      clean_(target.USER_ID),
-      "Operator aktif diganti dari " + prevActor + " ke " + clean_(target.EMAIL || target.NAME) + " (" + clean_(target.ROLE) + ")."
-    );
+    if (clean_(user.STATUS).toLowerCase() !== "active") {
+      throw new Error("Akun Anda berstatus Inactive. Hubungi Super Admin.");
+    }
 
+    if (!clean_(user.PASSWORD_HASH) || !clean_(user.PASSWORD_SALT)) {
+      throw new Error("Akun ini belum memiliki password. Hubungi Super Admin untuk mengatur password di menu Users.");
+    }
+
+    if (!verifyPassword_(rawPassword, user.PASSWORD_SALT, user.PASSWORD_HASH)) {
+      var attempts = recordLoginFailure_(cleanEmail);
+      var remaining = LOGIN_MAX_FAILED_ATTEMPTS - attempts;
+      if (remaining > 0) {
+        throw new Error("Username/email atau password salah.");
+      }
+      throw new Error("Terlalu banyak percobaan login gagal. Coba lagi dalam beberapa menit.");
+    }
+
+    clearLoginFailures_(cleanEmail);
+    user.LAST_LOGIN_AT = new Date();
+    user.UPDATED_AT = new Date();
+    if (user._row) writeObject_(DB.USERS, user._row, user);
+
+    var token = createSessionForUser_(user);
+    logAction_(cleanEmail, "LOGIN", "AUTH", clean_(user.USER_ID), "Login berhasil sebagai " + clean_(user.ROLE) + ".");
+
+    var res = buildAuthenticatedAuthState_(user, token, getSettingsMap_(), "SESSION");
+    res.message = "Login berhasil. Selamat datang, " + (clean_(user.NAME) || cleanEmail) + ".";
+    return res;
+  });
+}
+
+function apiChangePassword(sessionToken, payload) {
+  var auth = requireAuth_(sessionToken, "");
+  payload = payload || {};
+
+  var currentPassword = String(payload.currentPassword || "");
+  var newPassword = String(payload.newPassword || "");
+  var confirmPassword = payload.confirmPassword !== undefined ? String(payload.confirmPassword) : newPassword;
+
+  if (!currentPassword) throw new Error("Password saat ini wajib diisi.");
+  if (newPassword.length < MIN_PASSWORD_LENGTH) throw new Error("Password baru minimal " + MIN_PASSWORD_LENGTH + " karakter.");
+  if (newPassword !== confirmPassword) throw new Error("Konfirmasi password baru tidak cocok.");
+
+  return withLock_(function() {
+    var existing = findById_(DB.USERS, "USER_ID", clean_(auth.user.USER_ID));
+    if (!existing) throw new Error("Akun pengguna tidak ditemukan.");
+
+    if (!verifyPassword_(currentPassword, existing.PASSWORD_SALT, existing.PASSWORD_HASH)) {
+      throw new Error("Password saat ini salah.");
+    }
+    if (currentPassword === newPassword) {
+      throw new Error("Password baru tidak boleh sama dengan password saat ini.");
+    }
+
+    var newSalt = generateSalt_();
+    existing.PASSWORD_SALT = newSalt;
+    existing.PASSWORD_HASH = hashPassword_(newPassword, newSalt);
+    existing.UPDATED_AT = new Date();
+    writeObject_(DB.USERS, existing._row, existing);
+
+    logAction_(auth.actor, "CHANGE_PASSWORD", "USER", clean_(existing.USER_ID), "Pengguna mengubah password akun sendiri.");
     return {
       success: true,
-      sessionToken: token,
-      user: sanitizeUserProfile_(target, settingsMap),
-      operators: listActiveOperatorSummaries_(),
-      message: "Operator aktif diganti ke " + clean_(target.NAME || target.EMAIL) + " (" + clean_(target.ROLE) + ")."
+      message: "Password akun berhasil diperbarui."
     };
   });
+}
+
+function apiSwitchOperator() {
+  throw new Error("Ganti operator tanpa password dinonaktifkan. Silakan Logout dan login dengan akun tujuan.");
 }
 
 function apiLogout(sessionToken) {
   var token = clean_(sessionToken);
   if (token) {
     try {
+      var user = getUserBySessionToken_(token);
+      if (user) {
+        logAction_(clean_(user.EMAIL) || clean_(user.NAME), "LOGOUT", "AUTH", clean_(user.USER_ID), "Logout dari portal WizeHub.");
+      }
       CacheService.getScriptCache().remove("SESSION_" + token);
     } catch (e) {}
   }
-  var defaultUser = getDefaultActiveUser_();
-  var newToken = createSessionForUser_(defaultUser);
+  var needsBoot = !hasAnyActivePasswordUser_(readObjects_(DB.USERS));
   return {
     success: true,
-    sessionToken: newToken,
-    user: sanitizeUserProfile_(defaultUser, getSettingsMap_())
+    authenticated: false,
+    needsBootstrap: needsBoot,
+    sessionToken: "",
+    user: null,
+    message: "Anda telah keluar dari sistem."
   };
 }
 
 function requireAuth_(sessionToken, permissionKey) {
-  var settingsMap = getSettingsMap_();
-  var resolved = resolveCurrentUser_(sessionToken);
-  var user = resolved.user;
+  var user = getUserBySessionToken_(sessionToken);
+  if (!user) {
+    throw new Error("Sesi tidak valid atau telah berakhir. Silakan login kembali.");
+  }
 
+  var settingsMap = getSettingsMap_();
   var permissions = computeUserPermissions_(user, settingsMap);
   if (permissionKey && !permissions[permissionKey]) {
     throw new Error("Akses ditolak: role Anda (" + user.ROLE + ") tidak memiliki izin untuk operasi ini (" + permissionKey + ").");

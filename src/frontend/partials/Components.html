@@ -143,24 +143,46 @@
   </div>
 </div>
 
-<!-- OPERATOR SWITCH MODAL -->
-<div id="operatorSwitchModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('operatorSwitchModal')">
+<!-- CHANGE OWN PASSWORD MODAL -->
+<div id="changePasswordModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('changePasswordModal')">
   <div class="modal-panel modal-sm">
     <div class="modal-header flex items-start justify-between gap-3">
       <div>
-        <div class="eyebrow mb-1">Akses Tanpa Password</div>
-        <h2 class="font-display font-extrabold text-[16px]">Ganti Operator Aktif</h2>
+        <div class="eyebrow mb-1">Keamanan Akun</div>
+        <h2 class="font-display font-extrabold text-[16px]">Ubah Password</h2>
       </div>
-      <button type="button" class="btn-ghost text-lg" onclick="closeModal('operatorSwitchModal')">×</button>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('changePasswordModal')">×</button>
     </div>
-    <div class="p-5 space-y-3">
-      <div class="text-[11.5px] text-slate-500">Pilih operator aktif untuk pencatatan Audit Log dan penyesuaian hak akses RBAC.</div>
-      <div id="operatorSwitchList" class="space-y-2 max-h-[300px] overflow-y-auto"></div>
-    </div>
-    <div class="modal-footer flex justify-between items-center gap-2">
-      <button type="button" class="btn-ghost text-[11.5px]" onclick="switchOperatorTo('')">Reset ke Super Admin Default</button>
-      <button type="button" class="btn-secondary" onclick="closeModal('operatorSwitchModal')">Tutup</button>
-    </div>
+    <form onsubmit="submitChangePassword(event)">
+      <div class="p-5 space-y-3">
+        <div id="cpErrorBox" class="hidden rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-[11.5px] text-rose-700 font-medium"></div>
+        <div>
+          <label class="field-label" for="cpCurrentPassword">Password Saat Ini *</label>
+          <div class="relative">
+            <input id="cpCurrentPassword" type="password" class="field !pr-16" required autocomplete="current-password" placeholder="Masukkan password saat ini">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('cpCurrentPassword', this)">Lihat</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="cpNewPassword">Password Baru (min. 4 karakter) *</label>
+          <div class="relative">
+            <input id="cpNewPassword" type="password" class="field !pr-16" minlength="4" required autocomplete="new-password" placeholder="Minimal 4 karakter">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('cpNewPassword', this)">Lihat</button>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="cpConfirmPassword">Konfirmasi Password Baru *</label>
+          <div class="relative">
+            <input id="cpConfirmPassword" type="password" class="field !pr-16" minlength="4" required autocomplete="new-password" placeholder="Ulangi password baru">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('cpConfirmPassword', this)">Lihat</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('changePasswordModal')">Batal</button>
+        <button id="cpSubmitBtn" type="submit" class="btn-primary">Simpan Password</button>
+      </div>
+    </form>
   </div>
 </div>
 
@@ -182,8 +204,16 @@
           <input id="uName" class="field" required placeholder="Nama pengguna">
         </div>
         <div>
-          <label class="field-label">Email *</label>
-          <input id="uEmail" type="email" class="field" required placeholder="nama@perusahaan.com">
+          <label class="field-label">Username / Email *</label>
+          <input id="uEmail" type="text" class="field" required placeholder="username atau nama@perusahaan.com">
+        </div>
+        <div>
+          <label id="uPasswordLabel" class="field-label" for="uPassword">Password (min. 4 karakter) *</label>
+          <div class="relative">
+            <input id="uPassword" type="password" class="field !pr-16" minlength="4" autocomplete="new-password" placeholder="Minimal 4 karakter">
+            <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('uPassword', this)">Lihat</button>
+          </div>
+          <div id="uPasswordHint" class="text-[10px] text-slate-400 mt-1">Wajib diisi saat membuat pengguna baru.</div>
         </div>
         <div class="grid grid-cols-2 gap-3">
           <div>

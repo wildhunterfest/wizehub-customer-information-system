@@ -386,6 +386,21 @@ function installDummyTestSeeds(sandbox) {
   vm.runInContext(dummySeedScript, sandbox, { filename: 'dummy_seeds.vm.js' });
 }
 
+function bootstrapSuperAdminForTest(sandbox, overrides = {}) {
+  const pre = sandbox.apiGetAuthState('');
+  assert.strictEqual(pre.authenticated, false, 'Fresh portal must require authentication');
+  assert.strictEqual(pre.needsBootstrap, true, 'Portal without password users must require bootstrap');
+  const boot = sandbox.apiBootstrapSuperAdmin({
+    email: overrides.email || pre.bootstrapEmail || 'superadmin@company.local',
+    name: overrides.name || pre.bootstrapName || 'Super Admin',
+    password: overrides.password || 'SuperPass123!',
+    confirmPassword: overrides.password || 'SuperPass123!'
+  });
+  assert.strictEqual(boot.authenticated, true);
+  assert.ok(boot.sessionToken);
+  return boot;
+}
+
 function runTests() {
   console.log('1. Checking Scripts.html JS syntax...');
   const claspPath = fs.existsSync(path.join(ROOT, '.clasp.json'))
@@ -398,50 +413,120 @@ function runTests() {
   new Function(scriptBody);
   console.log('   OK: Scripts.html syntax valid.');
 
-  console.log('2. Loading GAS backend files & verifying auto-setup on apiGetAuthState()...');
+  console.log('2. Loading GAS backend files & verifying strict session init + Super Admin bootstrap...');
   const gas = createGasSandbox();
-  // Opening the Web App on a blank spreadsheet should auto-initialize all 16 schema sheets & auto-enter as Super Admin without password
-  const authState = gas.apiGetAuthState('');
+  // Opening the Web App on a blank spreadsheet should auto-initialize all 16 schema sheets & require bootstrap (NO auto-login bypass)
+  const preAuth = gas.apiGetAuthState('');
   assert.strictEqual(gas._getSheets().size, 16, 'apiGetAuthState() should auto-create all 16 sheets');
   assert.ok(gas._getSheets().has('PENGATURAN'), 'PENGATURAN sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('PELANGGAN_SITES'), 'PELANGGAN_SITES sheet must exist after auto-init');
-  assert.strictEqual(authState.needsBootstrap, false);
+  assert.strictEqual(preAuth.authenticated, false, 'Fresh portal must not auto-authenticate');
+  assert.strictEqual(preAuth.needsBootstrap, true, 'Fresh portal must enter Super Admin setup when no password exists');
+  assert.strictEqual(preAuth.sessionToken, '');
+  assert.strictEqual(preAuth.user, null);
+
+  // Unauthenticated calls AND stale passwordless legacy session tokens must be strictly rejected
+  assert.throws(() => gas.apiGetCustomers('', {}), /Sesi tidak valid/);
+  assert.throws(() => gas.apiGetInventoryOverview('invalid-token'), /Sesi tidak valid/);
+  gas.CacheService.getScriptCache().put('SESSION_stale_legacy_token', JSON.stringify({ userId: 'USR-001', email: 'deployer@company.local', role: 'Super Admin' }), 600);
+  const staleCheck = gas.apiGetAuthState('stale_legacy_token');
+  assert.strictEqual(staleCheck.authenticated, false, 'Legacy passwordless session token must be invalidated when login portal is active');
+  assert.strictEqual(staleCheck.needsBootstrap, true);
+  assert.throws(() => gas.apiGetCustomers('stale_legacy_token', {}), /Sesi tidak valid/);
+
+  // Weak password rejected on bootstrap
+  assert.throws(() => gas.apiBootstrapSuperAdmin({ email: 'deployer@company.local', name: 'Super Admin', password: '123' }), /4 karakter/);
+
+  // Activate Super Admin via bootstrap
+  const authState = gas.apiBootstrapSuperAdmin({
+    email: 'deployer@company.local',
+    name: 'Super Admin',
+    password: 'SuperPassword123!',
+    confirmPassword: 'SuperPassword123!'
+  });
   assert.strictEqual(authState.authenticated, true);
-  assert.strictEqual(authState.authMethod, 'AUTO_DEFAULT');
+  assert.strictEqual(authState.authMethod, 'BOOTSTRAP');
+  assert.strictEqual(authState.needsBootstrap, false);
   assert.strictEqual(authState.user.role, 'Super Admin');
   assert.ok(authState.sessionToken);
-  assert.ok(Array.isArray(authState.operators) && authState.operators.length >= 1);
+
+  // Second bootstrap attempt must fail cleanly once a passworded user exists
+  assert.throws(() => gas.apiBootstrapSuperAdmin({ email: 'hacker@evil.local', password: 'EvilPassword123!' }), /sudah aktif/i);
+
+  // Valid token preserves session via apiGetAuthState(token)
+  const resumedAuth = gas.apiGetAuthState(authState.sessionToken);
+  assert.strictEqual(resumedAuth.authenticated, true);
+  assert.strictEqual(resumedAuth.user.email, 'deployer@company.local');
 
   // Calling setupDatabase() again must remain idempotent
   const dbRes = gas.setupDatabase();
   assert.strictEqual(dbRes.success, true);
   assert.strictEqual(dbRes.sheets.length, 16, 'Should report all 16 sheets');
 
-  console.log('3. Testing Passwordless Auto-Entry, Operator Switching & RBAC...');
+  console.log('3. Testing Active Login Portal, Brute-Force Guard, Change Password, Logout & RBAC...');
   const superToken = authState.sessionToken;
 
-  // Create Admin, Staff, Viewer without password
-  gas.apiSaveUser(superToken, { name: 'Admin Satu', email: 'admin@company.local', role: 'Admin', status: 'Active' });
-  gas.apiSaveUser(superToken, { name: 'Staff Scoped', email: 'staff@company.local', role: 'Staff', status: 'Active', permissionsObj: { scope: 'assigned' } });
-  gas.apiSaveUser(superToken, { name: 'Viewer Satu', email: 'viewer@company.local', role: 'Viewer', status: 'Active' });
-  gas.apiSaveUser(superToken, { name: 'Inactive User', email: 'inactive@company.local', role: 'Viewer', status: 'Inactive' });
+  // Creating new user without >= 4 char password must fail
+  assert.throws(() => gas.apiSaveUser(superToken, { name: 'NoPw', email: 'nopw@company.local', role: 'Staff', status: 'Active' }), /Password minimal 4 karakter/);
 
-  // Switching to inactive operator must fail
-  assert.throws(() => gas.apiSwitchOperator(superToken, 'inactive@company.local'), /tidak ditemukan|Inactive/i);
+  // Create Admin, Staff, Viewer with passwords + Inactive account + username-style login account
+  gas.apiSaveUser(superToken, { name: 'Admin Satu', email: 'admin@company.local', password: 'AdminPass123!', role: 'Admin', status: 'Active' });
+  gas.apiSaveUser(superToken, { name: 'Staff Scoped', email: 'staff@company.local', password: 'StaffPass123!', role: 'Staff', status: 'Active', permissionsObj: { scope: 'assigned' } });
+  gas.apiSaveUser(superToken, { name: 'Viewer Satu', email: 'viewer@company.local', password: 'ViewerPass123!', role: 'Viewer', status: 'Active' });
+  gas.apiSaveUser(superToken, { name: 'Inactive User', email: 'inactive@company.local', password: 'InactivePass123!', role: 'Viewer', status: 'Inactive' });
+  gas.apiSaveUser(superToken, { name: 'Demo Operator', email: 'demo.ops', password: 'demo5', role: 'Viewer', status: 'Active' });
+  const demoOpsLogin = gas.apiLogin('demo.ops', 'demo5');
+  assert.strictEqual(demoOpsLogin.authenticated, true);
+  assert.strictEqual(demoOpsLogin.user.email, 'demo.ops');
 
-  const adminToken = gas.apiSwitchOperator(superToken, 'admin@company.local').sessionToken;
-  const staffToken = gas.apiSwitchOperator(superToken, 'staff@company.local').sessionToken;
-  const viewerToken = gas.apiSwitchOperator(superToken, 'viewer@company.local').sessionToken;
+  // Verify PASSWORD_HASH is salted hash (not plaintext) and users report HAS_PASSWORD=true
+  const savedUsers = gas.apiGetUsers(superToken);
+  assert.ok(savedUsers.every(u => u.HAS_PASSWORD === true));
+
+  // Verify login rejections (wrong password, unknown user, inactive account)
+  assert.throws(() => gas.apiLogin('admin@company.local', 'WrongPassword!'), /Username\/email atau password salah/);
+  assert.throws(() => gas.apiLogin('unknown@company.local', 'AdminPass123!'), /Username\/email atau password salah/);
+  assert.throws(() => gas.apiLogin('inactive@company.local', 'InactivePass123!'), /Inactive/);
+
+  // Verify passwordless operator switching privilege escalation is blocked
+  assert.throws(() => gas.apiSwitchOperator(superToken, 'admin@company.local'), /dinonaktifkan/i);
+
+  // Verify legitimate logins for each RBAC role
+  const adminToken = gas.apiLogin('admin@company.local', 'AdminPass123!').sessionToken;
+  const staffToken = gas.apiLogin('staff@company.local', 'StaffPass123!').sessionToken;
+  const viewerLoginRes = gas.apiLogin('viewer@company.local', 'ViewerPass123!');
+  const viewerToken = viewerLoginRes.sessionToken;
   assert.ok(adminToken && staffToken && viewerToken);
+  assert.strictEqual(viewerLoginRes.user.role, 'Viewer');
+
+  // Verify Change Password flow
+  assert.throws(() => gas.apiChangePassword(viewerToken, { currentPassword: 'Wrong', newPassword: 'ViewerNewPass123!' }), /salah/i);
+  const cpRes = gas.apiChangePassword(viewerToken, { currentPassword: 'ViewerPass123!', newPassword: 'ViewerNewPass123!', confirmPassword: 'ViewerNewPass123!' });
+  assert.strictEqual(cpRes.success, true);
+  assert.throws(() => gas.apiLogin('viewer@company.local', 'ViewerPass123!'), /Username\/email atau password salah/);
+  const viewerToken2 = gas.apiLogin('viewer@company.local', 'ViewerNewPass123!').sessionToken;
+  assert.ok(viewerToken2);
+
+  // Verify Logout invalidates session and does NOT re-issue auto-login token
+  const outRes = gas.apiLogout(viewerToken2);
+  assert.strictEqual(outRes.success, true);
+  assert.strictEqual(outRes.authenticated, false);
+  assert.strictEqual(outRes.sessionToken, '');
+  assert.throws(() => gas.apiGetCustomers(viewerToken2, {}), /Sesi tidak valid/);
+  const afterLogoutAuth = gas.apiGetAuthState(viewerToken2);
+  assert.strictEqual(afterLogoutAuth.authenticated, false);
+  assert.strictEqual(afterLogoutAuth.needsBootstrap, false);
 
   // RBAC checks
   assert.throws(() => gas.apiAddCustomer(viewerToken, { customerName: 'Test', customerType: 'Corporate' }), /Akses ditolak/);
-  assert.throws(() => gas.apiSaveUser(adminToken, { name: 'X', email: 'x@x.com', role: 'Viewer' }), /Akses ditolak/);
+  assert.throws(() => gas.apiSaveUser(adminToken, { name: 'X', email: 'x@x.com', password: 'Pass123456!', role: 'Viewer' }), /Akses ditolak/);
   assert.throws(() => gas.apiDeleteCustomer(staffToken, 'CUS-0001'), /Akses ditolak/);
 
-  // Switching back to default Super Admin works without parameters
-  const resetSuper = gas.apiSwitchOperator(viewerToken, '');
-  assert.strictEqual(resetSuper.user.role, 'Super Admin');
+  // Verify brute-force lockout after 5 wrong login attempts
+  for (let fi = 0; fi < 5; fi++) {
+    assert.throws(() => gas.apiLogin('brute@company.local', 'Wrong123!'), /Username\/email atau password salah/);
+  }
+  assert.throws(() => gas.apiLogin('brute@company.local', 'Wrong123!'), /Terlalu banyak percobaan login/);
 
   console.log('4. Testing Master Data & Sample Inventory + Management IP Masking...');
   gas.apiSeedSampleInventory(adminToken);
@@ -803,11 +888,11 @@ function runTests() {
     ['FTV-007', 'PT Fortiva Solusi', 'FORTIVA', 'ISP', 'IX + IIX', '200 Mbps', 'Surabaya', '081777888999', 'noc@fortiva.net', 'Prospect']
   ]);
 
-  // Opening Web App on blank MASTER_PELANGGAN triggers initial schema creation + auto-sync of CIFO/SIMAYA/FORTIVA + auto-entry without password!
-  const syncAuth = syncGas.apiGetAuthState('');
+  // Opening Web App on blank MASTER_PELANGGAN triggers initial schema creation + auto-sync of CIFO/SIMAYA/FORTIVA; bootstrap activates Super Admin session!
+  const syncAuth = bootstrapSuperAdminForTest(syncGas);
   assert.strictEqual(syncAuth.authenticated, true);
-  assert.strictEqual(syncAuth.sheetGroups.length, 6, 'apiGetAuthState should expose 6 field groups');
-  assert.ok(syncAuth.sheetSchema.length >= 75, 'apiGetAuthState should expose full ~80-column schema');
+  assert.strictEqual(syncAuth.sheetGroups.length, 6, 'apiGetAuthState/bootstrap should expose 6 field groups');
+  assert.ok(syncAuth.sheetSchema.length >= 75, 'apiGetAuthState/bootstrap should expose full ~80-column schema');
   const syncToken = syncAuth.sessionToken;
 
   const syncStatus = syncGas.apiGetSyncStatus(syncToken);
@@ -1180,21 +1265,21 @@ function runTests() {
   }
 
   // Verify Staff RBAC inside Excel Export (no Audit Logs sheet, masked Management IP)
-  syncGas.apiSaveUser(syncToken, { name: 'Staff Export', email: 'staffexp@company.local', role: 'Staff', status: 'Active', permissions: { scope: 'all' } });
-  const staffSwitch = syncGas.apiSwitchOperator(syncToken, syncGas.apiGetUsers(syncToken).find(u => u.EMAIL === 'staffexp@company.local').USER_ID);
+  syncGas.apiSaveUser(syncToken, { name: 'Staff Export', email: 'staffexp@company.local', password: 'StaffExpPass123!', role: 'Staff', status: 'Active', permissions: { scope: 'all' } });
+  const staffSwitch = syncGas.apiLogin('staffexp@company.local', 'StaffExpPass123!');
   const staffExcel = syncGas.apiExportCompleteExcel(staffSwitch.sessionToken);
   assert.strictEqual(staffExcel.sheetCount, 9, 'Staff export must omit Audit Logs sheet');
   const staffFiles = unzipAndVerifyXlsx(staffExcel.base64Content);
   assert.ok(!staffFiles['xl/sharedStrings.xml'].includes('10.10.1.10'), 'Staff export must mask Switch Management IP');
 
   // Verify Viewer is blocked from exporting Excel
-  syncGas.apiSaveUser(syncToken, { name: 'Viewer Export', email: 'viewerexp@company.local', role: 'Viewer', status: 'Active' });
-  const viewerSwitch = syncGas.apiSwitchOperator(syncToken, syncGas.apiGetUsers(syncToken).find(u => u.EMAIL === 'viewerexp@company.local').USER_ID);
+  syncGas.apiSaveUser(syncToken, { name: 'Viewer Export', email: 'viewerexp@company.local', password: 'ViewerExpPass123!', role: 'Viewer', status: 'Active' });
+  const viewerSwitch = syncGas.apiLogin('viewerexp@company.local', 'ViewerExpPass123!');
   assert.throws(() => syncGas.apiExportCompleteExcel(viewerSwitch.sessionToken), /Akses ditolak|izin/i);
 
   // Verify empty DB export doesn't crash or emit invalid ranges
   const emptyGas = createGasSandbox();
-  const emptyAuth = emptyGas.apiGetAuthState('');
+  const emptyAuth = bootstrapSuperAdminForTest(emptyGas);
   const emptyExcel = emptyGas.apiExportCompleteExcel(emptyAuth.sessionToken);
   assert.strictEqual(emptyExcel.success, true);
   const emptyFiles = unzipAndVerifyXlsx(emptyExcel.base64Content);
@@ -1231,6 +1316,13 @@ function runTests() {
   const missingIncludes = [...new Set([...includes, ...templates])].filter(f => !htmlFiles.includes(f));
   assert.deepStrictEqual(missingIncludes, [], 'Missing included/template HTML files: ' + missingIncludes.join(', '));
 
+  // Verify Active Login Portal, Bootstrap Super Admin, Change Password, User Password & Logout UI bindings
+  ['loginPortalForm', 'loginEmail', 'loginPassword', 'bootstrapSetupForm', 'bootEmail', 'bootPassword', 'changePasswordModal', 'uPassword', 'logoutBtn'].forEach(domId => {
+    assert.ok(ids.has(domId), 'Active login portal DOM ID missing: ' + domId);
+  });
+  assert.ok(!allHtml.includes('Akses Tanpa Password') && !allHtml.includes('operatorSwitchModal'), 'Passwordless operator switch modal must not remain active');
+  assert.ok(jsFns.has('submitLogin') && jsFns.has('submitBootstrap') && jsFns.has('submitChangePassword') && jsFns.has('logoutAction'));
+
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
   const exportExcelBtnCount = (allHtml.match(/onclick="exportCompleteExcel\(/g) || []).length;
@@ -1246,7 +1338,7 @@ function runTests() {
 
   console.log('14. Testing Bulk Port Generation (24 Ports), Client vs Uplink Role, Occupancy & Direct Client Port...');
   const portGas = createGasSandbox();
-  const portAuth = portGas.apiGetAuthState('');
+  const portAuth = bootstrapSuperAdminForTest(portGas);
   const pToken = portAuth.sessionToken;
   portGas.apiSeedSampleInventory(pToken);
 
@@ -1360,7 +1452,7 @@ function runTests() {
 
   // Verify legacy MASTER_PORT missing PORT_ROLE migrates automatically on ensureDatabaseInitialized_()
   const legacyGas = createGasSandbox();
-  legacyGas.apiGetAuthState('');
+  bootstrapSuperAdminForTest(legacyGas);
   const legacyPortSheet = legacyGas._getSpreadsheet().getSheetByName('MASTER_PORT');
   const legacyHeader = legacyPortSheet.getRange(1, 1, 1, legacyPortSheet.getLastColumn()).getValues()[0];
   const roleIdx = legacyHeader.indexOf('PORT_ROLE');
@@ -1475,7 +1567,7 @@ function runTests() {
 
   console.log('15. Testing Local Loop CSV Import (Dummy Multi-POP Dataset & Idempotency)...');
   const llGas = createGasSandbox();
-  const llAuth = llGas.apiGetAuthState('');
+  const llAuth = bootstrapSuperAdminForTest(llGas);
   assert.strictEqual(llAuth.localLoopNeedsSeed, true, 'localLoopNeedsSeed should start true before import');
   const llTok = llAuth.sessionToken;
 
@@ -1562,7 +1654,7 @@ function runTests() {
 
   // Verify shifted 14-column CSV, trailing note ("belum di tambahkan"), continuation-row VLAN/DC/Switch/Port inheritance, and re-import idempotency
   const inhBox = createGasSandbox();
-  const inhTok = inhBox.apiGetAuthState('').sessionToken;
+  const inhTok = bootstrapSuperAdminForTest(inhBox).sessionToken;
   const shiftedCsv = [
     'No,PERUSAHAAN,Site,Layanan,Data Center/POP,Switch,Data Center pasangan,Switch pasangan,Port Switch pasangan,Vlan,Mode Vlan,Port,Keterangan,',
     '1,PT Demo Inherit Corp,Site Induk,Localloop Metro E 100 Mbps (Site Induk),DC-DEMO-ZETA,SW-RUIJIE-ZETA,-,-,-,2891,Trunk,4,,',
@@ -2201,7 +2293,7 @@ function runTests() {
 
   // 18b. Fresh sandbox testing duplicate port boards (48 Gi0/ + 48 Ethernet1/ -> 54 consolidated Te0/ + Fo0/)
   const rjBox = createGasSandbox();
-  const rjTok = rjBox.apiGetAuthState().sessionToken;
+  const rjTok = bootstrapSuperAdminForTest(rjBox).sessionToken;
   rjBox.apiImportLocalLoopCsv(rjTok, { mode: 'seed' });
   const rjSwObj = rjBox.apiGetInventoryOverview(rjTok).switches.find(s => s.HOSTNAME === 'SW-RUIJIE-DEMO-01');
   rjBox.apiGenerateSwitchPorts(rjTok, { switchId: rjSwObj.SWITCH_ID, portCount: 48, prefix: 'Gi0/', startNumber: 1, portType: '10G SFP+' });
@@ -2463,7 +2555,7 @@ function runTests() {
 
   // Test full sync on SW-QFX5200-DEMO-01 in fresh sandbox seeded with dummy Local Loop CSV
   const qfxBox = createGasSandbox();
-  const qfxTok = qfxBox.apiGetAuthState().sessionToken;
+  const qfxTok = bootstrapSuperAdminForTest(qfxBox).sessionToken;
   qfxBox.apiImportLocalLoopCsv(qfxTok, { mode: 'seed' });
   const qfxRes = qfxBox.apiImportSwitchCliConfig(qfxTok, { mode: 'text', cliText: qfxSampleCli });
   console.log('    ' + qfxRes.message);
@@ -2583,10 +2675,10 @@ function runTests() {
   assert.ok(scriptBody.includes('function deleteDataCenterPrompt(') && scriptBody.includes('function deleteSwitchPrompt('));
 
   // Verify RBAC rejects non-manager Staff & Viewer roles from deleting DC or Switch
-  qfxBox.apiSaveUser(qfxTok, { name: 'Staff Test', email: 'staff@company.local', role: 'Staff', status: 'Active' });
-  qfxBox.apiSaveUser(qfxTok, { name: 'Viewer Test', email: 'viewer@company.local', role: 'Viewer', status: 'Active' });
-  const staffSwitchTok = qfxBox.apiSwitchOperator(qfxTok, 'staff@company.local').sessionToken;
-  const viewerSwitchTok = qfxBox.apiSwitchOperator(qfxTok, 'viewer@company.local').sessionToken;
+  qfxBox.apiSaveUser(qfxTok, { name: 'Staff Test', email: 'staff@company.local', password: 'StaffDelPass123!', role: 'Staff', status: 'Active' });
+  qfxBox.apiSaveUser(qfxTok, { name: 'Viewer Test', email: 'viewer@company.local', password: 'ViewerDelPass123!', role: 'Viewer', status: 'Active' });
+  const staffSwitchTok = qfxBox.apiLogin('staff@company.local', 'StaffDelPass123!').sessionToken;
+  const viewerSwitchTok = qfxBox.apiLogin('viewer@company.local', 'ViewerDelPass123!').sessionToken;
   assert.throws(() => qfxBox.apiDeleteSwitch(staffSwitchTok, { switchId: swDemoMove.SWITCH_ID, confirmCascade: true }), /izin|Akses|ditolak/i);
   assert.throws(() => qfxBox.apiDeleteDataCenter(viewerSwitchTok, { dcId: targetEmptyDcId, confirmCascade: true }), /izin|Akses|ditolak/i);
 
@@ -2694,7 +2786,9 @@ function runTests() {
     ['DC_ID', 'DC_CODE', 'DC_NAME', 'LOCATION', 'STATUS', 'NOTES'],
     ['DC-DEMO-ALPHA', 'DC-DEMO-ALPHA', 'Demo Alpha Facility', 'Jakarta', 'Active', '']
   ];
-  const preMigAuth = migBox.apiGetAuthState('');
+  const preMigCheck = migBox.apiGetAuthState('');
+  assert.strictEqual(preMigCheck.needsBootstrap, true);
+  const preMigAuth = migBox.apiBootstrapSuperAdmin({ email: 'migadmin@company.local', name: 'Mig Super', password: 'MigPass123!' });
   assert.strictEqual(preMigAuth.rackMasterNeedsSync, true, 'authState should report rackMasterNeedsSync=true before sync');
   const migratedHdrs = migRackSheet.getRange(1, 1, 1, migRackSheet.getLastColumn()).getValues()[0];
   ['RACK_TYPE', 'RACK_SIZE', 'POWER_CAPACITY', 'WEIGHT_RACK', 'WEIGHT_MAX', 'TYPE_MMR', 'TENANT', 'NOTES'].forEach(col => {

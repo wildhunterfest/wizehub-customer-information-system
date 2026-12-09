@@ -94,6 +94,13 @@ function isValidEmail_(email) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(val);
 }
 
+function isValidLoginIdentifier_(identifier) {
+  var val = clean_(identifier);
+  if (!val) return false;
+  if (isValidEmail_(val)) return true;
+  return /^[a-zA-Z0-9._-]{3,64}$/.test(val);
+}
+
 function normalizePhone_(phone) {
   return clean_(phone).replace(/[\s\-\(\)\.]/g, "");
 }

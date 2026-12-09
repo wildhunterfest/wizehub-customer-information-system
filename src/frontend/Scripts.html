@@ -191,7 +191,10 @@ function gasRawCall(fn, ...args) {
     }
     google.script.run
       .withSuccessHandler(resolve)
-      .withFailureHandler(err => reject(new Error(err && err.message ? err.message : String(err))))[fn](...args);
+      .withFailureHandler(err => {
+        const raw = err && err.message ? err.message : String(err);
+        reject(new Error(String(raw).replace(/^Error:\s*/i, '')));
+      })[fn](...args);
   });
 }
 
@@ -200,12 +203,7 @@ async function apiCall(fn, ...args) {
     return await gasRawCall(fn, state.sessionToken, ...args);
   } catch (err) {
     if (String(err.message).includes('Sesi tidak valid')) {
-      const refreshed = await gasRawCall('apiGetAuthState', '');
-      if (refreshed && refreshed.sessionToken) {
-        state.sessionToken = refreshed.sessionToken;
-        localStorage.setItem('cis_session_token', refreshed.sessionToken);
-        return await gasRawCall(fn, state.sessionToken, ...args);
-      }
+      resetSessionToAuthPortal('Sesi Anda telah berakhir. Silakan login kembali.');
     }
     throw err;
   }
@@ -294,58 +292,201 @@ function resolveConfirmModal(accepted) {
 
 /**************** AUTHENTICATION & RBAC ****************/
 
-async function initAuth() {
-  const retryBox = document.getElementById('authRetryBox');
+function togglePasswordVisibility(inputId, btn) {
+  const input = document.getElementById(inputId);
+  if (!input) return;
+  const show = input.type === 'password';
+  input.type = show ? 'text' : 'password';
+  if (btn) btn.textContent = show ? 'Tutup' : 'Lihat';
+}
+
+function setAuthBoxError(boxId, message) {
+  const el = document.getElementById(boxId);
+  if (!el) return;
+  if (message) {
+    el.textContent = message;
+    el.classList.remove('hidden');
+  } else {
+    el.textContent = '';
+    el.classList.add('hidden');
+  }
+}
+
+function showAuthPortalMode(mode, message = '', bootDefaults = {}) {
   const checkBox = document.getElementById('authCheckingState');
-  if (retryBox) retryBox.classList.add('hidden');
-  if (checkBox) checkBox.classList.remove('hidden');
-  try {
-    const res = await gasRawCall('apiGetAuthState', state.sessionToken);
-    if (Array.isArray(res.sheetGroups)) state.sheetGroups = res.sheetGroups;
-    if (Array.isArray(res.sheetSchema)) state.sheetSchema = res.sheetSchema;
-    state.cliSeedPrimaryRegex = res.cliSeedPrimaryRegex || '';
-    state.cliSeedSecondaryRegex = res.cliSeedSecondaryRegex || '';
-    if (res && res.user) {
-      onAuthenticated(res.sessionToken, res.user, res.operators);
-      if (res.bundlingNeedsSeed && !state.bundlingAutoTriggered && res.user?.permissions?.['customer:edit']) {
-        state.bundlingAutoTriggered = true;
-        runAutoBundlingSeedOnce();
-      }
-      const triggerPendingCliSeeds = () => {
-        if (res.cliSeedPrimaryNeedsSync && !state.cliSeedPrimaryAutoTriggered && res.user?.permissions?.['master:manage']) {
-          state.cliSeedPrimaryAutoTriggered = true;
-          return runAutoCliSeedPrimaryOnce().then(() => {
-            if (res.cliSeedSecondaryNeedsSync && !state.cliSeedSecondaryAutoTriggered && res.user?.permissions?.['master:manage']) {
-              state.cliSeedSecondaryAutoTriggered = true;
-              return runAutoCliSeedSecondaryOnce();
-            }
-          });
-        } else if (res.cliSeedSecondaryNeedsSync && !state.cliSeedSecondaryAutoTriggered && res.user?.permissions?.['master:manage']) {
+  const loginForm = document.getElementById('loginPortalForm');
+  const bootForm = document.getElementById('bootstrapSetupForm');
+  const retryBox = document.getElementById('authRetryBox');
+
+  if (checkBox) checkBox.classList.toggle('hidden', mode !== 'checking');
+  if (loginForm) loginForm.classList.toggle('hidden', mode !== 'login');
+  if (bootForm) bootForm.classList.toggle('hidden', mode !== 'bootstrap');
+  if (retryBox) retryBox.classList.toggle('hidden', mode !== 'retry');
+
+  setAuthBoxError('loginErrorBox', mode === 'login' ? message : '');
+  setAuthBoxError('bootErrorBox', mode === 'bootstrap' ? message : '');
+
+  if (mode === 'login') {
+    const pwEl = document.getElementById('loginPassword');
+    if (pwEl) { pwEl.value = ''; pwEl.type = 'password'; }
+    const emailEl = document.getElementById('loginEmail');
+    if (emailEl && !emailEl.value && bootDefaults.email) emailEl.value = bootDefaults.email;
+    setTimeout(() => (emailEl && emailEl.value ? pwEl : emailEl)?.focus(), 50);
+  } else if (mode === 'bootstrap') {
+    const emailEl = document.getElementById('bootEmail');
+    const nameEl = document.getElementById('bootName');
+    const pwEl = document.getElementById('bootPassword');
+    const cfEl = document.getElementById('bootConfirmPassword');
+    if (emailEl && bootDefaults.email) emailEl.value = bootDefaults.email;
+    if (nameEl && bootDefaults.name) nameEl.value = bootDefaults.name;
+    if (pwEl) { pwEl.value = ''; pwEl.type = 'password'; }
+    if (cfEl) { cfEl.value = ''; cfEl.type = 'password'; }
+    setTimeout(() => (pwEl || emailEl)?.focus(), 50);
+  } else if (mode === 'retry') {
+    const msgEl = document.getElementById('authRetryMsg');
+    if (msgEl) msgEl.textContent = message || 'Gagal terhubung ke server.';
+  }
+}
+
+function resetSessionToAuthPortal(reasonMsg = '', mode = 'login', bootDefaults = {}) {
+  state.sessionToken = '';
+  localStorage.removeItem('cis_session_token');
+  state.user = null;
+  state.permissions = {};
+  state.customersList = [];
+  state.usersList = [];
+  state.operatorsList = [];
+  state.bundlingAutoTriggered = false;
+  state.localLoopAutoTriggered = false;
+  state.rackMasterAutoTriggered = false;
+  state.cliSeedPrimaryAutoTriggered = false;
+  state.cliSeedSecondaryAutoTriggered = false;
+
+  document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.add('hidden'));
+  document.getElementById('appShell').classList.add('shell-hidden');
+  document.getElementById('authScreen').classList.remove('shell-hidden');
+  showAuthPortalMode(mode, reasonMsg, bootDefaults);
+}
+
+function completeAuthSession_(res) {
+  if (Array.isArray(res.sheetGroups)) state.sheetGroups = res.sheetGroups;
+  if (Array.isArray(res.sheetSchema)) state.sheetSchema = res.sheetSchema;
+  state.cliSeedPrimaryRegex = res.cliSeedPrimaryRegex || '';
+  state.cliSeedSecondaryRegex = res.cliSeedSecondaryRegex || '';
+
+  onAuthenticated(res.sessionToken, res.user, res.operators);
+
+  if (res.bundlingNeedsSeed && !state.bundlingAutoTriggered && res.user?.permissions?.['customer:edit']) {
+    state.bundlingAutoTriggered = true;
+    runAutoBundlingSeedOnce();
+  }
+  const triggerPendingCliSeeds = () => {
+    if (res.cliSeedPrimaryNeedsSync && !state.cliSeedPrimaryAutoTriggered && res.user?.permissions?.['master:manage']) {
+      state.cliSeedPrimaryAutoTriggered = true;
+      return runAutoCliSeedPrimaryOnce().then(() => {
+        if (res.cliSeedSecondaryNeedsSync && !state.cliSeedSecondaryAutoTriggered && res.user?.permissions?.['master:manage']) {
           state.cliSeedSecondaryAutoTriggered = true;
           return runAutoCliSeedSecondaryOnce();
         }
-      };
+      });
+    } else if (res.cliSeedSecondaryNeedsSync && !state.cliSeedSecondaryAutoTriggered && res.user?.permissions?.['master:manage']) {
+      state.cliSeedSecondaryAutoTriggered = true;
+      return runAutoCliSeedSecondaryOnce();
+    }
+  };
 
-      const syncRackAndLocalLoop = async () => {
-        if (res.rackMasterNeedsSync && !state.rackMasterAutoTriggered && res.user?.permissions?.['master:manage']) {
-          state.rackMasterAutoTriggered = true;
-          await runAutoRackMasterSyncOnce();
-        }
-        if (res.localLoopNeedsSeed && !state.localLoopAutoTriggered && res.user?.permissions?.['interconnection:manage']) {
-          state.localLoopAutoTriggered = true;
-          await runAutoLocalLoopSeedOnce();
-        }
-      };
-      syncRackAndLocalLoop().then(triggerPendingCliSeeds);
+  const syncRackAndLocalLoop = async () => {
+    if (res.rackMasterNeedsSync && !state.rackMasterAutoTriggered && res.user?.permissions?.['master:manage']) {
+      state.rackMasterAutoTriggered = true;
+      await runAutoRackMasterSyncOnce();
+    }
+    if (res.localLoopNeedsSeed && !state.localLoopAutoTriggered && res.user?.permissions?.['interconnection:manage']) {
+      state.localLoopAutoTriggered = true;
+      await runAutoLocalLoopSeedOnce();
+    }
+  };
+  syncRackAndLocalLoop().then(triggerPendingCliSeeds);
+}
+
+async function initAuth() {
+  showAuthPortalMode('checking');
+  try {
+    const res = await gasRawCall('apiGetAuthState', state.sessionToken);
+    if (res && res.authenticated && res.user) {
+      completeAuthSession_(res);
       return;
     }
-    throw new Error('Gagal memuat profil operator aktif.');
-  } catch (err) {
-    if (checkBox) checkBox.classList.add('hidden');
-    if (retryBox) {
-      document.getElementById('authRetryMsg').textContent = err.message;
-      retryBox.classList.remove('hidden');
+    state.sessionToken = '';
+    localStorage.removeItem('cis_session_token');
+    if (res && res.needsBootstrap) {
+      showAuthPortalMode('bootstrap', '', {
+        email: res.bootstrapEmail || '',
+        name: res.bootstrapName || 'Super Admin'
+      });
+      return;
     }
+    showAuthPortalMode('login');
+  } catch (err) {
+    showAuthPortalMode('retry', err.message);
+  }
+}
+
+async function submitLogin(e) {
+  if (e) e.preventDefault();
+  const email = valueOf('loginEmail');
+  const password = String(document.getElementById('loginPassword')?.value || '');
+  setAuthBoxError('loginErrorBox', '');
+  setBtnLoading('loginSubmitBtn', true, 'Memverifikasi...');
+  try {
+    const res = await gasRawCall('apiLogin', email, password);
+    if (document.getElementById('loginPassword')) document.getElementById('loginPassword').value = '';
+    if (res && res.authenticated && res.user) {
+      if (res.message) showToast(res.message);
+      completeAuthSession_(res);
+      return;
+    }
+    throw new Error('Gagal memproses sesi login.');
+  } catch (err) {
+    setAuthBoxError('loginErrorBox', err.message);
+  } finally {
+    setBtnLoading('loginSubmitBtn', false, 'Masuk ke Sistem');
+  }
+}
+
+async function submitBootstrap(e) {
+  if (e) e.preventDefault();
+  const email = valueOf('bootEmail');
+  const name = valueOf('bootName') || 'Super Admin';
+  const password = String(document.getElementById('bootPassword')?.value || '');
+  const confirmPassword = String(document.getElementById('bootConfirmPassword')?.value || '');
+  setAuthBoxError('bootErrorBox', '');
+
+  if (password.length < 4) {
+    setAuthBoxError('bootErrorBox', 'Password minimal 4 karakter.');
+    return;
+  }
+  if (password !== confirmPassword) {
+    setAuthBoxError('bootErrorBox', 'Konfirmasi password tidak cocok.');
+    return;
+  }
+
+  setBtnLoading('bootSubmitBtn', true, 'Mengaktifkan...');
+  try {
+    const res = await gasRawCall('apiBootstrapSuperAdmin', {
+      email, name, password, confirmPassword
+    });
+    if (document.getElementById('bootPassword')) document.getElementById('bootPassword').value = '';
+    if (document.getElementById('bootConfirmPassword')) document.getElementById('bootConfirmPassword').value = '';
+    if (res && res.authenticated && res.user) {
+      if (res.message) showToast(res.message);
+      completeAuthSession_(res);
+      return;
+    }
+    throw new Error('Gagal mengaktifkan akun Super Admin.');
+  } catch (err) {
+    setAuthBoxError('bootErrorBox', err.message);
+  } finally {
+    setBtnLoading('bootSubmitBtn', false, 'Aktifkan Portal & Masuk');
   }
 }
 
@@ -365,6 +506,7 @@ function onAuthenticated(token, user, operators = null) {
   document.getElementById('userAvatar').textContent = initials;
 
   applyRoleVisibility();
+  switchView('dashboard');
   refreshAll();
   preloadLookups();
 }
@@ -392,47 +534,60 @@ function applyRoleVisibility() {
   });
 }
 
-async function openSwitchOperatorModal() {
-  const listEl = document.getElementById('operatorSwitchList');
-  listEl.innerHTML = '<div class="text-xs text-slate-400 py-3 text-center">Memuat daftar operator...</div>';
-  openModal('operatorSwitchModal');
+function openChangePasswordModal() {
+  ['cpCurrentPassword', 'cpNewPassword', 'cpConfirmPassword'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) { el.value = ''; el.type = 'password'; }
+  });
+  setAuthBoxError('cpErrorBox', '');
+  openModal('changePasswordModal');
+}
+
+async function submitChangePassword(e) {
+  if (e) e.preventDefault();
+  const currentPassword = String(document.getElementById('cpCurrentPassword')?.value || '');
+  const newPassword = String(document.getElementById('cpNewPassword')?.value || '');
+  const confirmPassword = String(document.getElementById('cpConfirmPassword')?.value || '');
+  setAuthBoxError('cpErrorBox', '');
+
+  if (newPassword.length < 4) {
+    setAuthBoxError('cpErrorBox', 'Password baru minimal 4 karakter.');
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setAuthBoxError('cpErrorBox', 'Konfirmasi password baru tidak cocok.');
+    return;
+  }
+
+  setBtnLoading('cpSubmitBtn', true, 'Menyimpan...');
   try {
-    const authRes = await gasRawCall('apiGetAuthState', state.sessionToken);
-    if (Array.isArray(authRes.operators)) state.operatorsList = authRes.operators;
-    const ops = state.operatorsList || [];
-    const curId = state.user?.userId || '';
-    listEl.innerHTML = ops.length
-      ? ops.map(op => {
-          const isCur = op.userId === curId;
-          return `
-            <button type="button" onclick="switchOperatorTo('${escapeHtml(op.userId)}')" class="w-full text-left p-3 rounded-xl border transition flex items-center justify-between gap-3 ${isCur ? 'border-indigo-400 bg-indigo-50/70' : 'border-slate-200 hover:bg-slate-50'}">
-              <div class="min-w-0">
-                <div class="font-bold text-[12.5px] text-slate-800 truncate">${escapeHtml(op.name || op.email)}</div>
-                <div class="text-[11px] text-slate-500 truncate">${escapeHtml(op.email)}</div>
-              </div>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <span class="badge badge-blue">${escapeHtml(op.role)}</span>
-                ${isCur ? '<span class="badge badge-green">Aktif</span>' : ''}
-              </div>
-            </button>`;
-        }).join('')
-      : '<div class="empty-state text-xs">Belum ada operator aktif.</div>';
+    const res = await apiCall('apiChangePassword', { currentPassword, newPassword, confirmPassword });
+    closeModal('changePasswordModal');
+    showToast(res.message || 'Password berhasil diperbarui.');
   } catch (err) {
-    listEl.innerHTML = `<div class="text-xs text-rose-600 py-2">${escapeHtml(err.message)}</div>`;
+    setAuthBoxError('cpErrorBox', err.message);
+  } finally {
+    setBtnLoading('cpSubmitBtn', false, 'Simpan Password');
   }
 }
 
-async function switchOperatorTo(userId) {
+async function logoutAction() {
+  const emailHint = state.user?.email || '';
+  const token = state.sessionToken;
+  let logoutRes = null;
+  setBtnLoading('logoutBtn', true, 'Keluar...');
   try {
-    const res = await apiCall('apiSwitchOperator', userId || '');
-    closeModal('operatorSwitchModal');
-    showToast(res.message);
-    if (['settings', 'quality'].includes(state.currentView) && !res.user?.permissions?.['issue:view']) {
-      switchView('dashboard');
-    }
-    onAuthenticated(res.sessionToken, res.user, res.operators);
+    if (token) logoutRes = await gasRawCall('apiLogout', token);
   } catch (err) {
-    showToast(err.message, 'error');
+    console.warn('Logout call error:', err.message);
+  } finally {
+    setBtnLoading('logoutBtn', false, 'Keluar');
+    if (logoutRes && logoutRes.needsBootstrap) {
+      resetSessionToAuthPortal('', 'bootstrap', { email: emailHint, name: 'Super Admin' });
+    } else {
+      resetSessionToAuthPortal('', 'login', { email: emailHint });
+    }
+    showToast('Anda telah keluar dari portal WizeHub.');
   }
 }
 
@@ -5258,7 +5413,7 @@ async function loadUsersTab() {
       .map(u => ({ userId: u.USER_ID, name: u.NAME, email: u.EMAIL, role: u.ROLE }));
     document.getElementById('usersTable').innerHTML = `
       <table>
-        <thead><tr><th>ID</th><th>Nama</th><th>Email</th><th>Role</th><th>Status</th><th>Terakhir Aktif</th><th class="text-right">Aksi</th></tr></thead>
+        <thead><tr><th>ID</th><th>Nama</th><th>Username / Email</th><th>Role</th><th>Password</th><th>Status</th><th>Terakhir Aktif</th><th class="text-right">Aksi</th></tr></thead>
         <tbody>
           ${state.usersList.map(u => `
             <tr>
@@ -5266,6 +5421,7 @@ async function loadUsersTab() {
               <td><b>${escapeHtml(u.NAME)}</b></td>
               <td>${escapeHtml(u.EMAIL)}</td>
               <td><span class="badge badge-blue">${escapeHtml(u.ROLE)}</span></td>
+              <td>${u.HAS_PASSWORD ? '<span class="badge badge-green">Aktif</span>' : '<span class="badge badge-yellow">Belum Set</span>'}</td>
               <td>${serviceStatusBadge(u.STATUS)}</td>
               <td class="text-[11px] text-slate-400">${formatDate(u.LAST_LOGIN_AT)}</td>
               <td class="text-right">
@@ -5287,6 +5443,27 @@ function openUserModal(userId = '') {
   document.getElementById('uEmail').value = u?.EMAIL || '';
   document.getElementById('uRole').value = u?.ROLE || 'Staff';
   document.getElementById('uStatus').value = u?.STATUS || 'Active';
+  const pwInput = document.getElementById('uPassword');
+  const pwLabel = document.getElementById('uPasswordLabel');
+  const pwHint = document.getElementById('uPasswordHint');
+  if (pwInput) {
+    pwInput.value = '';
+    pwInput.type = 'password';
+    pwInput.required = !u;
+    pwInput.placeholder = u ? 'Kosongkan jika tidak mengubah password' : 'Minimal 4 karakter';
+  }
+  if (pwLabel) {
+    pwLabel.textContent = !u
+      ? 'Password Awal (min. 4 karakter) *'
+      : (u.HAS_PASSWORD ? 'Reset Password (Opsional)' : 'Atur Password Login (Belum Ada Password)');
+  }
+  if (pwHint) {
+    pwHint.textContent = !u
+      ? 'Wajib diisi agar pengguna dapat login.'
+      : (u.HAS_PASSWORD
+          ? 'Kosongkan jika tidak ingin mengubah password pengguna.'
+          : 'Akun ini belum memiliki password dan tidak bisa login sebelum diatur (min. 4 karakter).');
+  }
   let scope = 'all';
   try { scope = JSON.parse(u?.PERMISSIONS_JSON || '{}').scope || 'all'; } catch (e) {}
   document.getElementById('uScope').value = scope;
@@ -5302,6 +5479,7 @@ async function submitUser(e) {
       userId: valueOf('uId'),
       name: valueOf('uName'),
       email: valueOf('uEmail'),
+      password: String(document.getElementById('uPassword')?.value || ''),
       role: valueOf('uRole'),
       status: valueOf('uStatus'),
       permissionsObj: scope === 'assigned' ? { scope: 'assigned' } : {}

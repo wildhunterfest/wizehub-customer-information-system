@@ -53,7 +53,7 @@ function apiSaveUser(sessionToken, payload) {
       ? payload.permissionsObj
       : parseJsonSafe_(payload.permissionsJson, null);
 
-    if (!isValidEmail_(email)) throw new Error("Email pengguna tidak valid.");
+    if (!isValidLoginIdentifier_(email)) throw new Error("Username atau email pengguna tidak valid.");
     if (!name) throw new Error("Nama pengguna wajib diisi.");
     if ([ROLES.SUPER_ADMIN, ROLES.ADMIN, ROLES.STAFF, ROLES.VIEWER].indexOf(role) === -1) {
       throw new Error("Role tidak valid.");
@@ -85,20 +85,26 @@ function apiSaveUser(sessionToken, payload) {
       existing.PERMISSIONS_JSON = permJson;
       existing.UPDATED_AT = now;
 
+      var minPwLen = (typeof MIN_PASSWORD_LENGTH !== "undefined") ? MIN_PASSWORD_LENGTH : 4;
       if (password) {
-        if (password.length < 8) throw new Error("Password minimal 8 karakter.");
+        if (password.length < minPwLen) throw new Error("Password minimal " + minPwLen + " karakter.");
         var newSalt = generateSalt_();
         existing.PASSWORD_SALT = newSalt;
         existing.PASSWORD_HASH = hashPassword_(password, newSalt);
+        if (typeof clearLoginFailures_ === "function") clearLoginFailures_(email);
       }
 
       writeObject_(DB.USERS, existing._row, existing);
       logAction_(auth.actor, "UPDATE", "USER", userId, "Memperbarui pengguna " + email + " (" + role + ", " + status + ")");
       return { success: true, userId: userId, message: "Data pengguna berhasil diperbarui." };
     } else {
+      var minPwNew = (typeof MIN_PASSWORD_LENGTH !== "undefined") ? MIN_PASSWORD_LENGTH : 4;
+      if (password.length < minPwNew) {
+        throw new Error("Password minimal " + minPwNew + " karakter wajib diisi untuk pengguna baru.");
+      }
       var newId = generateSequentialId_("USR", users, "USER_ID", 3);
-      var salt = password ? generateSalt_() : "";
-      var hash = password ? hashPassword_(password, salt) : "";
+      var salt = generateSalt_();
+      var hash = hashPassword_(password, salt);
 
       appendObject_(DB.USERS, {
         USER_ID: newId,
