@@ -1377,6 +1377,10 @@ function runTests() {
   assert.ok(stylesHtml.includes('Bricolage Grotesque') && stylesHtml.includes('Plus Jakarta Sans'), 'Editorial grotesque typography must be loaded in Styles.html');
   assert.ok(stylesHtml.includes('html[data-theme="dark"]') && stylesHtml.includes("localStorage.getItem('cis_theme')"), 'Dark mode theme CSS & zero-flash init must exist in Styles.html');
   assert.ok(stylesHtml.includes('--net-bg-svg') && stylesHtml.includes('import-type-card'), 'Subtle network vector background & import type selector styles must exist in Styles.html');
+  assert.ok(stylesHtml.includes('Press Start 2P') && stylesHtml.includes('.pixel-cabinet') && stylesHtml.includes('.pixel-play-btn'), '8-bit pixel login portal styles must exist in Styles.html');
+  const indexHtmlRaw = fs.readFileSync(path.join(srcDir, 'frontend/Index.html'), 'utf8');
+  const authSection = indexHtmlRaw.slice(indexHtmlRaw.indexOf('id="authScreen"'), indexHtmlRaw.indexOf('id="appShell"'));
+  assert.ok(authSection.includes('pixel-cabinet') && authSection.includes('pixel-plaque') && !authSection.includes('Portal Akses') && !authSection.includes('Customer Information System'), 'Login portal must use clean 8-bit pixel layout without removed clutter');
 
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');

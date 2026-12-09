@@ -439,7 +439,7 @@ async function submitLogin(e) {
   const email = valueOf('loginEmail');
   const password = String(document.getElementById('loginPassword')?.value || '');
   setAuthBoxError('loginErrorBox', '');
-  setBtnLoading('loginSubmitBtn', true, 'Memverifikasi...');
+  setBtnLoading('loginSubmitBtn', true, 'LOADING...');
   try {
     const res = await gasRawCall('apiLogin', email, password);
     if (document.getElementById('loginPassword')) document.getElementById('loginPassword').value = '';
@@ -452,7 +452,7 @@ async function submitLogin(e) {
   } catch (err) {
     setAuthBoxError('loginErrorBox', err.message);
   } finally {
-    setBtnLoading('loginSubmitBtn', false, 'Masuk ke Sistem');
+    setBtnLoading('loginSubmitBtn', false, 'MASUK ▶');
   }
 }
 
@@ -473,7 +473,7 @@ async function submitBootstrap(e) {
     return;
   }
 
-  setBtnLoading('bootSubmitBtn', true, 'Mengaktifkan...');
+  setBtnLoading('bootSubmitBtn', true, 'LOADING...');
   try {
     const res = await gasRawCall('apiBootstrapSuperAdmin', {
       email, name, password, confirmPassword
@@ -489,7 +489,7 @@ async function submitBootstrap(e) {
   } catch (err) {
     setAuthBoxError('bootErrorBox', err.message);
   } finally {
-    setBtnLoading('bootSubmitBtn', false, 'Aktifkan Portal & Masuk');
+    setBtnLoading('bootSubmitBtn', false, 'START ▶');
   }
 }
 
