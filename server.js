@@ -1,0 +1,129 @@
+require('dotenv').config();
+const path = require('path');
+const express = require('express');
+const mysql = require('mysql2/promise');
+const { WizeHubRuntime } = require('./lib/gasRuntime');
+const { buildStandaloneHtml } = require('./lib/htmlRenderer');
+
+function mapErrorStatus(err) {
+  if (err && err.statusCode) return err.statusCode;
+  const msg = String((err && err.message) || '');
+  if (/Sesi tidak valid|Sesi Anda telah berakhir/i.test(msg)) return 401;
+  if (/Akses ditolak|tidak memiliki izin/i.test(msg)) return 403;
+  if (/wajib diisi|tidak ditemukan|tidak valid|duplikat|konflik/i.test(msg)) return 400;
+  return 500;
+}
+
+function createApp(runtime, pool, opts = {}) {
+  const rootDir = opts.rootDir || path.resolve(__dirname);
+  const app = express();
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '25mb' }));
+
+  const corsOrigins = String(process.env.CORS_ORIGIN || '')
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (corsOrigins.length) {
+    app.use((req, res, next) => {
+      const origin = req.headers.origin;
+      if (origin && corsOrigins.includes(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      }
+      if (req.method === 'OPTIONS') return res.sendStatus(204);
+      next();
+    });
+  }
+
+  const cachedHtml = buildStandaloneHtml(rootDir);
+
+  app.get('/health', async (_req, res) => {
+    try {
+      await pool.query('SELECT 1 AS ok');
+      res.json({
+        ok: true,
+        app: 'WizeHub CIS Standalone',
+        version: '1.3.0',
+        database: 'mysql',
+        tables: runtime.store.tableNames.length
+      });
+    } catch (err) {
+      res.status(503).json({ ok: false, error: err.message });
+    }
+  });
+
+  app.use('/assets', express.static(path.join(rootDir, 'assets'), {
+    maxAge: '7d'
+  }));
+
+  app.post('/api/rpc', async (req, res) => {
+    const fn = req.body && req.body.fn;
+    const args = req.body && Array.isArray(req.body.args) ? req.body.args : [];
+    try {
+      const result = await runtime.callRpc(fn, args);
+      res.json({ ok: true, result });
+    } catch (err) {
+      const status = mapErrorStatus(err);
+      res.status(status).json({
+        ok: false,
+        error: String((err && err.message) || err || 'Internal server error').replace(/^Error:\s*/i, '')
+      });
+    }
+  });
+
+  app.get('/', (_req, res) => {
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store');
+    res.send(cachedHtml);
+  });
+
+  return app;
+}
+
+async function startServer() {
+  const pool = mysql.createPool({
+    host: process.env.DB_HOST || '127.0.0.1',
+    port: Number(process.env.DB_PORT || 3306),
+    database: process.env.DB_NAME || 'wizehub_cis',
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASSWORD || '',
+    waitForConnections: true,
+    connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 10),
+    enableKeepAlive: true
+  });
+
+  const runtime = new WizeHubRuntime(pool);
+  await runtime.init({
+    migrate: process.env.AUTO_MIGRATE !== 'false',
+    includeLocalFiles: process.env.ALLOW_LOCAL_SEEDS === 'true'
+  });
+
+  const app = createApp(runtime, pool);
+  const host = process.env.HOST || '127.0.0.1';
+  const port = Number(process.env.PORT || 3000);
+
+  const server = app.listen(port, host, () => {
+    console.log(`[WizeHub CIS] Node.js + MySQL server listening on http://${host}:${port}`);
+  });
+
+  const shutdown = signal => {
+    console.log(`[WizeHub CIS] ${signal} received, shutting down gracefully...`);
+    server.close(async () => {
+      try { await pool.end(); } catch (e) {}
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+if (require.main === module) {
+  startServer().catch(err => {
+    console.error('[WizeHub CIS] Failed to start:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = { createApp, startServer, mapErrorStatus };

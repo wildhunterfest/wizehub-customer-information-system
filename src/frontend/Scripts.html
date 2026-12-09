@@ -187,17 +187,33 @@ const VIEW_META = {
 };
 
 function gasRawCall(fn, ...args) {
-  return new Promise((resolve, reject) => {
-    if (!window.google || !google.script || !google.script.run) {
-      reject(new Error('google.script.run tidak tersedia. Buka melalui URL deployment Google Apps Script.'));
-      return;
+  if (window.google && google.script && google.script.run) {
+    return new Promise((resolve, reject) => {
+      google.script.run
+        .withSuccessHandler(resolve)
+        .withFailureHandler(err => {
+          const raw = err && err.message ? err.message : String(err);
+          reject(new Error(String(raw).replace(/^Error:\s*/i, '')));
+        })[fn](...args);
+    });
+  }
+
+  return fetch('/api/rpc', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fn, args })
+  }).then(async res => {
+    let payload = null;
+    try {
+      payload = await res.json();
+    } catch (e) {
+      throw new Error('Respons server tidak valid (HTTP ' + res.status + ').');
     }
-    google.script.run
-      .withSuccessHandler(resolve)
-      .withFailureHandler(err => {
-        const raw = err && err.message ? err.message : String(err);
-        reject(new Error(String(raw).replace(/^Error:\s*/i, '')));
-      })[fn](...args);
+    if (!res.ok || !payload || !payload.ok) {
+      const rawErr = (payload && payload.error) ? payload.error : ('HTTP ' + res.status);
+      throw new Error(String(rawErr).replace(/^Error:\s*/i, ''));
+    }
+    return payload.result;
   });
 }
 

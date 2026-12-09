@@ -10,7 +10,9 @@ docs/
 # Konfigurasi Apps Script, kredensial, & ID Spreadsheet lokal
 .clasp.json
 .clasprc.json
-.env*
+.env
+.env.*
+!.env.example
 *.local.js
 src/backend/LocalSecrets.local.js
 

@@ -287,3 +287,39 @@ Cakupan 21 tahap uji otomatis meliputi:
 4. Sinkronisasi dua arah sheet `CIFO / SIMAYA / FORTIVA` (~80 kolom, rumus & trigger `onEdit`) dan manajemen cabang *Multi-Site Bundling*.
 5. Generasi workbook `.xlsx` OOXML lengkap dengan verifikasi struktur Zip & native Excel charts.
 6. *Bulk port generation*, deteksi datasheet switch multi-vendor, impor CSV Local Loop, parser CLI *Arista EOS / Cisco / Ruijie RGOS / Huawei / Juniper Junos `show configuration`*, sanitasi kredensial CLI, plotting Bonding/LAG, pemindahan Switch antar Data Center, dan hapus berjenjang **DC / Rack / Switch**.
+
+---
+
+## 9. Standalone Node.js + MySQL Deployment (Branch `nodejs-sql`)
+
+Branch `nodejs-sql` menambahkan runtime **Express + MySQL (`mysql2/promise`)** di samping tetap menjaga kompatibilitas penuh dengan seluruh modul bisnis dan antarmuka WizeHub CIS (`server.js`, `lib/mysqlStore.js`, `lib/gasRuntime.js`, `lib/htmlRenderer.js`, `sql/schema.sql`, `scripts/migrate.js`).
+
+### Instalasi di Server Ubuntu / Debian (Baremetal)
+
+```bash
+# 1. Tarik branch nodejs-sql ke direktori aplikasi
+cd /var/www/wizehub-cis
+git init -b nodejs-sql
+git config --global --add safe.directory /var/www/wizehub-cis
+git remote add origin https://github.com/wildhunterfest/wizehub-customer-information-system.git
+git fetch origin
+git reset --hard origin/nodejs-sql
+
+# 2. Konfigurasi environment & install dependencies produksi
+cp .env.example .env
+# Edit .env: sesuaikan DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, PORT
+npm install --omit=dev
+
+# 3. Buat 16 tabel MySQL + KV_STORE & seed referensi awal
+npm run db:migrate
+
+# 4. Atur permission & jalankan via Supervisor / systemd
+chown -R www-data:www-data /var/www/wizehub-cis
+# Contoh unit tersedia di deploy/supervisor-customer-app.conf.example & deploy/nginx-customer-app.conf.example
+```
+
+### Pengujian Lengkap (GAS Simulator + Node.js/MySQL Suite)
+
+```bash
+npm test
+```

@@ -1,0 +1,12 @@
+[program:customer-app]
+directory=/var/www/CustomerApp
+command=/usr/bin/node /var/www/CustomerApp/server.js
+user=www-data
+autostart=true
+autorestart=true
+stopasgroup=true
+killasgroup=true
+stopsignal=TERM
+stderr_logfile=/var/log/supervisor/customer-app.err.log
+stdout_logfile=/var/log/supervisor/customer-app.out.log
+environment=NODE_ENV="production"
