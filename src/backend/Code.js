@@ -10,8 +10,17 @@ function doGet(e) {
     .setTitle(CONFIG.APP_NAME)
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .addMetaTag("viewport", "width=device-width, initial-scale=1");
-  if (typeof output.setFaviconUrl === "function" && CONFIG.FAVICON_URL) {
-    output.setFaviconUrl(CONFIG.FAVICON_URL);
+  if (typeof output.setFaviconUrl === "function") {
+    var favUrl = "";
+    try {
+      var st = getSettingsMap_();
+      favUrl = clean_(st.FAVICON_URL || CONFIG.FAVICON_URL);
+    } catch (err) {
+      favUrl = clean_(CONFIG.FAVICON_URL);
+    }
+    if (/^https?:\/\/.+/i.test(favUrl)) {
+      try { output.setFaviconUrl(favUrl); } catch (favErr) {}
+    }
   }
   return output;
 }

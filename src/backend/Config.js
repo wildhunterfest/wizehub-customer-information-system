@@ -7,7 +7,7 @@ var CONFIG = {
   SPREADSHEET_ID: "",
   APP_NAME: "WizeHub",
   APP_VERSION: "1.3.0",
-  FAVICON_URL: "https://raw.githubusercontent.com/wildhunterfest/wizehub-customer-information-system/main/assets/wizehub-logo-orange.png",
+  FAVICON_URL: "",
   CACHE_TTL_SECONDS: 300,
   SESSION_TTL_SECONDS: 21600,
   RESERVED_VLANS_DEFAULT: "1,1002,1003,1004,1005",
@@ -306,7 +306,8 @@ var DEFAULT_SETTINGS = [
   ["CLI_SEED_SECONDARY_IMPORTED", "false", "Status apakah snapshot CLI switch sekunder lokal sudah disinkronkan.", "", "SYSTEM"],
   ["RACK_MASTER_SEED_IMPORTED", "false", "Status apakah katalog awal Master DC & Rack sudah disinkronkan.", "", "SYSTEM"],
   ["RACK_MASTER_SEED_VERSION", "", "Versi katalog Master DC & Rack yang terakhir diterapkan.", "", "SYSTEM"],
-  ["STRICT_VLAN_POLICY", "false", "Jika true, switch yang memiliki policy MASTER_VLAN menolak VLAN di luar daftar preset.", "", "SYSTEM"]
+  ["STRICT_VLAN_POLICY", "false", "Jika true, switch yang memiliki policy MASTER_VLAN menolak VLAN di luar daftar preset.", "", "SYSTEM"],
+  ["FAVICON_URL", "", "URL publik gambar PNG untuk ikon tab browser Google Apps Script (misal Google Drive publik berakhiran .png atau &format=png).", "", "SYSTEM"]
 ];
 
 var SHEET_COLUMN_GROUPS = [
