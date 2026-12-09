@@ -14,25 +14,11 @@
     <button class="tab-pill active" id="repTab-customers" onclick="switchReportTab('customers')">Customer Reports</button>
     <button class="tab-pill" id="repTab-interconnections" onclick="switchReportTab('interconnections')">Interconnection Reports</button>
     <button class="tab-pill" id="repTab-quality" onclick="switchReportTab('quality')">Data Quality Reports</button>
-    <button class="tab-pill permission-report-import" id="repTab-import" onclick="switchReportTab('import')">Batch Import (.xlsx / .csv)</button>
+    <button class="tab-pill" id="repTab-import" onclick="switchReportTab('import')">⇵ Import &amp; Export Center</button>
   </div>
 
   <!-- REPORT: CUSTOMERS -->
   <div id="repPanel-customers" class="space-y-4">
-    <div class="card p-5 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/50 border-indigo-200">
-      <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div>
-          <div class="flex flex-wrap items-center gap-2 mb-1">
-            <span class="badge badge-blue">Workbook .xlsx Lengkap</span>
-            <span class="badge badge-green">8 Chart Excel Native</span>
-          </div>
-          <div class="font-display font-bold text-[15px] text-ink">Export Seluruh Data ke Excel (.xlsx) Lengkap dengan Charts</div>
-          <p class="text-[11.5px] text-slate-600 mt-1 max-w-3xl">Mengunduh 1 file Excel terpadu berisi Dashboard KPI (rumus live), 8 grafik analitik interaktif (Data Health, Brand, Tipe Layanan, Bundling Active/Churn/Terminate, Top 10 Klien Rp, Data Center, Mode VLAN, Tren Bulanan), Master Pelanggan 80+ kolom, Rekonsiliasi Bundling, Detail Site, Interkoneksi Local Loop, Inventaris DC &amp; Port, Data Quality Issues, Interaksi, Arsip, dan Audit Logs.</p>
-        </div>
-        <button id="btnExportCompleteExcelCard" class="btn-primary shrink-0 permission-report-export" onclick="exportCompleteExcel('btnExportCompleteExcelCard')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Download Complete Excel (.xlsx)</span></button>
-      </div>
-    </div>
-
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div class="card p-5">
         <div class="icon-box mb-3">▤</div>
@@ -91,46 +77,79 @@
     <div id="repQualityPreview" class="card overflow-hidden"></div>
   </div>
 
-  <!-- BATCH IMPORT (.XLSX / .CSV) WIZARD -->
-  <div id="repPanel-import" class="hidden space-y-4">
+  <!-- IMPORT & EXPORT CENTER (.XLSX / .CSV) -->
+  <div id="repPanel-import" class="hidden space-y-5">
+    <!-- SECTION 1: FORM TEMPLATE & BATCH IMPORT -->
     <div class="card p-5 space-y-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div class="flex flex-wrap items-center gap-2 mb-1">
-            <span class="editorial-pill"><span class="signal-dot"></span>Excel .xlsx &amp; CSV</span>
-            <span class="badge badge-red">Kolom Wajib Ditandai Merah</span>
-            <span class="badge badge-gray">Kolom Opsional Bisa Menyusul</span>
+          <div class="flex flex-wrap items-center gap-2 mb-1.5">
+            <span class="editorial-pill"><span class="signal-dot"></span>Import &amp; Export Center</span>
+            <span class="badge badge-red">Header Merah = Wajib</span>
+            <span class="badge badge-gray">Header Abu = Opsional</span>
           </div>
-          <div class="font-display font-bold text-[16px]">Batch Import Pelanggan (.xlsx / .csv)</div>
-          <div class="text-[11.5px] text-slate-500 mt-0.5">Unduh form Excel (.xlsx) yang dilengkapi sheet <b>Panduan Pengisian</b> (hal penting wajib diisi vs opsional) &amp; <b>Referensi Nilai Valid</b>, isi data secara batch, lalu unggah langsung di sini.</div>
+          <div class="font-display font-bold text-[17px] text-ink">Download Form Import (.xlsx) &amp; Upload Batch</div>
+          <div class="text-[11.5px] text-slate-500 mt-0.5">Pilih jenis form sesuai kebutuhan tim. Setiap file Excel (<code>.xlsx</code>) sudah dilengkapi sheet <b>Panduan Pengisian</b> (wajib vs opsional menyusul) dan sheet <b>Referensi Nilai Valid</b>.</div>
         </div>
         <div class="flex flex-wrap gap-2">
-          <button id="btnDownloadImportTemplateXlsx" class="btn-primary" onclick="downloadImportTemplateXlsx('btnDownloadImportTemplateXlsx')">↓ Download Form Import (.xlsx)</button>
+          <button id="btnDownloadImportTemplateXlsx" class="btn-primary" onclick="downloadImportTemplateXlsx('btnDownloadImportTemplateXlsx')">↓ Download Form Pelanggan (.xlsx)</button>
           <button class="btn-secondary" onclick="downloadImportTemplate()">↓ Template CSV</button>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
-        <div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5">
-          <div class="font-bold text-rose-700 mb-0.5">Wajib Diisi (Penting)</div>
-          <div class="text-slate-600"><code>CUSTOMER_NAME</code>, <code>CUSTOMER_TYPE</code>, <code>CUSTOMER_STATUS</code>, serta minimal <code>PHONE</code> atau <code>EMAIL</code>.</div>
-        </div>
-        <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
-          <div class="font-bold text-slate-800 mb-0.5">Opsional (Bisa Menyusul)</div>
-          <div class="text-slate-600"><code>COMPANY_NAME</code>, <code>CONTACT_PERSON</code>, <code>ADDRESS</code>, <code>CITY</code>, <code>BANDWIDTH</code>, <code>BRAND</code>, <code>SITE_NAME</code>, <code>IP_ADDRESS</code>, dll.</div>
-        </div>
-        <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5">
-          <div class="font-bold text-indigo-700 mb-0.5">Otomatis Aman</div>
-          <div class="text-slate-600">Sheet panduan, baris legend <code>WAJIB/OPSIONAL</code>, dan baris <code>[CONTOH]</code> otomatis diabaikan saat upload <code>.xlsx</code>.</div>
+      <!-- 3-DOMAIN FORM SELECTOR -->
+      <div>
+        <div class="field-label mb-2">1. Pilih Jenis Form / Data yang Akan Diimpor</div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <button type="button" id="importCard-customers" class="import-type-card active" onclick="selectImportFormType('customers')">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="font-display font-bold text-[13.5px] text-ink">♙ Master Pelanggan</span>
+              <span class="badge badge-blue">5 Wajib · 16 Opsional</span>
+            </div>
+            <div class="text-[11px] text-slate-500 leading-relaxed">Input batch pelanggan baru (Corporate, Enterprise, Dedicated, Retail, Local Loop) beserta PIC, kontak, alamat &amp; layanan.</div>
+          </button>
+
+          <button type="button" id="importCard-localloop" class="import-type-card" onclick="selectImportFormType('localloop')">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="font-display font-bold text-[13.5px] text-ink">⇄ Local Loop &amp; Interkoneksi</span>
+              <span class="badge badge-blue">6 Wajib · 12 Opsional</span>
+            </div>
+            <div class="text-[11px] text-slate-500 leading-relaxed">Input batch layanan Metro-E / Local Loop lengkap dengan Data Center, Switch, Port, Mode VLAN, VLAN ID, hingga Ujung Pasangan (B).</div>
+          </button>
+
+          <button type="button" id="importCard-datacenter" class="import-type-card" onclick="selectImportFormType('datacenter')">
+            <div class="flex items-center justify-between gap-2 mb-1">
+              <span class="font-display font-bold text-[13.5px] text-ink">▤ Inventaris Data Center</span>
+              <span class="badge badge-blue">3 Wajib · 19 Opsional</span>
+            </div>
+            <div class="text-[11px] text-slate-500 leading-relaxed">Input batch Data Center, Rack (spesifikasi tipe, ukuran, daya, MMR/NER, tenant), serta Switch &amp; auto-generate port awal.</div>
+          </button>
         </div>
       </div>
 
+      <!-- DYNAMIC SELECTED FORM SUMMARY -->
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+        <div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5">
+          <div class="font-bold text-rose-700 mb-0.5">Wajib Diisi (Penting) — <span id="importSelectedTitle">Master Pelanggan</span></div>
+          <div id="importReqSummary" class="text-slate-600"><code>CUSTOMER_NAME</code>, <code>CUSTOMER_TYPE</code>, <code>CUSTOMER_STATUS</code>, serta minimal <code>PHONE</code> atau <code>EMAIL</code>.</div>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <div class="font-bold text-slate-800 mb-0.5">Opsional (Bisa Menyusul)</div>
+          <div id="importOptSummary" class="text-slate-600"><code>COMPANY_NAME</code>, <code>CONTACT_PERSON</code>, <code>ADDRESS</code>, <code>CITY</code>, <code>BANDWIDTH</code>, <code>BRAND</code>, <code>SITE_NAME</code>, <code>IP_ADDRESS</code>, dll.</div>
+        </div>
+        <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5">
+          <div class="font-bold text-indigo-700 mb-0.5">Otomatis Aman</div>
+          <div id="importSelectedDesc" class="text-slate-600">Sheet panduan, baris legend <code>WAJIB/OPSIONAL</code>, dan baris <code>[CONTOH]</code> otomatis diabaikan saat upload <code>.xlsx</code>.</div>
+        </div>
+      </div>
+
+      <!-- UPLOAD & PREVIEW AREA -->
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
         <div>
-          <label class="field-label" for="csvFileInput">Upload File Excel (.xlsx) atau CSV (.csv)</label>
+          <label class="field-label" for="csvFileInput">2. Upload File Excel (.xlsx) atau CSV (.csv)</label>
           <input type="file" id="csvFileInput" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="field" onchange="handleCsvFileUpload(event)">
         </div>
-        <div class="flex items-center gap-4">
+        <div id="importSkipDupesWrap" class="flex items-center gap-4">
           <label class="flex items-center gap-2 text-[12px] text-slate-700">
             <input type="checkbox" id="importSkipDupes" checked>
             <span>Lewati baris yang terindikasi duplikat</span>
@@ -148,7 +167,7 @@
 
       <div>
         <label class="field-label">Atau tempel isi CSV langsung di sini</label>
-        <textarea id="csvPasteArea" class="field font-mono text-[11px] min-h-[110px]" placeholder="CUSTOMER_NAME,CUSTOMER_TYPE,CUSTOMER_STATUS,PHONE,EMAIL,COMPANY_NAME,CITY&#10;PT Contoh Pelanggan,Corporate,Active,081200000000,pic@contoh.example,PT Contoh Pelanggan,Jakarta"></textarea>
+        <textarea id="csvPasteArea" class="field font-mono text-[11px] min-h-[108px]" placeholder="CUSTOMER_NAME,CUSTOMER_TYPE,CUSTOMER_STATUS,PHONE,EMAIL,COMPANY_NAME,CITY&#10;PT Contoh Pelanggan,Corporate,Active,081200000000,pic@contoh.example,PT Contoh Pelanggan,Jakarta"></textarea>
       </div>
 
       <div class="flex flex-wrap gap-2">
@@ -157,6 +176,72 @@
       </div>
 
       <div id="importPreviewResult" class="hidden space-y-3"></div>
+    </div>
+
+    <!-- SECTION 2: PUSAT EXPORT EXCEL (.XLSX) & CSV -->
+    <div class="card p-5 space-y-4 permission-report-export">
+      <div>
+        <div class="eyebrow mb-1">Export Center</div>
+        <div class="font-display font-bold text-[16px] text-ink">Export Data ke Excel (.xlsx) &amp; CSV</div>
+        <div class="text-[11.5px] text-slate-500 mt-0.5">Unduh workbook lengkap beserta grafik atau pilih workbook Excel terfokus untuk Data Center, Local Loop, maupun Pelanggan.</div>
+      </div>
+
+      <div class="rounded-2xl p-4 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/50 border border-indigo-200">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <span class="badge badge-blue">Workbook .xlsx Lengkap</span>
+              <span class="badge badge-green">8 Chart Excel Native</span>
+            </div>
+            <div class="font-display font-bold text-[14.5px] text-ink">Export Seluruh Data ke Excel (.xlsx) Lengkap dengan Charts</div>
+            <p class="text-[11.5px] text-slate-600 mt-1 max-w-3xl">1 file Excel terpadu berisi Dashboard KPI live, 8 chart analitik, Master Pelanggan 80+ kolom, Rekonsiliasi Bundling, Detail Site, Interkoneksi Local Loop, Inventaris DC &amp; Port, Data Quality Issues, Interaksi, Arsip, dan Audit Logs.</p>
+          </div>
+          <button id="btnExportCompleteExcelCard" class="btn-primary shrink-0 permission-report-export" onclick="exportCompleteExcel('btnExportCompleteExcelCard')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Download Complete Excel (.xlsx)</span></button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 mb-1">
+              <span class="badge badge-blue">2 Sheet .xlsx</span>
+            </div>
+            <div class="font-display font-bold text-[13.5px] text-ink">Export Inventaris Data Center (.xlsx)</div>
+            <p class="text-[11px] text-slate-500 mt-1">Data Center, Rack (spesifikasi lengkap), Switch, Port, VLAN Policy &amp; Interkoneksi aktif.</p>
+          </div>
+          <button id="btnExportFocusedDc" class="btn-secondary w-full" onclick="exportFocusedExcel('datacenter', 'btnExportFocusedDc')">↓ Export Data Center (.xlsx)</button>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 mb-1">
+              <span class="badge badge-blue">2 Sheet .xlsx</span>
+            </div>
+            <div class="font-display font-bold text-[13.5px] text-ink">Export Local Loop &amp; Interkoneksi (.xlsx)</div>
+            <p class="text-[11px] text-slate-500 mt-1">Daftar lengkap sirkuit Local Loop (DC · Rack · Switch · Port · Mode VLAN · VLAN ID) + inventaris DC.</p>
+          </div>
+          <button id="btnExportFocusedLl" class="btn-secondary w-full" onclick="exportFocusedExcel('localloop', 'btnExportFocusedLl')">↓ Export Local Loop (.xlsx)</button>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50 p-4 flex flex-col justify-between gap-3">
+          <div>
+            <div class="flex items-center gap-2 mb-1">
+              <span class="badge badge-blue">3 Sheet .xlsx</span>
+            </div>
+            <div class="font-display font-bold text-[13.5px] text-ink">Export Pelanggan &amp; Bundling (.xlsx)</div>
+            <p class="text-[11px] text-slate-500 mt-1">Master Pelanggan 80+ kolom, Rekonsiliasi Bundling Induk, dan Detail Site Bundling.</p>
+          </div>
+          <button id="btnExportFocusedCust" class="btn-secondary w-full" onclick="exportFocusedExcel('customers', 'btnExportFocusedCust')">↓ Export Pelanggan (.xlsx)</button>
+        </div>
+      </div>
+
+      <div class="pt-1 border-t border-slate-100 flex flex-wrap items-center gap-2">
+        <span class="text-[11px] font-bold text-slate-500 mr-1">Export Cepat CSV:</span>
+        <button class="btn-ghost text-[11px]" onclick="exportReport('customers')">↓ Master Pelanggan CSV</button>
+        <button class="btn-ghost text-[11px]" onclick="exportReport('interconnections')">↓ Interkoneksi Local Loop CSV</button>
+        <button class="btn-ghost text-[11px]" onclick="exportReport('datacenter')">↓ Inventaris Data Center CSV</button>
+        <button class="btn-ghost text-[11px]" onclick="exportReport('quality')">↓ Data Quality Issues CSV</button>
+      </div>
     </div>
   </div>
 </section>

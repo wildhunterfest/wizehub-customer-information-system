@@ -1872,18 +1872,65 @@ var CUSTOMER_IMPORT_TEMPLATE_COLUMNS_ = [
   { key: "NOTES", group: "OPSIONAL", badge: "OPSIONAL", label: "Catatan Tambahan", format: "Teks bebas", example: "Jadwal instalasi menyusul", desc: "Opsional untuk catatan tim Sales/NOC." }
 ];
 
-function buildImportTemplateGuideSheet_() {
+var LOCALLOOP_IMPORT_TEMPLATE_COLUMNS_ = [
+  { key: "CUSTOMER_NAME", group: "WAJIB", badge: "WAJIB", label: "Nama Pelanggan / Perusahaan", format: "Nama perusahaan atau pelanggan (cocok otomatis dengan DB)", example: "PT Contoh Metro Loop", desc: "Wajib diisi. Jika sudah ada di Master Pelanggan, sistem otomatis menautkan ke pelanggan tersebut." },
+  { key: "DATA_CENTER", group: "WAJIB", badge: "WAJIB", label: "Kode Data Center / POP", format: "Kode DC (misal DC-ALPHA, lihat sheet Referensi DC & Switch)", example: "DC-ALPHA", desc: "Wajib diisi. Jika kode DC belum terdaftar, sistem otomatis membuatkan entri DC baru." },
+  { key: "SWITCH_HOSTNAME", group: "WAJIB", badge: "WAJIB", label: "Hostname Switch", format: "Hostname switch tujuan (lihat sheet Referensi DC & Switch)", example: "SW-CORE-DEMO-01", desc: "Wajib diisi agar port dan VLAN terpetakan ke perangkat fisik yang tepat." },
+  { key: "PORT_NAME", group: "WAJIB", badge: "WAJIB", label: "Nama Port Switch", format: "Nama port (misal Ethernet1/12, Te0/12, et-0/0/5, Po1)", example: "Ethernet1/12", desc: "Wajib diisi. Jika port belum ada di switch tersebut, sistem otomatis membuatkan port." },
+  { key: "VLAN_MODE", group: "WAJIB", badge: "WAJIB", label: "Mode VLAN", format: "Access / Trunk / Hybrid / QinQ", example: "Trunk", desc: "Wajib diisi sesuai mode port switch (Access, Trunk, Hybrid, atau QinQ)." },
+  { key: "VLAN_ID", group: "WAJIB", badge: "WAJIB", label: "VLAN ID / S-VLAN", format: "Angka 2–4094 (untuk Trunk boleh multi pisah koma, misal 3010,3011)", example: "3010", desc: "Wajib diisi (atau isi ALLOWED_VLANS untuk mode Trunk/Hybrid). Untuk QinQ isi S-VLAN utama." },
+  { key: "SITE_NAME", group: "OPSIONAL", badge: "OPSIONAL", label: "Nama Site / Cabang", format: "Nama lokasi ujung layanan", example: "POP Jakarta Selatan", desc: "Opsional; membantu membedakan layanan jika satu pelanggan memiliki banyak site Local Loop." },
+  { key: "SERVICE_NAME", group: "OPSIONAL", badge: "OPSIONAL", label: "Nama Layanan", format: "Local Loop / Metro-E / Cross Connect / P2P", example: "Metro-E Local Loop 1 Gbps", desc: "Opsional untuk dokumentasi jenis sirkuit & kapasitas." },
+  { key: "RACK_NAME", group: "OPSIONAL", badge: "OPSIONAL", label: "Nama Rack", format: "Nama rack lokasi switch (jika switch baru)", example: "RACK-A01", desc: "Opsional; jika kosong sistem memakai rack yang sudah tertaut dengan switch." },
+  { key: "ALLOWED_VLANS", group: "OPSIONAL", badge: "OPSIONAL", label: "Allowed VLANs (Trunk/Hybrid)", format: "Daftar VLAN pisah koma/rentang (misal 3010,3011,3012)", example: "3010,3011", desc: "Opsional khusus mode Trunk / Hybrid bila membawa lebih dari satu VLAN." },
+  { key: "PAIR_DATA_CENTER", group: "OPSIONAL", badge: "OPSIONAL", label: "Data Center Pasangan (Ujung B)", format: "Kode DC ujung pasangan (jika P2P antar DC)", example: "DC-BETA", desc: "Opsional untuk sirkuit Local Loop antar 2 Data Center (Endpoint B otomatis dibuat)." },
+  { key: "PAIR_SWITCH", group: "OPSIONAL", badge: "OPSIONAL", label: "Switch Pasangan (Ujung B)", format: "Hostname switch di DC pasangan", example: "SW-CORE-DEMO-02", desc: "Opsional; diisi jika PAIR_DATA_CENTER digunakan." },
+  { key: "PAIR_PORT", group: "OPSIONAL", badge: "OPSIONAL", label: "Port Pasangan (Ujung B)", format: "Nama port di switch pasangan", example: "Ethernet1/18", desc: "Opsional; diisi jika PAIR_SWITCH digunakan." },
+  { key: "BANDWIDTH", group: "OPSIONAL", badge: "OPSIONAL", label: "Bandwidth", format: "Angka + satuan (misal 500 Mbps, 1 Gbps, 10 Gbps)", example: "1 Gbps", desc: "Opsional untuk kapasitas link (otomatis disematkan ke info layanan)." },
+  { key: "BRAND", group: "OPSIONAL", badge: "OPSIONAL", label: "Brand", format: "CIFO / SIMAYA / FORTIVA", example: "CIFO", desc: "Opsional untuk klasifikasi brand layanan." },
+  { key: "IP_ADDRESS", group: "OPSIONAL", badge: "OPSIONAL", label: "IP Address / P2P", format: "IPv4 / subnet (misal 198.51.100.4/30)", example: "198.51.100.4/30", desc: "Opsional; bisa menyusul dilengkapi setelah provisioning." },
+  { key: "SERVICE_STATUS", group: "OPSIONAL", badge: "OPSIONAL", label: "Status Sirkuit", format: "Active / Terminate / Suspended (default Active)", example: "Active", desc: "Opsional; default Active. Isi Terminate jika sirkuit historis sudah putus." },
+  { key: "NOTES", group: "OPSIONAL", badge: "OPSIONAL", label: "Catatan Teknis / Keterangan", format: "Teks bebas (nomor ODF, core, keterangan)", example: "ODF-01 Port 3-4", desc: "Opsional untuk catatan patching / crossconnect tim NOC." }
+];
+
+var DATACENTER_IMPORT_TEMPLATE_COLUMNS_ = [
+  { key: "DC_CODE", group: "WAJIB", badge: "WAJIB", label: "Kode Data Center", format: "Kode unik huruf kapital tanpa spasi (misal DC-ALPHA)", example: "DC-DEMO-BARU", desc: "Wajib diisi. Jika kode sudah ada di database, data DC akan dipakai/diperbarui tanpa duplikat." },
+  { key: "DC_NAME", group: "WAJIB", badge: "WAJIB", label: "Nama Data Center / POP", format: "Nama lengkap gedung / fasilitas Data Center", example: "Demo Facility Jakarta Pusat", desc: "Wajib diisi sebagai nama resmi fasilitas Data Center atau POP." },
+  { key: "RACK_NAME", group: "WAJIB", badge: "WAJIB", label: "Nama Rack", format: "Nama/kode rack unik dalam DC (misal RACK-01, RACK-MMR-A)", example: "RACK-01", desc: "Wajib diisi. Setiap baris mewakili 1 Rack (dan opsional 1 Switch di dalam rack tersebut)." },
+  { key: "DC_LOCATION", group: "OPSIONAL", badge: "OPSIONAL", label: "Lokasi / Kota DC", format: "Alamat singkat atau kota fasilitas DC", example: "Jakarta Selatan", desc: "Opsional; bisa dilengkapi menyusul pada menu Data Center Inventory." },
+  { key: "RACK_LOCATION", group: "OPSIONAL", badge: "OPSIONAL", label: "Lokasi Detail Rack", format: "Lantai / ruang / suite rack (misal Lt. 2 Suite B)", example: "Lt. 2 Ruang Colocation A", desc: "Opsional untuk memudahkan tim lapangan menemukan posisi fisik rack." },
+  { key: "RACK_TYPE", group: "OPSIONAL", badge: "OPSIONAL", label: "Tipe Rack", format: "Closed Rack 42U / Closed Rack 45U / Open Rack / Wallmount", example: "Closed Rack 42U", desc: "Opsional; spesifikasi fisik kabinet rack." },
+  { key: "RACK_SIZE", group: "OPSIONAL", badge: "OPSIONAL", label: "Ukuran / Tinggi Rack", format: "Misal 42 U / 600x1000mm", example: "42 U / 600x1000mm", desc: "Opsional; dimensi fisik rack." },
+  { key: "POWER_CAPACITY", group: "OPSIONAL", badge: "OPSIONAL", label: "Kapasitas Daya", format: "Misal 10 A, 16 A, 2x16 A, 3 kVA", example: "16 A", desc: "Opsional; kapasitas listrik yang dialokasikan pada rack." },
+  { key: "WEIGHT_RACK", group: "OPSIONAL", badge: "OPSIONAL", label: "Berat Kosong Rack", format: "Misal 120 Kg", example: "120 Kg", desc: "Opsional; bobot kabinet." },
+  { key: "WEIGHT_MAX", group: "OPSIONAL", badge: "OPSIONAL", label: "Beban Maksimum", format: "Misal 800 Kg", example: "800 Kg", desc: "Opsional; batas beban maksimum rack." },
+  { key: "TYPE_MMR", group: "OPSIONAL", badge: "OPSIONAL", label: "Tipe MMR / NER", format: "MMR / NER / No", example: "MMR", desc: "Opsional; apakah rack termasuk Meet-Me Room (MMR), NER, atau reguler (No)." },
+  { key: "TENANT", group: "OPSIONAL", badge: "OPSIONAL", label: "Tenant / Pemilik Sewa", format: "Nama pengelola / penyewa rack", example: "Internal Backbone", desc: "Opsional; nama pihak penyewa/pengelola rack." },
+  { key: "SWITCH_HOSTNAME", group: "OPSIONAL", badge: "OPSIONAL", label: "Hostname Switch", format: "Kosongkan jika hanya ingin input DC & Rack saja", example: "SW-ARISTA-DEMO-01", desc: "Opsional. Isi jika ingin sekaligus mendaftarkan perangkat Switch di dalam rack ini." },
+  { key: "SWITCH_VENDOR", group: "OPSIONAL", badge: "OPSIONAL", label: "Vendor Switch", format: "Arista / Ruijie / Juniper / Cisco / Huawei / MikroTik", example: "Arista", desc: "Opsional; diisi jika SWITCH_HOSTNAME diisi." },
+  { key: "SWITCH_MODEL", group: "OPSIONAL", badge: "OPSIONAL", label: "Model Switch", format: "Seri/tipe perangkat (misal DCS-7050S-52-R, RG-S6220-48XS6QXS)", example: "DCS-7050S-52-R", desc: "Opsional; membantu deteksi otomatis layout port fisik." },
+  { key: "MANAGEMENT_IP", group: "OPSIONAL", badge: "OPSIONAL", label: "IP Management Switch", format: "IPv4 management (hanya terlihat oleh Admin/Super Admin)", example: "198.51.100.250", desc: "Opsional; bisa diisi menyusul setelah perangkat terpasang." },
+  { key: "INITIAL_PORT_COUNT", group: "OPSIONAL", badge: "OPSIONAL", label: "Jumlah Port Awal", format: "Angka 0–128 (misal 24, 48, 52) — otomatis generate port", example: "24", desc: "Opsional; jika > 0 pada switch baru, sistem otomatis membuatkan daftar port awal." },
+  { key: "PORT_PREFIX", group: "OPSIONAL", badge: "OPSIONAL", label: "Prefix Nama Port", format: "Misal Ethernet1/, Te0/, et-0/0/, Gi0/", example: "Ethernet1/", desc: "Opsional; default otomatis mengikuti vendor switch." },
+  { key: "PORT_TYPE", group: "OPSIONAL", badge: "OPSIONAL", label: "Kecepatan / Tipe Port", format: "1G SFP / 10G SFP+ / 25G SFP28 / 40G QSFP+ / 100G QSFP28", example: "10G SFP+", desc: "Opsional; tipe transceiver default saat generate port awal." },
+  { key: "UPLINK_PORT_COUNT", group: "OPSIONAL", badge: "OPSIONAL", label: "Jumlah Port Uplink", format: "Angka 0–16 (port terakhir ditandai sebagai Uplink)", example: "2", desc: "Opsional; jumlah port terakhir dari INITIAL_PORT_COUNT yang ditandai role Uplink." },
+  { key: "STATUS", group: "OPSIONAL", badge: "OPSIONAL", label: "Status Operasional", format: "Active / Maintenance / Inactive (default Active)", example: "Active", desc: "Opsional; default Active." },
+  { key: "NOTES", group: "OPSIONAL", badge: "OPSIONAL", label: "Catatan Tambahan", format: "Teks bebas", example: "Rack utama ekspansi Q4", desc: "Opsional untuk catatan tim infrastruktur/NOC." }
+];
+
+function buildGenericImportGuideSheet_(opts) {
+  var cols = opts.columns || [];
   var rows = [];
   var merges = ["A1:F1", "A2:F2", "A4:F4"];
   var rowHeights = { 1: 30, 2: 24, 4: 22 };
 
   rows.push([
-    { v: "PANDUAN PENGISIAN FORM IMPORT BATCH PELANGGAN — WIZEHUB CIS", s: EXCEL_STYLES.TITLE },
+    { v: opts.title, s: EXCEL_STYLES.TITLE },
     { v: "", s: EXCEL_STYLES.TITLE }, { v: "", s: EXCEL_STYLES.TITLE },
     { v: "", s: EXCEL_STYLES.TITLE }, { v: "", s: EXCEL_STYLES.TITLE }, { v: "", s: EXCEL_STYLES.TITLE }
   ]);
   rows.push([
-    { v: "Isi data pelanggan pada sheet 'Form Import Pelanggan', lalu unggah langsung file .xlsx ini di menu Reports -> Batch Import (.xlsx / .csv).", s: EXCEL_STYLES.SUBTITLE },
+    { v: opts.subtitle, s: EXCEL_STYLES.SUBTITLE },
     { v: "", s: EXCEL_STYLES.SUBTITLE }, { v: "", s: EXCEL_STYLES.SUBTITLE },
     { v: "", s: EXCEL_STYLES.SUBTITLE }, { v: "", s: EXCEL_STYLES.SUBTITLE }, { v: "", s: EXCEL_STYLES.SUBTITLE }
   ]);
@@ -1902,7 +1949,7 @@ function buildImportTemplateGuideSheet_() {
     { v: "KETERANGAN & ATURAN VALIDASI", s: EXCEL_STYLES.TH_REQUIRED }
   ]);
 
-  var requiredCols = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group === "WAJIB"; });
+  var requiredCols = cols.filter(function(c) { return c.group === "WAJIB"; });
   requiredCols.forEach(function(col, idx) {
     var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
     rows.push([
@@ -1933,7 +1980,7 @@ function buildImportTemplateGuideSheet_() {
     { v: "KETERANGAN", s: EXCEL_STYLES.TH_OPTIONAL }
   ]);
 
-  var optionalCols = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group !== "WAJIB"; });
+  var optionalCols = cols.filter(function(c) { return c.group !== "WAJIB"; });
   optionalCols.forEach(function(col, idx) {
     var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
     rows.push([
@@ -1956,14 +2003,7 @@ function buildImportTemplateGuideSheet_() {
     { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }
   ]);
 
-  var tips = [
-    ["1. Jangan ubah nama kolom Baris 1", "Pastikan nama kolom pada Baris 1 sheet 'Form Import Pelanggan' tetap utuh agar sistem memetakan data secara otomatis."],
-    ["2. Baris Legend & [CONTOH]", "Baris 2 (penanda WAJIB/OPSIONAL) dan baris yang diawali '[CONTOH]' otomatis dilewati saat upload, namun tetap disarankan menghapus contoh sebelum mengisi."],
-    ["3. Format File Upload", "Anda dapat langsung mengunggah file .xlsx ini tanpa perlu mengubah ke CSV terlebih dahulu. Format .csv juga tetap didukung."],
-    ["4. Pelanggan Tipe Local Loop", "Pelanggan Local Loop dapat diimpor via batch, namun status kelengkapan otomatis ditandai Incomplete sampai detail fisik (DC -> Rack -> Switch -> Port -> VLAN) ditambahkan di menu Interconnections."],
-    ["5. Deteksi Duplikat & Validasi", "Sebelum disimpan ke database, tahap 'Validasi & Preview' menampilkan baris READY, WARNING/DUPLICATE, dan INVALID sehingga data aman dari duplikasi."]
-  ];
-  tips.forEach(function(t, idx) {
+  (opts.tips || []).forEach(function(t, idx) {
     var rNum = rows.length + 1;
     merges.push("B" + rNum + ":F" + rNum);
     var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
@@ -1977,7 +2017,7 @@ function buildImportTemplateGuideSheet_() {
     name: "Panduan Pengisian",
     rows: rows,
     colCount: 6,
-    colWidths: [26, 22, 22, 34, 28, 48],
+    colWidths: [26, 22, 24, 36, 28, 50],
     fixedColWidths: [true, true, true, true, true, true],
     merges: merges,
     rowHeights: rowHeights,
@@ -1985,50 +2025,69 @@ function buildImportTemplateGuideSheet_() {
   };
 }
 
-function buildImportTemplateFormSheet_() {
-  var headersRow = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function(c) {
-    return {
-      v: c.key,
-      s: c.group === "WAJIB" ? EXCEL_STYLES.TH_REQUIRED : EXCEL_STYLES.TH_OPTIONAL
-    };
+function buildGenericImportFormSheet_(sheetName, cols, sampleRows, colWidths) {
+  var headersRow = cols.map(function(c) {
+    return { v: c.key, s: c.group === "WAJIB" ? EXCEL_STYLES.TH_REQUIRED : EXCEL_STYLES.TH_OPTIONAL };
   });
-  var legendRow = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function(c) {
-    return {
-      v: c.badge,
-      s: c.group === "WAJIB" ? EXCEL_STYLES.BADGE_RED : EXCEL_STYLES.BADGE_BLUE
-    };
+  var legendRow = cols.map(function(c) {
+    return { v: c.badge, s: c.group === "WAJIB" ? EXCEL_STYLES.BADGE_RED : EXCEL_STYLES.BADGE_BLUE };
   });
-
-  var sample1 = [
-    "[CONTOH] PT Contoh Nusantara", "Corporate", "Active", "081200000001", "ops@contoh-nusantara.example",
-    "PT Contoh Nusantara Tbk", "Enterprise", "Budi Santoso", "0215550101", "Jl. Contoh Merdeka No. 10",
-    "Jakarta", "DKI Jakarta", "Direct Sales", "", "Dedicated Internet 100 Mbps", "100 Mbps",
-    "CIFO", "Jakarta", "Kantor Pusat", "198.51.100.10/29", "Hapus atau timpa baris contoh ini"
-  ].map(function(v) { return { v: v, s: EXCEL_STYLES.TD }; });
-
-  var sample2 = [
-    "[CONTOH] PT Contoh Metro Loop", "Local Loop", "Active", "081200000002", "noc@contoh-loop.example",
-    "PT Contoh Metro Loop", "ISP / Operator", "Siti Rahma", "", "Jl. Contoh Industri No. 25",
-    "Bandung", "Jawa Barat", "Partner", "", "Local Loop Metro E 1 Gbps", "1 Gbps",
-    "SIMAYA", "Bandung", "Site Cabang Bandung", "", "Detail DC/Switch/Port/VLAN dilengkapi setelah import"
-  ].map(function(v) { return { v: v, s: EXCEL_STYLES.TD_ALT }; });
-
+  var formattedSamples = sampleRows.map(function(arr, idx) {
+    var st = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    return arr.map(function(v) { return { v: v, s: st }; });
+  });
   var blankRows = [];
   for (var i = 0; i < 20; i++) {
     var st = i % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
-    blankRows.push(CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function() { return { v: "", s: st }; }));
+    blankRows.push(cols.map(function() { return { v: "", s: st }; }));
   }
-
   return {
-    name: "Form Import Pelanggan",
-    rows: [headersRow, legendRow, sample1, sample2].concat(blankRows),
-    colCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.length,
-    colWidths: [28, 16, 16, 18, 28, 26, 18, 20, 18, 30, 15, 16, 16, 22, 26, 14, 12, 14, 22, 18, 30],
-    fixedColWidths: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function() { return true; }),
+    name: sheetName,
+    rows: [headersRow, legendRow].concat(formattedSamples, blankRows),
+    colCount: cols.length,
+    colWidths: colWidths,
+    fixedColWidths: cols.map(function() { return true; }),
     rowHeights: { 1: 24, 2: 20 },
     freezeRows: 2,
-    autoFilterRef: "A1:" + colLetter_(CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.length) + "4"
+    autoFilterRef: "A1:" + colLetter_(cols.length) + String(2 + sampleRows.length)
   };
+}
+
+function buildImportTemplateGuideSheet_() {
+  return buildGenericImportGuideSheet_({
+    title: "PANDUAN PENGISIAN FORM IMPORT BATCH PELANGGAN — WIZEHUB CIS",
+    subtitle: "Isi data pelanggan pada sheet 'Form Import Pelanggan', lalu unggah langsung file .xlsx ini di menu Reports -> Import & Export Center.",
+    columns: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_,
+    tips: [
+      ["1. Jangan ubah nama kolom Baris 1", "Pastikan nama kolom pada Baris 1 sheet 'Form Import Pelanggan' tetap utuh agar sistem memetakan data secara otomatis."],
+      ["2. Baris Legend & [CONTOH]", "Baris 2 (penanda WAJIB/OPSIONAL) dan baris yang diawali '[CONTOH]' otomatis dilewati saat upload, namun tetap disarankan menghapus contoh sebelum mengisi."],
+      ["3. Format File Upload", "Anda dapat langsung mengunggah file .xlsx ini tanpa perlu mengubah ke CSV terlebih dahulu. Format .csv juga tetap didukung."],
+      ["4. Pelanggan Tipe Local Loop", "Untuk impor pelanggan Local Loop sekaligus detail DC/Switch/Port/VLAN, gunakan Form Import Local Loop pada menu Import & Export Center."],
+      ["5. Deteksi Duplikat & Validasi", "Sebelum disimpan ke database, tahap 'Validasi & Preview' menampilkan baris READY, WARNING/DUPLICATE, dan INVALID sehingga data aman dari duplikasi."]
+    ]
+  });
+}
+
+function buildImportTemplateFormSheet_() {
+  return buildGenericImportFormSheet_(
+    "Form Import Pelanggan",
+    CUSTOMER_IMPORT_TEMPLATE_COLUMNS_,
+    [
+      [
+        "[CONTOH] PT Contoh Nusantara", "Corporate", "Active", "081200000001", "ops@contoh-nusantara.example",
+        "PT Contoh Nusantara Tbk", "Enterprise", "Budi Santoso", "0215550101", "Jl. Contoh Merdeka No. 10",
+        "Jakarta", "DKI Jakarta", "Direct Sales", "", "Dedicated Internet 100 Mbps", "100 Mbps",
+        "CIFO", "Jakarta", "Kantor Pusat", "198.51.100.10/29", "Hapus atau timpa baris contoh ini"
+      ],
+      [
+        "[CONTOH] PT Contoh Metro Loop", "Local Loop", "Active", "081200000002", "noc@contoh-loop.example",
+        "PT Contoh Metro Loop", "ISP / Operator", "Siti Rahma", "", "Jl. Contoh Industri No. 25",
+        "Bandung", "Jawa Barat", "Partner", "", "Local Loop Metro E 1 Gbps", "1 Gbps",
+        "SIMAYA", "Bandung", "Site Cabang Bandung", "", "Detail DC/Switch/Port/VLAN dilengkapi setelah import"
+      ]
+    ],
+    [28, 16, 16, 18, 28, 26, 18, 20, 18, 30, 15, 16, 16, 22, 26, 14, 12, 14, 22, 18, 30]
+  );
 }
 
 function buildImportTemplateReferencesSheet_() {
@@ -2081,31 +2140,332 @@ function buildImportTemplateReferencesSheet_() {
   };
 }
 
-function apiDownloadCustomerImportTemplate(sessionToken) {
+function buildLocalLoopTemplateGuideSheet_() {
+  return buildGenericImportGuideSheet_({
+    title: "PANDUAN PENGISIAN FORM IMPORT LOCAL LOOP & INTERKONEKSI — WIZEHUB CIS",
+    subtitle: "Isi data layanan Local Loop / Metro-E pada sheet 'Form Import Local Loop', lalu unggah langsung di menu Reports -> Import & Export Center.",
+    columns: LOCALLOOP_IMPORT_TEMPLATE_COLUMNS_,
+    tips: [
+      ["1. Pilih Jenis Form Local Loop", "Saat mengunggah file .xlsx ini di Import & Export Center, pastikan kartu 'Local Loop & Interkoneksi' sedang dipilih."],
+      ["2. Penautan Otomatis ke DB", "Jika CUSTOMER_NAME sudah ada di Master Pelanggan, interkoneksi akan otomatis tertaut tanpa menggandakan pelanggan."],
+      ["3. Mode VLAN & Multi-VLAN", "Gunakan Access (1 VLAN), Trunk / Hybrid (isi daftar VLAN dipisah koma pada VLAN_ID atau ALLOWED_VLANS), atau QinQ (isi S-VLAN pada VLAN_ID)."],
+      ["4. Sirkuit P2P Antar Data Center", "Isi PAIR_DATA_CENTER, PAIR_SWITCH, dan PAIR_PORT bila ingin sekaligus mencatat ujung pasangan (Endpoint B) secara otomatis."],
+      ["5. Baris Legend & [CONTOH]", "Baris 2 penanda WAJIB/OPSIONAL dan baris yang diawali '[CONTOH]' otomatis dilewati saat validasi & import."]
+    ]
+  });
+}
+
+function buildLocalLoopTemplateFormSheet_() {
+  return buildGenericImportFormSheet_(
+    "Form Import Local Loop",
+    LOCALLOOP_IMPORT_TEMPLATE_COLUMNS_,
+    [
+      [
+        "[CONTOH] PT Contoh Metro Loop", "DC-ALPHA", "SW-CORE-DEMO-01", "Ethernet1/12", "Trunk", "3010",
+        "Site Jakarta Selatan", "Local Loop Metro-E 1 Gbps", "RACK-A01", "3010,3011",
+        "DC-BETA", "SW-CORE-DEMO-02", "Ethernet1/18", "1 Gbps", "CIFO", "198.51.100.4/30", "Active", "Contoh P2P Trunk 2 ujung"
+      ],
+      [
+        "[CONTOH] PT Contoh Access Fiber", "DC-ALPHA", "SW-CORE-DEMO-01", "Ethernet1/14", "QinQ", "3917",
+        "POP Bandung", "Local Loop QinQ 500 Mbps", "RACK-A01", "",
+        "", "", "", "500 Mbps", "SIMAYA", "", "Active", "Contoh QinQ 1 ujung (pasangan kosong)"
+      ]
+    ],
+    [28, 16, 22, 16, 13, 14, 22, 26, 16, 18, 18, 22, 16, 13, 12, 18, 14, 28]
+  );
+}
+
+function buildLocalLoopTemplateReferencesSheet_() {
+  var rows = [];
+  rows.push([
+    { v: "KATEGORI", s: EXCEL_STYLES.TH },
+    { v: "KODE / NILAI VALID", s: EXCEL_STYLES.TH },
+    { v: "DETAIL / NAMA", s: EXCEL_STYLES.TH },
+    { v: "STATUS / INFO", s: EXCEL_STYLES.TH }
+  ]);
+
+  var vlanModes = [
+    ["Access", "1 VLAN tunggal (untagged ke sisi pelanggan)", "Aktif"],
+    ["Trunk", "Multi-VLAN tagged (isi daftar di VLAN_ID / ALLOWED_VLANS)", "Aktif"],
+    ["Hybrid", "Kombinasi untagged + tagged (tergantung dukungan switch)", "Aktif"],
+    ["QinQ", "802.1ad Double-Tagging (isi S-VLAN di kolom VLAN_ID)", "Aktif"]
+  ];
+  vlanModes.forEach(function(vm, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: "VLAN_MODE", s: EXCEL_STYLES.BADGE_RED },
+      { v: vm[0], s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: vm[1], s: td },
+      { v: vm[2], s: EXCEL_STYLES.BADGE_GREEN }
+    ]);
+  });
+
+  var dcs = readObjects_(DB.DC);
+  var dcMap = {};
+  dcs.forEach(function(d, idx) {
+    dcMap[clean_(d.DC_ID)] = d;
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: "DATA_CENTER", s: EXCEL_STYLES.BADGE_BLUE },
+      { v: clean_(d.DC_CODE), s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: clean_(d.DC_NAME) + (clean_(d.LOCATION) ? " — " + clean_(d.LOCATION) : ""), s: td },
+      { v: clean_(d.STATUS) || "Active", s: td }
+    ]);
+  });
+
+  var rackMap = {};
+  readObjects_(DB.RACK).forEach(function(r) { rackMap[clean_(r.RACK_ID)] = r; });
+  readObjects_(DB.SWITCH).forEach(function(sw, idx) {
+    var rk = rackMap[clean_(sw.RACK_ID)] || {};
+    var dc = dcMap[clean_(rk.DC_ID)] || {};
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: "SWITCH_HOSTNAME", s: EXCEL_STYLES.BADGE_AMBER },
+      { v: clean_(sw.HOSTNAME), s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: [clean_(sw.VENDOR), clean_(sw.MODEL)].filter(Boolean).join(" ") || "Switch", s: td },
+      { v: [clean_(dc.DC_CODE), clean_(rk.RACK_NAME)].filter(Boolean).join(" / ") || clean_(sw.STATUS), s: td }
+    ]);
+  });
+
+  return {
+    name: "Referensi DC & Switch",
+    rows: rows,
+    colCount: 4,
+    colWidths: [22, 28, 42, 26],
+    fixedColWidths: [true, true, true, true],
+    freezeRows: 1
+  };
+}
+
+function buildDataCenterTemplateGuideSheet_() {
+  return buildGenericImportGuideSheet_({
+    title: "PANDUAN PENGISIAN FORM IMPORT INVENTARIS DATA CENTER — WIZEHUB CIS",
+    subtitle: "Isi data Data Center, Rack, dan Switch pada sheet 'Form Import Data Center', lalu unggah langsung di menu Reports -> Import & Export Center.",
+    columns: DATACENTER_IMPORT_TEMPLATE_COLUMNS_,
+    tips: [
+      ["1. Pilih Jenis Form Data Center", "Saat mengunggah file .xlsx ini di Import & Export Center, pastikan kartu 'Inventaris Data Center' sedang dipilih."],
+      ["2. Tambah DC & Rack Tanpa Switch", "Jika hanya ingin mendaftarkan DC atau Rack baru tanpa perangkat Switch, cukup kosongkan kolom SWITCH_HOSTNAME hingga UPLINK_PORT_COUNT."],
+      ["3. Generate Port Switch Otomatis", "Jika mengisi SWITCH_HOSTNAME dan INITIAL_PORT_COUNT (misal 24 atau 48), sistem otomatis membuatkan seluruh port beserta port Uplink-nya."],
+      ["4. Aman Terhadap Data Eksisting", "Jika DC_CODE, RACK_NAME, atau SWITCH_HOSTNAME sudah ada, sistem memperbarui spesifikasi tanpa menghapus interkoneksi aktif."],
+      ["5. Baris Legend & [CONTOH]", "Baris 2 penanda WAJIB/OPSIONAL dan baris yang diawali '[CONTOH]' otomatis dilewati saat validasi & import."]
+    ]
+  });
+}
+
+function buildDataCenterTemplateFormSheet_() {
+  return buildGenericImportFormSheet_(
+    "Form Import Data Center",
+    DATACENTER_IMPORT_TEMPLATE_COLUMNS_,
+    [
+      [
+        "[CONTOH] DC-DEMO-BARU", "Demo Data Center Jakarta", "RACK-01", "Jakarta Selatan", "Lt. 2 Ruang Colocation A",
+        "Closed Rack 42U", "42 U / 600x1000mm", "16 A", "120 Kg", "800 Kg", "MMR", "Internal Backbone",
+        "SW-ARISTA-DEMO-01", "Arista", "DCS-7050S-52-R", "198.51.100.250", "24", "Ethernet1/", "10G SFP+", "2", "Active",
+        "Contoh lengkapi DC + Rack + Switch + 24 Port"
+      ],
+      [
+        "[CONTOH] DC-DEMO-BARU", "Demo Data Center Jakarta", "RACK-02", "Jakarta Selatan", "Lt. 2 Ruang Colocation B",
+        "Closed Rack 45U", "45 U / 600x1200mm", "10 A", "140 Kg", "1000 Kg", "No", "Colocation Expansion",
+        "", "", "", "", "", "", "", "", "Active",
+        "Contoh tambah Rack baru saja tanpa Switch"
+      ]
+    ],
+    [22, 26, 16, 18, 24, 18, 18, 14, 12, 12, 12, 20, 22, 14, 20, 18, 16, 14, 14, 16, 12, 30]
+  );
+}
+
+function buildDataCenterTemplateReferencesSheet_() {
+  var rows = [];
+  rows.push([
+    { v: "KATEGORI", s: EXCEL_STYLES.TH },
+    { v: "NILAI VALID", s: EXCEL_STYLES.TH },
+    { v: "KETERANGAN", s: EXCEL_STYLES.TH }
+  ]);
+
+  var statics = [
+    ["STATUS", "Active", "Operasional aktif"],
+    ["STATUS", "Maintenance", "Sedang perawatan / migrasi"],
+    ["STATUS", "Inactive", "Tidak aktif / decommissioned"],
+    ["TYPE_MMR", "MMR", "Meet-Me Room"],
+    ["TYPE_MMR", "NER", "Network Equipment Room"],
+    ["TYPE_MMR", "No", "Rack reguler non-MMR"],
+    ["PORT_TYPE", "1G SFP", "Transceiver 1 Gbps SFP / RJ45"],
+    ["PORT_TYPE", "10G SFP+", "Transceiver 10 Gbps SFP+"],
+    ["PORT_TYPE", "25G SFP28", "Transceiver 25 Gbps SFP28"],
+    ["PORT_TYPE", "40G QSFP+", "Transceiver 40 Gbps QSFP+"],
+    ["PORT_TYPE", "100G QSFP28", "Transceiver 100 Gbps QSFP28"],
+    ["SWITCH_VENDOR", "Arista", "Prefix default: Ethernet1/"],
+    ["SWITCH_VENDOR", "Ruijie", "Prefix default: Te0/"],
+    ["SWITCH_VENDOR", "Juniper", "Prefix default: et-0/0/"],
+    ["SWITCH_VENDOR", "Cisco", "Prefix default: Gi0/ atau Te1/0/"],
+    ["SWITCH_VENDOR", "Huawei", "Prefix default: 10GE1/0/"],
+    ["SWITCH_VENDOR", "MikroTik", "Prefix default: sfp-sfpplus"]
+  ];
+  statics.forEach(function(item, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: item[0], s: EXCEL_STYLES.BADGE_BLUE },
+      { v: item[1], s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: item[2], s: td }
+    ]);
+  });
+
+  readObjects_(DB.DC).forEach(function(d, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: "EXISTING_DC_CODE", s: EXCEL_STYLES.BADGE_GREEN },
+      { v: clean_(d.DC_CODE), s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: clean_(d.DC_NAME) + (clean_(d.LOCATION) ? " (" + clean_(d.LOCATION) + ")" : ""), s: td }
+    ]);
+  });
+
+  return {
+    name: "Referensi DC & Vendor",
+    rows: rows,
+    colCount: 3,
+    colWidths: [24, 28, 46],
+    fixedColWidths: [true, true, true],
+    freezeRows: 1
+  };
+}
+
+function apiDownloadImportTemplate(sessionToken, templateType) {
   var auth = requireAuth_(sessionToken, "");
-  if (!auth.permissions["report:import"] && !auth.permissions["customer:create"]) {
-    throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import batch.");
+  var kind = clean_(templateType).toLowerCase() || "customers";
+  if (kind !== "customers" && kind !== "localloop" && kind !== "datacenter") {
+    throw new Error("Jenis form import tidak dikenali: " + kind + " (gunakan customers, localloop, atau datacenter).");
   }
 
-  var sheetsSpec = [
-    buildImportTemplateGuideSheet_(),
-    buildImportTemplateFormSheet_(),
-    buildImportTemplateReferencesSheet_()
-  ];
-  var base64Content = buildXlsxBase64_(sheetsSpec, []);
-  var today = formatDateIsoLocal_(new Date()) || "template";
-  var filename = "WizeHub-Form-Import-Pelanggan-" + today + ".xlsx";
+  if (kind === "customers" && !auth.permissions["report:import"] && !auth.permissions["customer:create"]) {
+    throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import pelanggan.");
+  }
+  if (kind === "localloop" && !auth.permissions["report:import"] && !auth.permissions["interconnection:manage"]) {
+    throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import Local Loop.");
+  }
+  if (kind === "datacenter" && !auth.permissions["report:import"] && !auth.permissions["master:manage"]) {
+    throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import Data Center.");
+  }
 
-  logAction_(auth.actor, "EXPORT", "IMPORT_TEMPLATE", "XLSX", "Mengunduh form template import batch pelanggan (.xlsx).");
+  var today = formatDateIsoLocal_(new Date()) || "template";
+  var sheetsSpec;
+  var cols;
+  var filename;
+  var label;
+
+  if (kind === "localloop") {
+    cols = LOCALLOOP_IMPORT_TEMPLATE_COLUMNS_;
+    sheetsSpec = [
+      buildLocalLoopTemplateGuideSheet_(),
+      buildLocalLoopTemplateFormSheet_(),
+      buildLocalLoopTemplateReferencesSheet_()
+    ];
+    filename = "WizeHub-Form-Import-LocalLoop-" + today + ".xlsx";
+    label = "Local Loop & Interkoneksi";
+  } else if (kind === "datacenter") {
+    cols = DATACENTER_IMPORT_TEMPLATE_COLUMNS_;
+    sheetsSpec = [
+      buildDataCenterTemplateGuideSheet_(),
+      buildDataCenterTemplateFormSheet_(),
+      buildDataCenterTemplateReferencesSheet_()
+    ];
+    filename = "WizeHub-Form-Import-DataCenter-" + today + ".xlsx";
+    label = "Inventaris Data Center";
+  } else {
+    cols = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_;
+    sheetsSpec = [
+      buildImportTemplateGuideSheet_(),
+      buildImportTemplateFormSheet_(),
+      buildImportTemplateReferencesSheet_()
+    ];
+    filename = "WizeHub-Form-Import-Pelanggan-" + today + ".xlsx";
+    label = "Pelanggan";
+  }
+
+  var base64Content = buildXlsxBase64_(sheetsSpec, []);
+  logAction_(auth.actor, "EXPORT", "IMPORT_TEMPLATE", kind.toUpperCase(), "Mengunduh form template import batch " + label + " (.xlsx).");
 
   return {
     success: true,
+    templateType: kind,
+    templateLabel: label,
     filename: filename,
     mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     base64Content: base64Content,
     sheetCount: sheetsSpec.length,
-    columnCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.length,
-    requiredCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group === "WAJIB"; }).length,
-    optionalCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group !== "WAJIB"; }).length
+    columnCount: cols.length,
+    requiredCount: cols.filter(function(c) { return c.group === "WAJIB"; }).length,
+    optionalCount: cols.filter(function(c) { return c.group !== "WAJIB"; }).length
+  };
+}
+
+function apiDownloadCustomerImportTemplate(sessionToken) {
+  return apiDownloadImportTemplate(sessionToken, "customers");
+}
+
+function apiExportFocusedExcel(sessionToken, exportType) {
+  var auth = requireAuth_(sessionToken, "report:export");
+  var kind = clean_(exportType).toLowerCase() || "datacenter";
+  if (kind !== "datacenter" && kind !== "localloop" && kind !== "customers") {
+    throw new Error("Jenis export Excel tidak dikenali: " + kind);
+  }
+
+  var today = formatDateIsoLocal_(new Date()) || "export";
+  var sheetsSpec = [];
+  var filename = "";
+  var rowCount = 0;
+
+  if (kind === "datacenter" || kind === "localloop") {
+    var inventory = apiGetInventoryOverview(sessionToken);
+    var connections = apiGetInterconnections(sessionToken, {});
+    var invSheet = buildDcInventorySheet_(inventory);
+    var connHeaders = [
+      "INTERCONNECTION_ID", "CUSTOMER_ID", "CUSTOMER_NAME", "COMPANY_NAME",
+      "DC_CODE", "DATA_CENTER_ID", "RACK_NAME", "SWITCH_HOSTNAME", "PORT_NAME",
+      "VLAN_MODE", "VLAN_ID", "NATIVE_VLAN", "ALLOWED_VLANS",
+      "KETERANGAN_DATA_CENTER", "CONNECTION_STATUS", "INTERCONNECTION_NOTES", "CREATED_AT"
+    ];
+    var connSheet = buildGenericDataSheet_(
+      "Interkoneksi Local Loop",
+      connHeaders,
+      connections,
+      { VLAN_MODE: true, CONNECTION_STATUS: true },
+      { CREATED_AT: true },
+      true
+    );
+    sheetsSpec = kind === "datacenter"
+      ? [invSheet.sheetModel, connSheet.sheetModel]
+      : [connSheet.sheetModel, invSheet.sheetModel];
+    filename = kind === "datacenter"
+      ? "WizeHub-DataCenter-Inventory-" + today + ".xlsx"
+      : "WizeHub-LocalLoop-Interconnections-" + today + ".xlsx";
+    rowCount = (invSheet.meta.rowCount || 0) + connections.length;
+  } else {
+    var canViewInternalNotes = !!auth.permissions["internal_note:view"];
+    var activeCustomers = readObjects_(DB.CUSTOMERS).filter(function(c) {
+      return !isTrue_(c.IS_DELETED) && canUserAccessCustomer_(auth, c);
+    });
+    var recon = apiGetReconciliationOverview(sessionToken, { clientMode: "bundling" });
+    var connsByCust = buildCustomerConnSummaryMap_();
+    var siteStatsByCust = buildSiteStatsMap_();
+    var custSheet = buildMasterCustomersSheet_(activeCustomers, connsByCust, siteStatsByCust, canViewInternalNotes);
+    var reconSheet = buildReconciliationSheet_(recon.clients || []);
+    var siteSheet = buildSitesDetailSheet_(recon.sites || []);
+    sheetsSpec = [custSheet.sheetModel, reconSheet.sheetModel, siteSheet.sheetModel];
+    filename = "WizeHub-Customers-Bundling-" + today + ".xlsx";
+    rowCount = activeCustomers.length;
+  }
+
+  var base64Content = buildXlsxBase64_(sheetsSpec, []);
+  logAction_(auth.actor, "EXPORT", "REPORT", "EXCEL_" + kind.toUpperCase(),
+    "Mengekspor workbook Excel " + kind + " (" + sheetsSpec.length + " sheet, " + rowCount + " baris).");
+
+  return {
+    success: true,
+    exportType: kind,
+    filename: filename,
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    base64Content: base64Content,
+    sheetCount: sheetsSpec.length,
+    rowCount: rowCount
   };
 }

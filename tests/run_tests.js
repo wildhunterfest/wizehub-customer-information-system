@@ -264,6 +264,7 @@ function createGasSandbox() {
       createTemplateFromFile: () => ({
         evaluate: () => ({
           setTitle() { return this; },
+          setFaviconUrl() { return this; },
           setXFrameOptionsMode() { return this; },
           addMetaTag() { return this; }
         })
@@ -1360,14 +1361,22 @@ function runTests() {
   assert.ok(!allHtml.includes('Akses Tanpa Password') && !allHtml.includes('operatorSwitchModal'), 'Passwordless operator switch modal must not remain active');
   assert.ok(jsFns.has('submitLogin') && jsFns.has('submitBootstrap') && jsFns.has('submitChangePassword') && jsFns.has('logoutAction'));
 
-  // Verify Dark Mode, Editorial Typography & Batch XLSX Import UI bindings
-  ['themeToggleBtn', 'authThemeToggleBtn', 'btnDownloadImportTemplateXlsx', 'btnCustDownloadImportXlsx', 'xlsxImportFileChip', 'xlsxImportFileName'].forEach(domId => {
-    assert.ok(ids.has(domId), 'Batch XLSX / Dark Mode DOM ID missing: ' + domId);
+  // Verify Dark Mode, Editorial Typography, Network Vector Background, Orange Logo/Favicon & Import/Export Center UI bindings
+  [
+    'appFavicon', 'themeToggleBtn', 'authThemeToggleBtn',
+    'importCard-customers', 'importCard-localloop', 'importCard-datacenter',
+    'btnDownloadImportTemplateXlsx', 'btnExportFocusedDc', 'btnExportFocusedLl', 'btnExportFocusedCust',
+    'xlsxImportFileChip', 'xlsxImportFileName', 'importSelectedTitle', 'importReqSummary', 'importOptSummary', 'importSkipDupesWrap'
+  ].forEach(domId => {
+    assert.ok(ids.has(domId), 'Import/Export Center / Theme DOM ID missing: ' + domId);
   });
-  assert.ok(jsFns.has('toggleThemeMode') && jsFns.has('applyThemeMode') && jsFns.has('downloadImportTemplateXlsx') && jsFns.has('clearUploadedImportFile'));
+  assert.ok(allHtml.includes('openReportSub(\'import\')') && allHtml.includes('Import &amp; Export Center'), 'Reports sidebar must expose Import & Export Center item');
+  assert.ok(jsFns.has('toggleThemeMode') && jsFns.has('applyThemeMode') && jsFns.has('selectImportFormType') && jsFns.has('downloadImportTemplateXlsx') && jsFns.has('exportFocusedExcel') && jsFns.has('clearUploadedImportFile'));
+  assert.ok(fs.existsSync(path.join(ROOT, 'assets/wizehub-logo-orange.png')), 'Orange WizeHub PNG asset must exist for favicon');
   const stylesHtml = fs.readFileSync(path.join(srcDir, 'frontend/Styles.html'), 'utf8');
   assert.ok(stylesHtml.includes('Bricolage Grotesque') && stylesHtml.includes('Plus Jakarta Sans'), 'Editorial grotesque typography must be loaded in Styles.html');
   assert.ok(stylesHtml.includes('html[data-theme="dark"]') && stylesHtml.includes("localStorage.getItem('cis_theme')"), 'Dark mode theme CSS & zero-flash init must exist in Styles.html');
+  assert.ok(stylesHtml.includes('--net-bg-svg') && stylesHtml.includes('import-type-card'), 'Subtle network vector background & import type selector styles must exist in Styles.html');
 
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
@@ -3007,6 +3016,126 @@ function runTests() {
   const cDua = importedCusts.find(c => c.CUSTOMER_NAME === 'PT Batch Dummy Dua');
   assert.ok(cSatu && cSatu.BANDWIDTH === '200 Mbps' && cSatu.BRAND === 'CIFO' && cSatu.SITE_NAME === 'Site Alpha' && cSatu.IP_ADDRESS === '198.51.100.10');
   assert.ok(cDua && cDua.EMAIL === 'noc@batchdua.example' && cDua.CUSTOMER_SOURCE === 'Import Excel');
+
+  console.log('24. Testing Multi-Domain XLSX Forms (Data Center & Local Loop), Round-Trip Imports & Focused Exports...');
+  // 24a. Download Local Loop & Data Center .xlsx templates and verify 3-sheet guide structure + RBAC
+  const llTpl = impBox.apiDownloadImportTemplate(impTok, 'localloop');
+  assert.strictEqual(llTpl.success, true);
+  assert.strictEqual(llTpl.sheetCount, 3);
+  assert.strictEqual(llTpl.requiredCount, 6);
+  assert.strictEqual(llTpl.optionalCount, 12);
+  const llTplFiles = unzipAndVerifyXlsx(llTpl.base64Content);
+  assert.ok(llTplFiles['xl/workbook.xml'].includes('name="Panduan Pengisian"'));
+  assert.ok(llTplFiles['xl/workbook.xml'].includes('name="Form Import Local Loop"'));
+  assert.ok(llTplFiles['xl/workbook.xml'].includes('name="Referensi DC &amp; Switch"'));
+  assert.throws(() => impBox.apiDownloadImportTemplate(viewerImpLogin.sessionToken, 'localloop'), /Akses ditolak|izin/i);
+
+  const dcTpl = impBox.apiDownloadImportTemplate(impTok, 'datacenter');
+  assert.strictEqual(dcTpl.success, true);
+  assert.strictEqual(dcTpl.sheetCount, 3);
+  assert.strictEqual(dcTpl.requiredCount, 3);
+  assert.strictEqual(dcTpl.optionalCount, 19);
+  const dcTplFiles = unzipAndVerifyXlsx(dcTpl.base64Content);
+  assert.ok(dcTplFiles['xl/workbook.xml'].includes('name="Panduan Pengisian"'));
+  assert.ok(dcTplFiles['xl/workbook.xml'].includes('name="Form Import Data Center"'));
+  assert.ok(dcTplFiles['xl/workbook.xml'].includes('name="Referensi DC &amp; Vendor"'));
+  assert.throws(() => impBox.apiDownloadImportTemplate(viewerImpLogin.sessionToken, 'datacenter'), /Akses ditolak|izin/i);
+
+  // 24b. Round-trip Data Center .xlsx batch import (DC + Rack specs + Switch + auto-generated Ports + Rack-only row + Invalid row)
+  const dcImportXlsx = impBox.buildXlsxBase64_([
+    { name: 'Panduan Pengisian', rows: [['PANDUAN']], colCount: 1 },
+    {
+      name: 'Form Import Data Center',
+      rows: [
+        ['DC_CODE', 'DC_NAME', 'RACK_NAME', 'DC_LOCATION', 'RACK_LOCATION', 'RACK_TYPE', 'POWER_CAPACITY', 'TYPE_MMR', 'TENANT', 'SWITCH_HOSTNAME', 'SWITCH_VENDOR', 'SWITCH_MODEL', 'MANAGEMENT_IP', 'INITIAL_PORT_COUNT', 'PORT_PREFIX', 'PORT_TYPE', 'UPLINK_PORT_COUNT', 'STATUS'],
+        ['WAJIB', 'WAJIB', 'WAJIB', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL'],
+        ['[CONTOH] DC-SKIP', 'Skip Facility', 'RACK-SKIP', 'Jakarta', 'Lt 1', 'Closed 42U', '10 A', 'No', 'Skip', '', '', '', '', '', '', '', '', 'Active'],
+        ['DC-BATCH-01', 'Demo Batch Facility 01', 'RACK-B01', 'Jakarta Pusat', 'Lt. 3 Hall A', 'Closed Rack 42U', '16 A', 'MMR', 'Internal Core', 'SW-BATCH-ARISTA-01', 'Arista', 'DCS-7050S-52-R', '198.51.100.77', '8', 'Ethernet1/', '10G SFP+', '2', 'Active'],
+        ['DC-BATCH-01', 'Demo Batch Facility 01', 'RACK-B02', 'Jakarta Pusat', 'Lt. 3 Hall B', 'Closed Rack 45U', '10 A', 'NER', 'Expansion', '', '', '', '', '', '', '', '', 'Active'],
+        ['DC-BATCH-ERR', 'Missing Rack DC', '', 'Bandung', '', '', '', '', '', '', '', '', '', '', '', '', '', 'Active']
+      ],
+      colCount: 18
+    }
+  ], []);
+
+  const prevDc = impBox.apiPreviewBatchImport(impTok, 'datacenter', { xlsxBase64: dcImportXlsx, fileName: 'dc-batch.xlsx' });
+  assert.strictEqual(prevDc.importType, 'datacenter');
+  assert.strictEqual(prevDc.sourceFormat, 'XLSX');
+  assert.strictEqual(prevDc.skippedTemplateRows, 2);
+  assert.strictEqual(prevDc.totalRows, 3);
+  assert.strictEqual(prevDc.readyCount, 2);
+  assert.strictEqual(prevDc.invalidCount, 1);
+
+  const commitDc = impBox.apiCommitBatchImport(impTok, 'datacenter', { xlsxBase64: dcImportXlsx, fileName: 'dc-batch.xlsx' }, true);
+  assert.strictEqual(commitDc.success, true);
+  assert.strictEqual(commitDc.dcsCreated, 1);
+  assert.strictEqual(commitDc.racksCreated, 2);
+  assert.strictEqual(commitDc.switchesCreated, 1);
+  assert.strictEqual(commitDc.portsCreated, 8);
+  assert.strictEqual(commitDc.skippedCount, 1);
+
+  const postDcInv = impBox.apiGetInventoryOverview(impTok);
+  assert.ok(postDcInv.racks.some(r => r.RACK_NAME === 'RACK-B01' && r.POWER_CAPACITY === '16 A' && r.TYPE_MMR === 'MMR'));
+  assert.ok(postDcInv.racks.some(r => r.RACK_NAME === 'RACK-B02' && r.TYPE_MMR === 'NER'));
+  const batchSw = postDcInv.switches.find(s => s.HOSTNAME === 'SW-BATCH-ARISTA-01');
+  assert.ok(batchSw && batchSw.MANAGEMENT_IP === '198.51.100.77');
+  const batchSwPorts = postDcInv.ports.filter(p => p.SWITCH_ID === batchSw.SWITCH_ID);
+  assert.strictEqual(batchSwPorts.length, 8);
+  assert.strictEqual(batchSwPorts.filter(p => p.PORT_ROLE === 'Uplink').length, 2);
+
+  // 24c. Round-trip Local Loop .xlsx batch import (paired DC Trunk + invalid mode rejection)
+  const llImportXlsx = impBox.buildXlsxBase64_([
+    { name: 'Panduan Pengisian', rows: [['PANDUAN']], colCount: 1 },
+    {
+      name: 'Form Import Local Loop',
+      rows: [
+        ['CUSTOMER_NAME', 'DATA_CENTER', 'SWITCH_HOSTNAME', 'PORT_NAME', 'VLAN_MODE', 'VLAN_ID', 'SITE_NAME', 'SERVICE_NAME', 'ALLOWED_VLANS', 'PAIR_DATA_CENTER', 'PAIR_SWITCH', 'PAIR_PORT', 'BANDWIDTH', 'NOTES'],
+        ['WAJIB', 'WAJIB', 'WAJIB', 'WAJIB', 'WAJIB', 'WAJIB', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL'],
+        ['[CONTOH] PT Skip Loop', 'DC-BATCH-01', 'SW-BATCH-ARISTA-01', 'Ethernet1/1', 'Access', '3001', 'Skip', 'Local Loop', '', '', '', '', '1G', 'Skip'],
+        ['PT Batch Metro Loop Dummy', 'DC-BATCH-01', 'SW-BATCH-ARISTA-01', 'Ethernet1/2', 'Trunk', '3110', 'Site Jakarta', 'Metro-E Local Loop', '3110,3111', 'DC-BATCH-02', 'SW-BATCH-PEER-02', 'Ethernet1/4', '1 Gbps', 'Batch LL P2P'],
+        ['PT Invalid Mode Dummy', 'DC-BATCH-01', 'SW-BATCH-ARISTA-01', 'Ethernet1/3', 'BGP_INVALID', '3120', '', '', '', '', '', '', '', '']
+      ],
+      colCount: 14
+    }
+  ], []);
+
+  const prevLl = impBox.apiPreviewBatchImport(impTok, 'localloop', { xlsxBase64: llImportXlsx, fileName: 'll-batch.xlsx' });
+  assert.strictEqual(prevLl.importType, 'localloop');
+  assert.strictEqual(prevLl.sourceFormat, 'XLSX');
+  assert.strictEqual(prevLl.skippedTemplateRows, 2);
+  assert.strictEqual(prevLl.totalRows, 2);
+  assert.strictEqual(prevLl.readyCount, 1);
+  assert.strictEqual(prevLl.invalidCount, 1);
+
+  const commitLl = impBox.apiCommitBatchImport(impTok, 'localloop', { xlsxBase64: llImportXlsx, fileName: 'll-batch.xlsx' }, true);
+  assert.strictEqual(commitLl.success, true);
+  assert.strictEqual(commitLl.connectionsCreated, 2, 'Paired Local Loop row must create both A and B endpoint interconnections');
+  assert.strictEqual(commitLl.skippedCount, 1);
+
+  // 24d. Focused Excel exports (.xlsx) & Data Center CSV export + Staff Mgmt IP masking
+  const expDcXlsx = impBox.apiExportFocusedExcel(impTok, 'datacenter');
+  assert.strictEqual(expDcXlsx.success, true);
+  assert.strictEqual(expDcXlsx.sheetCount, 2);
+  const expDcFiles = unzipAndVerifyXlsx(expDcXlsx.base64Content);
+  assert.ok(expDcFiles['xl/workbook.xml'].includes('name="Inventaris DC &amp; Port"'));
+  assert.ok(expDcFiles['xl/sharedStrings.xml'].includes('198.51.100.77'));
+
+  const expLlXlsx = impBox.apiExportFocusedExcel(impTok, 'localloop');
+  assert.strictEqual(expLlXlsx.success, true);
+  assert.strictEqual(expLlXlsx.sheetCount, 2);
+  const expCustXlsx = impBox.apiExportFocusedExcel(impTok, 'customers');
+  assert.strictEqual(expCustXlsx.success, true);
+  assert.strictEqual(expCustXlsx.sheetCount, 3);
+
+  const dcCsvExp = impBox.apiExportReportCsv(impTok, 'datacenter', {});
+  assert.ok(dcCsvExp.rowCount >= 2 && dcCsvExp.csvContent.includes('DC-BATCH-01') && dcCsvExp.csvContent.includes('RACK-B01'));
+
+  // Staff export of Data Center .xlsx must mask Management IP
+  impBox.apiSaveUser(impTok, { name: 'Staff DC Exp', email: 'staffdc@company.local', password: 'StaffDcPass123!', role: 'Staff', status: 'Active', permissions: { scope: 'all' } });
+  const staffDcLogin = impBox.apiLogin('staffdc@company.local', 'StaffDcPass123!');
+  const staffDcXlsx = impBox.apiExportFocusedExcel(staffDcLogin.sessionToken, 'datacenter');
+  const staffDcFiles = unzipAndVerifyXlsx(staffDcXlsx.base64Content);
+  assert.ok(!staffDcFiles['xl/sharedStrings.xml'].includes('198.51.100.77'), 'Staff Data Center Excel export must mask Switch Management IP');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

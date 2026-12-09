@@ -6,10 +6,14 @@
 
 function doGet(e) {
   var template = HtmlService.createTemplateFromFile("frontend/Index");
-  return template.evaluate()
+  var output = template.evaluate()
     .setTitle(CONFIG.APP_NAME)
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
     .addMetaTag("viewport", "width=device-width, initial-scale=1");
+  if (typeof output.setFaviconUrl === "function" && CONFIG.FAVICON_URL) {
+    output.setFaviconUrl(CONFIG.FAVICON_URL);
+  }
+  return output;
 }
 
 function include(filename) {

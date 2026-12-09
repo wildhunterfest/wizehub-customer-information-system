@@ -7,6 +7,7 @@ var CONFIG = {
   SPREADSHEET_ID: "",
   APP_NAME: "WizeHub",
   APP_VERSION: "1.3.0",
+  FAVICON_URL: "https://raw.githubusercontent.com/wildhunterfest/wizehub-customer-information-system/main/assets/wizehub-logo-orange.png",
   CACHE_TTL_SECONDS: 300,
   SESSION_TTL_SECONDS: 21600,
   RESERVED_VLANS_DEFAULT: "1,1002,1003,1004,1005",

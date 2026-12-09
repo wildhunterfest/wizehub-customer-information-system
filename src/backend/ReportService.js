@@ -170,6 +170,68 @@ function apiExportReportCsv(sessionToken, reportType, filters) {
     ];
     rows = (reconSites.sites || []).map(function(r) { return headers.map(function(h) { return r[h] !== undefined ? r[h] : ""; }); });
     filename = "daftar-site-bundling.csv";
+  } else if (kind === "datacenter") {
+    var invDc = apiGetInventoryOverview(sessionToken);
+    var dcById = {};
+    (invDc.dataCenters || []).forEach(function(d) { dcById[clean_(d.DC_ID)] = d; });
+    var rackByDc = {};
+    (invDc.racks || []).forEach(function(r) {
+      var k = clean_(r.DC_ID);
+      if (!rackByDc[k]) rackByDc[k] = [];
+      rackByDc[k].push(r);
+    });
+    var swByRack = {};
+    (invDc.switches || []).forEach(function(s) {
+      var k = clean_(s.RACK_ID);
+      if (!swByRack[k]) swByRack[k] = [];
+      swByRack[k].push(s);
+    });
+    var portCountBySw = {};
+    (invDc.ports || []).forEach(function(p) {
+      var k = clean_(p.SWITCH_ID);
+      portCountBySw[k] = (portCountBySw[k] || 0) + 1;
+    });
+    headers = [
+      "DC_CODE", "DC_NAME", "DC_LOCATION", "DC_STATUS",
+      "RACK_NAME", "RACK_LOCATION", "RACK_TYPE", "RACK_SIZE", "POWER_CAPACITY",
+      "WEIGHT_RACK", "WEIGHT_MAX", "TYPE_MMR", "TENANT", "RACK_STATUS",
+      "SWITCH_HOSTNAME", "SWITCH_VENDOR", "SWITCH_MODEL", "MANAGEMENT_IP",
+      "PORT_COUNT", "SWITCH_STATUS", "NOTES"
+    ];
+    rows = [];
+    (invDc.dataCenters || []).forEach(function(dc) {
+      var rks = rackByDc[clean_(dc.DC_ID)] || [];
+      if (!rks.length) {
+        rows.push([
+          dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS,
+          "", "", "", "", "", "", "", "", "", "",
+          "", "", "", "", 0, "", dc.NOTES || ""
+        ]);
+        return;
+      }
+      rks.forEach(function(rk) {
+        var sws = swByRack[clean_(rk.RACK_ID)] || [];
+        if (!sws.length) {
+          rows.push([
+            dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS,
+            rk.RACK_NAME, rk.LOCATION, rk.RACK_TYPE, rk.RACK_SIZE, rk.POWER_CAPACITY,
+            rk.WEIGHT_RACK, rk.WEIGHT_MAX, rk.TYPE_MMR, rk.TENANT, rk.STATUS,
+            "", "", "", "", 0, "", rk.NOTES || ""
+          ]);
+          return;
+        }
+        sws.forEach(function(sw) {
+          rows.push([
+            dc.DC_CODE, dc.DC_NAME, dc.LOCATION, dc.STATUS,
+            rk.RACK_NAME, rk.LOCATION, rk.RACK_TYPE, rk.RACK_SIZE, rk.POWER_CAPACITY,
+            rk.WEIGHT_RACK, rk.WEIGHT_MAX, rk.TYPE_MMR, rk.TENANT, rk.STATUS,
+            sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP || "",
+            portCountBySw[clean_(sw.SWITCH_ID)] || 0, sw.STATUS, rk.NOTES || ""
+          ]);
+        });
+      });
+    });
+    filename = "inventaris-data-center-export.csv";
   } else if (kind === "quality") {
     var issues = apiGetDataIssues(sessionToken, filters);
     headers = [
@@ -376,7 +438,7 @@ function parseXlsxBase64ToGrid_(base64Content) {
   }
   if (!sheets.length) throw new Error("Tidak ada worksheet ditemukan di dalam file .xlsx.");
 
-  var chosen = sheets.find(function(s) { return /form\s*import|pelanggan|customer/i.test(s.name); }) ||
+  var chosen = sheets.find(function(s) { return /form\s*import|pelanggan|customer|local\s*loop|data\s*center|inventaris/i.test(s.name); }) ||
     sheets.find(function(s) { return !/panduan|guide|referensi|reference|petunjuk/i.test(s.name); }) ||
     sheets[0];
 
@@ -435,17 +497,46 @@ function isTemplateLegendOrSampleRow_(rowVals, mappedHeaders) {
   var nonEmpty = (rowVals || []).map(clean_).filter(Boolean);
   if (!nonEmpty.length) return true;
   var legendTokens = nonEmpty.filter(function(v) {
-    return /^(WAJIB|OPSIONAL|WAJIB\s*\([^)]*\))$/i.test(v);
+    return /^(WAJIB|OPSIONAL|WAJIB\s*\([^)]*\)|WAJIB\s*\/\s*.*)$/i.test(v);
   });
   if (legendTokens.length >= 2 && legendTokens.length >= Math.floor(nonEmpty.length * 0.6)) {
     return true;
   }
-  var nameIdx = mappedHeaders.indexOf("CUSTOMER_NAME");
-  var firstName = nameIdx >= 0 ? clean_(rowVals[nameIdx]) : clean_(rowVals[0]);
-  if (/^\[CONTOH\]/i.test(firstName)) {
-    return true;
+  var keyCols = ["CUSTOMER_NAME", "DC_CODE", "DC_NAME", "RACK_NAME"];
+  for (var k = 0; k < keyCols.length; k++) {
+    var kIdx = mappedHeaders ? mappedHeaders.indexOf(keyCols[k]) : -1;
+    if (kIdx >= 0 && /^\[CONTOH\]/i.test(clean_(rowVals[kIdx]))) return true;
+  }
+  for (var c = 0; c < Math.min(3, (rowVals || []).length); c++) {
+    if (/^\[CONTOH\]/i.test(clean_(rowVals[c]))) return true;
   }
   return false;
+}
+
+function readImportInputToGrid_(input) {
+  var isObj = input && typeof input === "object";
+  var sourceFormat = "CSV";
+  var sourceSheetName = "";
+  var grid = [];
+
+  if (isObj && clean_(input.xlsxBase64)) {
+    sourceFormat = "XLSX";
+    var parsedXlsx = parseXlsxBase64ToGrid_(input.xlsxBase64);
+    grid = parsedXlsx.grid;
+    sourceSheetName = parsedXlsx.sheetName;
+  } else {
+    var csvText = isObj ? String(input.csvText || "") : String(input || "");
+    grid = parseCsvText_(csvText);
+  }
+
+  if (grid.length < 2) {
+    throw new Error("File import harus memiliki baris header dan minimal 1 baris data.");
+  }
+  return {
+    grid: grid,
+    sourceFormat: sourceFormat,
+    sourceSheetName: sourceSheetName
+  };
 }
 
 function parseCustomerImportRows_(input) {
@@ -616,6 +707,7 @@ function apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates) {
 
     return {
       success: true,
+      importType: "customers",
       sourceFormat: srcLabel,
       importedCount: toInsert.length,
       skippedCount: skipped.length,
@@ -623,6 +715,692 @@ function apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates) {
       message: toInsert.length + " pelanggan berhasil diimpor via " + srcLabel + ", " + skipped.length + " baris dilewati."
     };
   });
+}
+
+function normalizeLocalLoopImportHeader_(header) {
+  var h = clean_(header).replace(/\*+/g, "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  var aliases = {
+    CUSTOMER_NAME: "CUSTOMER_NAME",
+    PERUSAHAAN: "CUSTOMER_NAME",
+    COMPANY: "CUSTOMER_NAME",
+    COMPANY_NAME: "CUSTOMER_NAME",
+    PELANGGAN: "CUSTOMER_NAME",
+    NAMA_PELANGGAN: "CUSTOMER_NAME",
+    DATA_CENTER: "DATA_CENTER",
+    DATA_CENTER_POP: "DATA_CENTER",
+    DC: "DATA_CENTER",
+    DC_CODE: "DATA_CENTER",
+    POP: "DATA_CENTER",
+    SWITCH_HOSTNAME: "SWITCH_HOSTNAME",
+    SWITCH: "SWITCH_HOSTNAME",
+    SWITCH_A: "SWITCH_HOSTNAME",
+    HOSTNAME: "SWITCH_HOSTNAME",
+    PORT_NAME: "PORT_NAME",
+    PORT: "PORT_NAME",
+    PORT_A: "PORT_NAME",
+    VLAN_MODE: "VLAN_MODE",
+    MODE_VLAN: "VLAN_MODE",
+    MODE: "VLAN_MODE",
+    VLAN_ID: "VLAN_ID",
+    VLAN: "VLAN_ID",
+    S_VLAN: "VLAN_ID",
+    SITE_NAME: "SITE_NAME",
+    SITE: "SITE_NAME",
+    NAMA_SITE: "SITE_NAME",
+    SERVICE_NAME: "SERVICE_NAME",
+    LAYANAN: "SERVICE_NAME",
+    NAMA_LAYANAN: "SERVICE_NAME",
+    SERVICE_TYPE: "SERVICE_NAME",
+    RACK_NAME: "RACK_NAME",
+    RACK: "RACK_NAME",
+    ALLOWED_VLANS: "ALLOWED_VLANS",
+    ALLOWED_VLAN: "ALLOWED_VLANS",
+    PAIR_DATA_CENTER: "PAIR_DATA_CENTER",
+    DATA_CENTER_PASANGAN: "PAIR_DATA_CENTER",
+    DC_PASANGAN: "PAIR_DATA_CENTER",
+    DATA_CENTER_B: "PAIR_DATA_CENTER",
+    PAIR_SWITCH: "PAIR_SWITCH",
+    SWITCH_PASANGAN: "PAIR_SWITCH",
+    SWITCH_B: "PAIR_SWITCH",
+    PAIR_PORT: "PAIR_PORT",
+    PORT_SWITCH_PASANGAN: "PAIR_PORT",
+    PORT_PASANGAN: "PAIR_PORT",
+    PORT_B: "PAIR_PORT",
+    BANDWIDTH: "BANDWIDTH",
+    BW: "BANDWIDTH",
+    BRAND: "BRAND",
+    IP_ADDRESS: "IP_ADDRESS",
+    IP: "IP_ADDRESS",
+    SERVICE_STATUS: "SERVICE_STATUS",
+    STATUS: "SERVICE_STATUS",
+    NOTES: "NOTES",
+    KETERANGAN: "NOTES",
+    CATATAN: "NOTES"
+  };
+  return aliases[h] || h;
+}
+
+function parseLocalLoopImportRows_(input) {
+  var read = readImportInputToGrid_(input);
+  var grid = read.grid;
+  var mappedHeaders = grid[0].map(normalizeLocalLoopImportHeader_);
+  var validModes = { access: "Access", trunk: "Trunk", hybrid: "Hybrid", qinq: "QinQ" };
+  var preview = [];
+  var skippedTemplateRows = 0;
+
+  for (var i = 1; i < grid.length; i++) {
+    var rowVals = grid[i];
+    if (isTemplateLegendOrSampleRow_(rowVals, mappedHeaders)) {
+      skippedTemplateRows++;
+      continue;
+    }
+
+    var obj = {
+      CUSTOMER_NAME: "",
+      DATA_CENTER: "",
+      SWITCH_HOSTNAME: "",
+      PORT_NAME: "",
+      VLAN_MODE: "",
+      VLAN_ID: "",
+      SITE_NAME: "",
+      SERVICE_NAME: "",
+      RACK_NAME: "",
+      ALLOWED_VLANS: "",
+      PAIR_DATA_CENTER: "",
+      PAIR_SWITCH: "",
+      PAIR_PORT: "",
+      BANDWIDTH: "",
+      BRAND: "",
+      IP_ADDRESS: "",
+      SERVICE_STATUS: "Active",
+      NOTES: ""
+    };
+
+    mappedHeaders.forEach(function(key, idx) {
+      if (obj.hasOwnProperty(key) && rowVals[idx] !== undefined && clean_(rowVals[idx]) !== "") {
+        obj[key] = clean_(rowVals[idx]);
+      }
+    });
+    if (!obj.SERVICE_STATUS) obj.SERVICE_STATUS = "Active";
+    if (obj.DATA_CENTER) obj.DATA_CENTER = obj.DATA_CENTER.toUpperCase();
+    if (obj.PAIR_DATA_CENTER) obj.PAIR_DATA_CENTER = obj.PAIR_DATA_CENTER.toUpperCase();
+
+    var errors = [];
+    var warnings = [];
+    if (!obj.CUSTOMER_NAME) errors.push("CUSTOMER_NAME wajib diisi");
+    if (!obj.DATA_CENTER) errors.push("DATA_CENTER wajib diisi");
+    if (!obj.SWITCH_HOSTNAME) errors.push("SWITCH_HOSTNAME wajib diisi");
+    if (!obj.PORT_NAME) errors.push("PORT_NAME wajib diisi");
+
+    var modeKey = obj.VLAN_MODE.toLowerCase();
+    if (!obj.VLAN_MODE) {
+      errors.push("VLAN_MODE wajib diisi (Access/Trunk/Hybrid/QinQ)");
+    } else if (!validModes[modeKey]) {
+      errors.push("VLAN_MODE tidak valid: '" + obj.VLAN_MODE + "' (gunakan Access/Trunk/Hybrid/QinQ)");
+    } else {
+      obj.VLAN_MODE = validModes[modeKey];
+    }
+
+    var combinedVlanRaw = obj.ALLOWED_VLANS || obj.VLAN_ID;
+    if ((obj.VLAN_MODE === "Trunk" || obj.VLAN_MODE === "Hybrid") && obj.VLAN_ID && obj.ALLOWED_VLANS) {
+      combinedVlanRaw = dedupeVlanString_(obj.VLAN_ID + "," + obj.ALLOWED_VLANS);
+    } else if (!combinedVlanRaw) {
+      errors.push("VLAN_ID wajib diisi (angka 2–4094)");
+    }
+
+    if (combinedVlanRaw) {
+      var tokens = combinedVlanRaw.split(/[,\s;]+/).map(clean_).filter(Boolean);
+      var badTok = tokens.filter(function(tok) {
+        if (/^\d+-\d+$/.test(tok)) {
+          var parts = tok.split("-").map(Number);
+          return parts[0] < 1 || parts[1] > 4094 || parts[0] > parts[1];
+        }
+        var n = Number(tok);
+        return !/^\d+$/.test(tok) || n < 1 || n > 4094;
+      });
+      if (badTok.length) errors.push("VLAN tidak valid: " + badTok.join(", "));
+    }
+
+    if (obj.PAIR_DATA_CENTER && (!obj.PAIR_SWITCH || !obj.PAIR_PORT)) {
+      warnings.push("Pasangan Ujung B belum lengkap (Switch/Port pasangan opsional)");
+    }
+
+    var status = errors.length > 0 ? "INVALID" : (warnings.length > 0 ? "WARNING" : "READY");
+    preview.push({
+      rowNumber: i + 1,
+      data: obj,
+      status: status,
+      errors: errors.concat(warnings),
+      duplicates: []
+    });
+  }
+
+  if (!preview.length && skippedTemplateRows > 0) {
+    throw new Error("Belum ada baris data Local Loop yang diisi (hanya baris panduan/contoh '[CONTOH]' yang ditemukan).");
+  }
+
+  preview._meta = {
+    sourceFormat: read.sourceFormat,
+    sourceSheetName: read.sourceSheetName,
+    skippedTemplateRows: skippedTemplateRows
+  };
+  return preview;
+}
+
+function commitLocalLoopBatchImport_(auth, payloadOrCsv) {
+  return withLock_(function() {
+    var rows = parseLocalLoopImportRows_(payloadOrCsv);
+    var meta = rows._meta || {};
+    var srcLabel = meta.sourceFormat || "CSV";
+    var validRows = [];
+    var skipped = [];
+
+    rows.forEach(function(item) {
+      if (item.status === "INVALID") {
+        skipped.push({ rowNumber: item.rowNumber, reason: item.errors.join("; ") });
+      } else {
+        validRows.push(item.data);
+      }
+    });
+
+    if (!validRows.length) {
+      throw new Error("Tidak ada baris Local Loop yang valid untuk diimpor (" + skipped.length + " baris INVALID).");
+    }
+
+    var csvHeaders = [
+      "No", "PERUSAHAAN", "Site", "Layanan",
+      "Data Center/POP", "Switch", "Port",
+      "Data Center Pasangan", "Switch Pasangan", "Port Switch Pasangan",
+      "Vlan", "Mode Vlan", "Keterangan"
+    ];
+    var csvLines = [csvHeaders.map(escapeCsvCell_).join(",")];
+
+    validRows.forEach(function(d, idx) {
+      var svcText = d.SERVICE_NAME || "Local Loop";
+      if (d.BANDWIDTH && svcText.toLowerCase().indexOf(d.BANDWIDTH.toLowerCase()) === -1) {
+        svcText = svcText + " " + d.BANDWIDTH;
+      }
+      var vlanOut = d.VLAN_ID;
+      if ((d.VLAN_MODE === "Trunk" || d.VLAN_MODE === "Hybrid") && d.ALLOWED_VLANS) {
+        vlanOut = d.VLAN_ID ? dedupeVlanString_(d.VLAN_ID + "," + d.ALLOWED_VLANS) : d.ALLOWED_VLANS;
+      }
+      var noteParts = [];
+      if (d.SERVICE_STATUS && d.SERVICE_STATUS.toLowerCase() !== "active") noteParts.push(d.SERVICE_STATUS);
+      if (d.BRAND) noteParts.push("Brand: " + d.BRAND);
+      if (d.IP_ADDRESS) noteParts.push("IP: " + d.IP_ADDRESS);
+      if (d.RACK_NAME) noteParts.push("Rack: " + d.RACK_NAME);
+      if (d.NOTES) noteParts.push(d.NOTES);
+
+      var lineVals = [
+        String(idx + 1),
+        d.CUSTOMER_NAME,
+        d.SITE_NAME,
+        svcText,
+        d.DATA_CENTER,
+        d.SWITCH_HOSTNAME,
+        d.PORT_NAME,
+        d.PAIR_DATA_CENTER,
+        d.PAIR_SWITCH,
+        d.PAIR_PORT,
+        vlanOut,
+        d.VLAN_MODE,
+        noteParts.join(" | ")
+      ];
+      csvLines.push(lineVals.map(escapeCsvCell_).join(","));
+    });
+
+    var llRes = importLocalLoopRecordsInternal_(auth.actor, {
+      mode: "csv",
+      csvText: csvLines.join("\r\n")
+    });
+
+    return Object.assign({}, llRes, {
+      importType: "localloop",
+      sourceFormat: srcLabel,
+      importedCount: validRows.length,
+      skippedCount: skipped.length,
+      skipped: skipped,
+      message: "Import Local Loop (" + srcLabel + ") selesai: " + validRows.length + " baris diproses (" +
+        llRes.connectionsCreated + " interkoneksi baru, " + llRes.customersCreated + " pelanggan baru, " +
+        llRes.dcsCreated + " DC baru, " + llRes.switchesCreated + " switch baru, " + skipped.length + " dilewati)."
+    });
+  });
+}
+
+function normalizeDataCenterImportHeader_(header) {
+  var h = clean_(header).replace(/\*+/g, "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
+  var aliases = {
+    DC_CODE: "DC_CODE",
+    KODE_DC: "DC_CODE",
+    DATA_CENTER: "DC_CODE",
+    DC: "DC_CODE",
+    DC_NAME: "DC_NAME",
+    NAMA_DC: "DC_NAME",
+    NAMA_DATA_CENTER: "DC_NAME",
+    DC_LOCATION: "DC_LOCATION",
+    LOKASI_DC: "DC_LOCATION",
+    RACK_NAME: "RACK_NAME",
+    NAMA_RACK: "RACK_NAME",
+    RACK: "RACK_NAME",
+    RACK_LOCATION: "RACK_LOCATION",
+    LOKASI_RACK: "RACK_LOCATION",
+    LOCATION: "RACK_LOCATION",
+    RACK_TYPE: "RACK_TYPE",
+    TIPE_RACK: "RACK_TYPE",
+    RACK_SIZE: "RACK_SIZE",
+    UKURAN_RACK: "RACK_SIZE",
+    POWER_CAPACITY: "POWER_CAPACITY",
+    POWER: "POWER_CAPACITY",
+    DAYA: "POWER_CAPACITY",
+    WEIGHT_RACK: "WEIGHT_RACK",
+    BERAT_RACK: "WEIGHT_RACK",
+    WEIGHT_MAX: "WEIGHT_MAX",
+    BEBAN_MAKSIMUM: "WEIGHT_MAX",
+    TYPE_MMR: "TYPE_MMR",
+    MMR: "TYPE_MMR",
+    TENANT: "TENANT",
+    SWITCH_HOSTNAME: "SWITCH_HOSTNAME",
+    HOSTNAME: "SWITCH_HOSTNAME",
+    SWITCH: "SWITCH_HOSTNAME",
+    SWITCH_VENDOR: "SWITCH_VENDOR",
+    VENDOR: "SWITCH_VENDOR",
+    SWITCH_MODEL: "SWITCH_MODEL",
+    MODEL: "SWITCH_MODEL",
+    MANAGEMENT_IP: "MANAGEMENT_IP",
+    IP_MGMT: "MANAGEMENT_IP",
+    MGMT_IP: "MANAGEMENT_IP",
+    INITIAL_PORT_COUNT: "INITIAL_PORT_COUNT",
+    PORT_COUNT: "INITIAL_PORT_COUNT",
+    JUMLAH_PORT: "INITIAL_PORT_COUNT",
+    PORT_PREFIX: "PORT_PREFIX",
+    PREFIX_PORT: "PORT_PREFIX",
+    PORT_TYPE: "PORT_TYPE",
+    TIPE_PORT: "PORT_TYPE",
+    UPLINK_PORT_COUNT: "UPLINK_PORT_COUNT",
+    JUMLAH_UPLINK: "UPLINK_PORT_COUNT",
+    STATUS: "STATUS",
+    NOTES: "NOTES",
+    CATATAN: "NOTES",
+    KETERANGAN: "NOTES"
+  };
+  return aliases[h] || h;
+}
+
+function parseDataCenterImportRows_(input) {
+  var read = readImportInputToGrid_(input);
+  var grid = read.grid;
+  var mappedHeaders = grid[0].map(normalizeDataCenterImportHeader_);
+  var existingDcs = readObjects_(DB.DC);
+  var existingRacks = readObjects_(DB.RACK);
+  var existingSwitches = readObjects_(DB.SWITCH);
+
+  var dcByCode = {};
+  existingDcs.forEach(function(d) { dcByCode[clean_(d.DC_CODE).toUpperCase()] = d; });
+  var rackKeyMap = {};
+  existingRacks.forEach(function(r) {
+    rackKeyMap[clean_(r.DC_ID) + "|" + clean_(r.RACK_NAME).toLowerCase()] = r;
+  });
+  var swByHost = {};
+  existingSwitches.forEach(function(s) { swByHost[clean_(s.HOSTNAME).toLowerCase()] = s; });
+
+  var preview = [];
+  var skippedTemplateRows = 0;
+
+  for (var i = 1; i < grid.length; i++) {
+    var rowVals = grid[i];
+    if (isTemplateLegendOrSampleRow_(rowVals, mappedHeaders)) {
+      skippedTemplateRows++;
+      continue;
+    }
+
+    var obj = {
+      DC_CODE: "",
+      DC_NAME: "",
+      DC_LOCATION: "",
+      RACK_NAME: "",
+      RACK_LOCATION: "",
+      RACK_TYPE: "",
+      RACK_SIZE: "",
+      POWER_CAPACITY: "",
+      WEIGHT_RACK: "",
+      WEIGHT_MAX: "",
+      TYPE_MMR: "",
+      TENANT: "",
+      SWITCH_HOSTNAME: "",
+      SWITCH_VENDOR: "",
+      SWITCH_MODEL: "",
+      MANAGEMENT_IP: "",
+      INITIAL_PORT_COUNT: "",
+      PORT_PREFIX: "",
+      PORT_TYPE: "",
+      UPLINK_PORT_COUNT: "",
+      STATUS: "Active",
+      NOTES: ""
+    };
+
+    mappedHeaders.forEach(function(key, idx) {
+      if (obj.hasOwnProperty(key) && rowVals[idx] !== undefined && clean_(rowVals[idx]) !== "") {
+        obj[key] = clean_(rowVals[idx]);
+      }
+    });
+    if (obj.DC_CODE) obj.DC_CODE = obj.DC_CODE.toUpperCase();
+    if (!obj.STATUS) obj.STATUS = "Active";
+
+    var errors = [];
+    var warnings = [];
+    if (!obj.DC_CODE) errors.push("DC_CODE wajib diisi");
+    if (!obj.DC_NAME) errors.push("DC_NAME wajib diisi");
+    if (!obj.RACK_NAME) errors.push("RACK_NAME wajib diisi");
+
+    var pCount = obj.INITIAL_PORT_COUNT ? parseInt(obj.INITIAL_PORT_COUNT, 10) : 0;
+    var uCount = obj.UPLINK_PORT_COUNT ? parseInt(obj.UPLINK_PORT_COUNT, 10) : 0;
+    if (obj.INITIAL_PORT_COUNT && (isNaN(pCount) || pCount < 0 || pCount > 128)) {
+      errors.push("INITIAL_PORT_COUNT harus angka 0–128");
+    }
+    if (obj.UPLINK_PORT_COUNT && (isNaN(uCount) || uCount < 0 || uCount > Math.max(pCount, 0))) {
+      errors.push("UPLINK_PORT_COUNT tidak boleh melebihi INITIAL_PORT_COUNT");
+    }
+
+    var exDc = obj.DC_CODE ? dcByCode[obj.DC_CODE] : null;
+    var exRack = exDc ? rackKeyMap[clean_(exDc.DC_ID) + "|" + obj.RACK_NAME.toLowerCase()] : null;
+    var exSw = obj.SWITCH_HOSTNAME ? swByHost[obj.SWITCH_HOSTNAME.toLowerCase()] : null;
+    if (exRack) warnings.push("Rack sudah ada (spesifikasi akan diperbarui)");
+    if (exSw) warnings.push("Switch sudah ada (metadata akan diperbarui)");
+
+    var status = errors.length > 0 ? "INVALID" : (warnings.length > 0 ? "UPDATE_WARNING" : "READY");
+    preview.push({
+      rowNumber: i + 1,
+      data: obj,
+      status: status,
+      errors: errors.concat(warnings),
+      duplicates: []
+    });
+  }
+
+  if (!preview.length && skippedTemplateRows > 0) {
+    throw new Error("Belum ada baris data Inventaris Data Center yang diisi (hanya baris panduan/contoh '[CONTOH]' yang ditemukan).");
+  }
+
+  preview._meta = {
+    sourceFormat: read.sourceFormat,
+    sourceSheetName: read.sourceSheetName,
+    skippedTemplateRows: skippedTemplateRows
+  };
+  return preview;
+}
+
+function commitDataCenterBatchImport_(auth, payloadOrCsv) {
+  return withLock_(function() {
+    var rows = parseDataCenterImportRows_(payloadOrCsv);
+    var meta = rows._meta || {};
+    var srcLabel = meta.sourceFormat || "CSV";
+
+    var allDcs = readObjects_(DB.DC);
+    var allRacks = readObjects_(DB.RACK);
+    var allSwitches = readObjects_(DB.SWITCH);
+    var allPorts = readObjects_(DB.PORT);
+
+    var dcByCode = {};
+    allDcs.forEach(function(d) { dcByCode[clean_(d.DC_CODE).toUpperCase()] = d; });
+    var rackByKey = {};
+    allRacks.forEach(function(r) { rackByKey[clean_(r.DC_ID) + "|" + clean_(r.RACK_NAME).toLowerCase()] = r; });
+    var swByHost = {};
+    allSwitches.forEach(function(s) { swByHost[clean_(s.HOSTNAME).toLowerCase()] = s; });
+    var portCountBySw = {};
+    allPorts.forEach(function(p) {
+      var sid = clean_(p.SWITCH_ID);
+      portCountBySw[sid] = (portCountBySw[sid] || 0) + 1;
+    });
+
+    var maxSeq = function(list, field, prefix) {
+      var mx = 0;
+      var re = new RegExp("^" + prefix + "-(\\d+)$", "i");
+      list.forEach(function(item) {
+        var m = clean_(item[field]).match(re);
+        if (m) mx = Math.max(mx, parseInt(m[1], 10));
+      });
+      return mx;
+    };
+    var pad4 = function(n) { var s = String(n); while (s.length < 4) s = "0" + s; return s; };
+
+    var nextDcNum = maxSeq(allDcs, "DC_ID", "DC");
+    var nextRackNum = maxSeq(allRacks, "RACK_ID", "RCK");
+    var nextSwNum = maxSeq(allSwitches, "SWITCH_ID", "SW");
+    var nextPortNum = maxSeq(allPorts, "PORT_ID", "PRT");
+
+    var newDcs = [], dirtyDcs = {};
+    var newRacks = [], dirtyRacks = {};
+    var newSwitches = [], dirtySwitches = {};
+    var newPorts = [];
+    var skipped = [];
+    var processedRows = 0;
+
+    rows.forEach(function(item) {
+      if (item.status === "INVALID") {
+        skipped.push({ rowNumber: item.rowNumber, reason: item.errors.join("; ") });
+        return;
+      }
+      var d = item.data;
+      processedRows++;
+
+      // 1. Upsert DC
+      var dc = dcByCode[d.DC_CODE];
+      if (!dc) {
+        nextDcNum++;
+        dc = {
+          DC_ID: "DC-" + pad4(nextDcNum),
+          DC_CODE: d.DC_CODE,
+          DC_NAME: d.DC_NAME,
+          LOCATION: d.DC_LOCATION || "",
+          STATUS: d.STATUS || "Active",
+          NOTES: ""
+        };
+        newDcs.push(dc);
+        dcByCode[d.DC_CODE] = dc;
+      } else {
+        var dcChanged = false;
+        if (d.DC_NAME && dc.DC_NAME !== d.DC_NAME) { dc.DC_NAME = d.DC_NAME; dcChanged = true; }
+        if (d.DC_LOCATION && dc.LOCATION !== d.DC_LOCATION) { dc.LOCATION = d.DC_LOCATION; dcChanged = true; }
+        if (dcChanged && dc._row) dirtyDcs[dc.DC_ID] = dc;
+      }
+
+      // 2. Upsert Rack
+      var rKey = clean_(dc.DC_ID) + "|" + d.RACK_NAME.toLowerCase();
+      var rack = rackByKey[rKey];
+      if (!rack) {
+        nextRackNum++;
+        rack = {
+          RACK_ID: "RCK-" + pad4(nextRackNum),
+          DC_ID: dc.DC_ID,
+          RACK_NAME: d.RACK_NAME,
+          LOCATION: d.RACK_LOCATION || d.DC_LOCATION || "",
+          STATUS: d.STATUS || "Active",
+          RACK_TYPE: d.RACK_TYPE || "",
+          RACK_SIZE: d.RACK_SIZE || "",
+          POWER_CAPACITY: d.POWER_CAPACITY || "",
+          WEIGHT_RACK: d.WEIGHT_RACK || "",
+          WEIGHT_MAX: d.WEIGHT_MAX || "",
+          TYPE_MMR: d.TYPE_MMR || "",
+          TENANT: d.TENANT || "",
+          NOTES: d.NOTES || ""
+        };
+        newRacks.push(rack);
+        rackByKey[rKey] = rack;
+      } else {
+        var rFields = [
+          ["LOCATION", d.RACK_LOCATION],
+          ["RACK_TYPE", d.RACK_TYPE],
+          ["RACK_SIZE", d.RACK_SIZE],
+          ["POWER_CAPACITY", d.POWER_CAPACITY],
+          ["WEIGHT_RACK", d.WEIGHT_RACK],
+          ["WEIGHT_MAX", d.WEIGHT_MAX],
+          ["TYPE_MMR", d.TYPE_MMR],
+          ["TENANT", d.TENANT],
+          ["NOTES", d.NOTES]
+        ];
+        var rkChanged = false;
+        rFields.forEach(function(pair) {
+          if (pair[1] && clean_(rack[pair[0]]) !== pair[1]) {
+            rack[pair[0]] = pair[1];
+            rkChanged = true;
+          }
+        });
+        if (rkChanged && rack._row) dirtyRacks[rack.RACK_ID] = rack;
+      }
+
+      // 3. Optional Switch & Auto Port Generation
+      if (d.SWITCH_HOSTNAME) {
+        var swKey = d.SWITCH_HOSTNAME.toLowerCase();
+        var sw = swByHost[swKey];
+        if (!sw) {
+          nextSwNum++;
+          sw = {
+            SWITCH_ID: "SW-" + pad4(nextSwNum),
+            RACK_ID: rack.RACK_ID,
+            HOSTNAME: d.SWITCH_HOSTNAME,
+            VENDOR: d.SWITCH_VENDOR || "",
+            MODEL: d.SWITCH_MODEL || "",
+            MANAGEMENT_IP: d.MANAGEMENT_IP || "",
+            STATUS: d.STATUS || "Active",
+            SUPPORTS_HYBRID: true
+          };
+          newSwitches.push(sw);
+          swByHost[swKey] = sw;
+        } else {
+          var swChanged = false;
+          if (d.SWITCH_VENDOR && clean_(sw.VENDOR) !== d.SWITCH_VENDOR) { sw.VENDOR = d.SWITCH_VENDOR; swChanged = true; }
+          if (d.SWITCH_MODEL && clean_(sw.MODEL) !== d.SWITCH_MODEL) { sw.MODEL = d.SWITCH_MODEL; swChanged = true; }
+          if (d.MANAGEMENT_IP && clean_(sw.MANAGEMENT_IP) !== d.MANAGEMENT_IP) { sw.MANAGEMENT_IP = d.MANAGEMENT_IP; swChanged = true; }
+          if (swChanged && sw._row) dirtySwitches[sw.SWITCH_ID] = sw;
+        }
+
+        var portCount = d.INITIAL_PORT_COUNT ? parseInt(d.INITIAL_PORT_COUNT, 10) : 0;
+        var existingPCount = portCountBySw[sw.SWITCH_ID] || 0;
+        if (portCount > 0 && existingPCount === 0) {
+          var uplinkCount = Math.min(portCount, Math.max(0, parseInt(d.UPLINK_PORT_COUNT, 10) || 0));
+          var prefix = d.PORT_PREFIX || (/ruijie/i.test(sw.VENDOR) ? "Te0/" : /juniper/i.test(sw.VENDOR) ? "et-0/0/" : /huawei/i.test(sw.VENDOR) ? "10GE1/0/" : "Ethernet1/");
+          var pType = d.PORT_TYPE || "10G SFP+";
+          var clientCap = portCount - uplinkCount;
+          for (var pi = 1; pi <= portCount; pi++) {
+            nextPortNum++;
+            var isUplink = pi > clientCap;
+            newPorts.push({
+              PORT_ID: "PRT-" + pad4(nextPortNum),
+              SWITCH_ID: sw.SWITCH_ID,
+              PORT_NAME: prefix + pi,
+              PORT_TYPE: pType,
+              OPERATIONAL_STATUS: "Up",
+              ASSIGNMENT_POLICY: isUplink ? "Trunk" : "Dedicated",
+              PORT_ROLE: isUplink ? "Uplink" : "Client",
+              UPLINK_TARGET: "",
+              NOTES: "",
+              BONDING_GROUP: ""
+            });
+          }
+          portCountBySw[sw.SWITCH_ID] = portCount;
+        }
+      }
+    });
+
+    if (newDcs.length) appendObjectsBatch_(DB.DC, newDcs);
+    var updDcs = Object.keys(dirtyDcs).map(function(k) { return dirtyDcs[k]; });
+    if (updDcs.length) writeObjectsBatch_(DB.DC, updDcs);
+
+    if (newRacks.length) appendObjectsBatch_(DB.RACK, newRacks);
+    var updRacks = Object.keys(dirtyRacks).map(function(k) { return dirtyRacks[k]; });
+    if (updRacks.length) writeObjectsBatch_(DB.RACK, updRacks);
+
+    if (newSwitches.length) appendObjectsBatch_(DB.SWITCH, newSwitches);
+    var updSwitches = Object.keys(dirtySwitches).map(function(k) { return dirtySwitches[k]; });
+    if (updSwitches.length) writeObjectsBatch_(DB.SWITCH, updSwitches);
+
+    if (newPorts.length) appendObjectsBatch_(DB.PORT, newPorts);
+
+    if (processedRows > 0) {
+      invalidateAllCaches_();
+      logAction_(auth.actor, "IMPORT", "DATA_CENTER", srcLabel,
+        "Mengimpor inventaris DC via " + srcLabel + ": +" + newDcs.length + " DC, +" + newRacks.length + " Rack (" + updRacks.length + " diperbarui), +" + newSwitches.length + " Switch, +" + newPorts.length + " Port.");
+    }
+
+    return {
+      success: true,
+      importType: "datacenter",
+      sourceFormat: srcLabel,
+      importedCount: processedRows,
+      skippedCount: skipped.length,
+      dcsCreated: newDcs.length,
+      racksCreated: newRacks.length,
+      racksUpdated: updRacks.length,
+      switchesCreated: newSwitches.length,
+      portsCreated: newPorts.length,
+      skipped: skipped,
+      message: "Import Data Center (" + srcLabel + ") selesai: +" + newDcs.length + " DC, +" + newRacks.length + " Rack (" + updRacks.length + " diperbarui), +" + newSwitches.length + " Switch, +" + newPorts.length + " Port (" + skipped.length + " baris dilewati)."
+    };
+  });
+}
+
+function apiPreviewBatchImport(sessionToken, importType, payloadOrCsv) {
+  var kind = clean_(importType).toLowerCase() || "customers";
+  if (kind === "customers") {
+    var custPrev = apiPreviewCustomerImport(sessionToken, payloadOrCsv);
+    custPrev.importType = "customers";
+    return custPrev;
+  }
+  if (kind === "localloop") {
+    var llAuth = requireAuth_(sessionToken, "");
+    if (!llAuth.permissions["report:import"] && !llAuth.permissions["interconnection:manage"]) {
+      throw new Error("Akses ditolak: role Anda (" + llAuth.role + ") tidak memiliki izin impor Local Loop.");
+    }
+    var llRows = parseLocalLoopImportRows_(payloadOrCsv);
+    var llMeta = llRows._meta || {};
+    return {
+      importType: "localloop",
+      totalRows: llRows.length,
+      sourceFormat: llMeta.sourceFormat || "CSV",
+      sourceSheetName: llMeta.sourceSheetName || "",
+      skippedTemplateRows: llMeta.skippedTemplateRows || 0,
+      readyCount: llRows.filter(function(r) { return r.status === "READY"; }).length,
+      warningCount: llRows.filter(function(r) { return r.status === "WARNING"; }).length,
+      invalidCount: llRows.filter(function(r) { return r.status === "INVALID"; }).length,
+      rows: llRows.slice(0, 200)
+    };
+  }
+  if (kind === "datacenter") {
+    var dcAuth = requireAuth_(sessionToken, "master:manage");
+    var dcRows = parseDataCenterImportRows_(payloadOrCsv);
+    var dcMeta = dcRows._meta || {};
+    return {
+      importType: "datacenter",
+      totalRows: dcRows.length,
+      sourceFormat: dcMeta.sourceFormat || "CSV",
+      sourceSheetName: dcMeta.sourceSheetName || "",
+      skippedTemplateRows: dcMeta.skippedTemplateRows || 0,
+      readyCount: dcRows.filter(function(r) { return r.status === "READY"; }).length,
+      warningCount: dcRows.filter(function(r) { return r.status === "UPDATE_WARNING"; }).length,
+      invalidCount: dcRows.filter(function(r) { return r.status === "INVALID"; }).length,
+      rows: dcRows.slice(0, 200)
+    };
+  }
+  throw new Error("Jenis batch import tidak dikenali: " + kind);
+}
+
+function apiCommitBatchImport(sessionToken, importType, payloadOrCsv, skipDuplicates) {
+  var kind = clean_(importType).toLowerCase() || "customers";
+  if (kind === "customers") {
+    return apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates);
+  }
+  if (kind === "localloop") {
+    var llAuth = requireAuth_(sessionToken, "");
+    if (!llAuth.permissions["report:import"] && !llAuth.permissions["interconnection:manage"]) {
+      throw new Error("Akses ditolak: role Anda (" + llAuth.role + ") tidak memiliki izin impor Local Loop.");
+    }
+    return commitLocalLoopBatchImport_(llAuth, payloadOrCsv);
+  }
+  if (kind === "datacenter") {
+    var dcAuth = requireAuth_(sessionToken, "master:manage");
+    return commitDataCenterBatchImport_(dcAuth, payloadOrCsv);
+  }
+  throw new Error("Jenis batch import tidak dikenali: " + kind);
 }
 
 function apiGetInventoryOverview(sessionToken) {

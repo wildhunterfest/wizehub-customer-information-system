@@ -50,9 +50,11 @@
     --surface: #FFFFFF;
     --surface-2: #EFECE6;
     --surface-hover: #F8F6F2;
+    --topbar-bg: rgba(255, 255, 255, 0.86);
     --ring-track: #E7E4DC;
-    --shadow-card: 0 2px 10px rgba(17, 18, 20, .035);
+    --shadow-card: 0 2px 10px rgba(17, 18, 20, .038);
     --shadow-float: 0 18px 48px rgba(17, 18, 20, .14);
+    --net-bg-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='440' height='440' viewBox='0 0 440 440' fill='none'%3E%3Cdefs%3E%3Cpattern id='g' width='44' height='44' patternUnits='userSpaceOnUse'%3E%3Cpath d='M 44 0 L 0 0 0 44' stroke='%23111214' stroke-opacity='0.036' stroke-width='0.75'/%3E%3C/pattern%3E%3C/defs%3E%3Crect width='440' height='440' fill='url(%23g)'/%3E%3Cpath d='M0 88 H88 L132 132 H264 L308 88 H440 M0 352 H110 L154 308 H286 L330 352 H440 M176 0 V66 L220 110 V242 L176 286 V440 M352 0 V132 L308 176 V308 L352 352 V440' stroke='%23111214' stroke-opacity='0.068' stroke-width='1'/%3E%3Cpath d='M88 88 L88 220 L132 264 H220 M264 132 L308 176' stroke='%23F04E23' stroke-opacity='0.11' stroke-width='1' stroke-dasharray='3 5'/%3E%3Ccircle cx='132' cy='132' r='11' stroke='%23F04E23' stroke-opacity='0.14' stroke-width='0.8'/%3E%3Ccircle cx='132' cy='132' r='3' fill='%23F04E23' fill-opacity='0.34'/%3E%3Ccircle cx='308' cy='176' r='9' stroke='%23111214' stroke-opacity='0.085' stroke-width='0.8'/%3E%3Ccircle cx='308' cy='176' r='2.6' fill='%23111214' fill-opacity='0.16'/%3E%3Ccircle cx='220' cy='242' r='12' stroke='%23F04E23' stroke-opacity='0.13' stroke-width='0.8'/%3E%3Ccircle cx='220' cy='242' r='2.8' fill='%23F04E23' fill-opacity='0.30'/%3E%3Ccircle cx='88' cy='220' r='2.4' fill='%23111214' fill-opacity='0.14'/%3E%3Ccircle cx='330' cy='352' r='3' fill='%23F04E23' fill-opacity='0.26'/%3E%3Ccircle cx='154' cy='308' r='2.4' fill='%23111214' fill-opacity='0.14'/%3E%3C/svg%3E");
   }
 
   html[data-theme="dark"] {
@@ -69,9 +71,11 @@
     --surface: #14161C;
     --surface-2: #1C1F27;
     --surface-hover: #222630;
+    --topbar-bg: rgba(20, 22, 28, 0.84);
     --ring-track: #262A34;
-    --shadow-card: 0 4px 16px rgba(0, 0, 0, .28);
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, .30);
     --shadow-float: 0 24px 64px rgba(0, 0, 0, .55);
+    --net-bg-svg: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='440' height='440' viewBox='0 0 440 440' fill='none'%3E%3Cdefs%3E%3Cpattern id='gd' width='44' height='44' patternUnits='userSpaceOnUse'%3E%3Cpath d='M 44 0 L 0 0 0 44' stroke='%23FFFFFF' stroke-opacity='0.036' stroke-width='0.75'/%3E%3C/pattern%3E%3C/defs%3E%3Crect width='440' height='440' fill='url(%23gd)'/%3E%3Cpath d='M0 88 H88 L132 132 H264 L308 88 H440 M0 352 H110 L154 308 H286 L330 352 H440 M176 0 V66 L220 110 V242 L176 286 V440 M352 0 V132 L308 176 V308 L352 352 V440' stroke='%23FFFFFF' stroke-opacity='0.068' stroke-width='1'/%3E%3Cpath d='M88 88 L88 220 L132 264 H220 M264 132 L308 176' stroke='%23FF5D34' stroke-opacity='0.18' stroke-width='1' stroke-dasharray='3 5'/%3E%3Ccircle cx='132' cy='132' r='11' stroke='%23FF5D34' stroke-opacity='0.24' stroke-width='0.8'/%3E%3Ccircle cx='132' cy='132' r='3' fill='%23FF5D34' fill-opacity='0.52'/%3E%3Ccircle cx='308' cy='176' r='9' stroke='%23FFFFFF' stroke-opacity='0.11' stroke-width='0.8'/%3E%3Ccircle cx='308' cy='176' r='2.6' fill='%23FFFFFF' fill-opacity='0.20'/%3E%3Ccircle cx='220' cy='242' r='12' stroke='%23FF5D34' stroke-opacity='0.20' stroke-width='0.8'/%3E%3Ccircle cx='220' cy='242' r='2.8' fill='%23FF5D34' fill-opacity='0.44'/%3E%3Ccircle cx='88' cy='220' r='2.4' fill='%23FFFFFF' fill-opacity='0.18'/%3E%3Ccircle cx='330' cy='352' r='3' fill='%23FF5D34' fill-opacity='0.38'/%3E%3Ccircle cx='154' cy='308' r='2.4' fill='%23FFFFFF' fill-opacity='0.18'/%3E%3C/svg%3E");
   }
 
   * { box-sizing: border-box; }
@@ -89,16 +93,33 @@
   .font-display { font-family: 'Bricolage Grotesque', 'Plus Jakarta Sans', sans-serif; letter-spacing: -0.03em; }
   .font-mono { font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace; }
 
-  .app-shell { min-height: 100vh; background: var(--canvas); }
+  .app-shell {
+    min-height: 100vh;
+    background-color: var(--canvas);
+    background-image:
+      radial-gradient(760px 440px at 88% 4%, var(--brand-soft), transparent 68%),
+      radial-gradient(620px 380px at 18% 96%, rgba(240, 78, 35, .045), transparent 70%),
+      var(--net-bg-svg);
+    background-attachment: fixed;
+    background-size: auto, auto, 440px 440px;
+  }
+  html[data-theme="dark"] .app-shell {
+    background-image:
+      radial-gradient(760px 440px at 88% 4%, rgba(255, 93, 52, .10), transparent 68%),
+      radial-gradient(620px 380px at 18% 96%, rgba(255, 93, 52, .05), transparent 70%),
+      var(--net-bg-svg);
+  }
   .sidebar {
     width: 260px;
     background: var(--surface);
     border-right: 1px solid var(--line);
     transition: background-color .18s ease, border-color .18s ease;
   }
-  .main-area { min-width: 0; background: var(--canvas); }
+  .main-area { min-width: 0; background: transparent; }
   .topbar-bar {
-    background: var(--surface);
+    background: var(--topbar-bg);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--line);
     transition: background-color .18s ease, border-color .18s ease;
   }
@@ -294,22 +315,45 @@
   .brand-logo {
     display: block;
     overflow: hidden;
-    background: linear-gradient(135deg, #FF5D34 0%, #F04E23 55%, #111214 100%);
-    box-shadow: 0 4px 12px -2px rgba(240, 78, 35, 0.30);
+    background: transparent;
+    box-shadow: 0 6px 16px -3px rgba(240, 78, 35, 0.42);
   }
   .brand-logo-img { width: 100%; height: 100%; object-fit: cover; display: block; }
 
   .auth-portal-backdrop {
-    background:
+    background-color: var(--canvas);
+    background-image:
       radial-gradient(680px 380px at 14% 12%, var(--brand-soft), transparent 70%),
-      radial-gradient(540px 320px at 88% 86%, rgba(17, 18, 20, .05), transparent 70%),
-      var(--canvas);
+      radial-gradient(560px 340px at 88% 86%, rgba(240, 78, 35, .07), transparent 70%),
+      var(--net-bg-svg);
+    background-size: auto, auto, 440px 440px;
   }
   html[data-theme="dark"] .auth-portal-backdrop {
-    background:
-      radial-gradient(640px 360px at 14% 12%, rgba(255, 93, 52, .14), transparent 68%),
-      radial-gradient(540px 340px at 86% 88%, rgba(255, 93, 52, .07), transparent 72%),
-      #0C0D10;
+    background-color: #0C0D10;
+    background-image:
+      radial-gradient(640px 360px at 14% 12%, rgba(255, 93, 52, .16), transparent 68%),
+      radial-gradient(540px 340px at 86% 88%, rgba(255, 93, 52, .08), transparent 72%),
+      var(--net-bg-svg);
+    background-size: auto, auto, 440px 440px;
+  }
+
+  .import-type-card {
+    text-align: left;
+    padding: 14px 16px;
+    border-radius: 14px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    transition: border-color .15s ease, background-color .15s ease, transform .12s ease, box-shadow .15s ease;
+  }
+  .import-type-card:hover {
+    border-color: var(--line-strong);
+    background: var(--surface-hover);
+    transform: translateY(-1px);
+  }
+  .import-type-card.active {
+    border-color: var(--brand);
+    background: var(--brand-soft);
+    box-shadow: 0 0 0 1px var(--brand-border), 0 8px 20px -10px rgba(240, 78, 35, .32);
   }
 
   /* Port & Switch Faceplate Matrix */
