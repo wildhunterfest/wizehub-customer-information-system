@@ -27,7 +27,9 @@ var EXCEL_STYLES = {
   TOTAL_INT: 18,
   KPI_INT: 19,
   KPI_CURR: 20,
-  KPI_PCT: 21
+  KPI_PCT: 21,
+  TH_REQUIRED: 22,
+  TH_OPTIONAL: 23
 };
 
 var CRC32_TABLE_ = (function() {
@@ -319,7 +321,7 @@ function buildStylesXml_() {
     '<font><b/><sz val="10"/><color rgb="FF17243A"/><name val="Calibri"/></font>',
     '<font><b/><sz val="12"/><color rgb="FF3157D5"/><name val="Calibri"/></font>',
     '</fonts>',
-    '<fills count="10">',
+    '<fills count="12">',
     '<fill><patternFill patternType="none"/></fill>',
     '<fill><patternFill patternType="gray125"/></fill>',
     '<fill><patternFill patternType="solid"><fgColor rgb="FF17243A"/></patternFill></fill>',
@@ -330,6 +332,8 @@ function buildStylesXml_() {
     '<fill><patternFill patternType="solid"><fgColor rgb="FFECFDF3"/></patternFill></fill>',
     '<fill><patternFill patternType="solid"><fgColor rgb="FFFFFAEB"/></patternFill></fill>',
     '<fill><patternFill patternType="solid"><fgColor rgb="FFFEF3F2"/></patternFill></fill>',
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFC8321A"/></patternFill></fill>',
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF334155"/></patternFill></fill>',
     '</fills>',
     '<borders count="4">',
     '<border><left/><right/><top/><bottom/><diagonal/></border>',
@@ -338,7 +342,7 @@ function buildStylesXml_() {
     '<border><left style="thin"><color rgb="FFE2E8F0"/></left><right style="thin"><color rgb="FFE2E8F0"/></right><top style="medium"><color rgb="FF3157D5"/></top><bottom style="double"><color rgb="FF3157D5"/></bottom><diagonal/></border>',
     '</borders>',
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>',
-    '<cellXfs count="22">',
+    '<cellXfs count="24">',
     '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>',
     '<xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" indent="1"/></xf>',
     '<xf numFmtId="0" fontId="2" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment vertical="center" indent="1"/></xf>',
@@ -361,6 +365,8 @@ function buildStylesXml_() {
     '<xf numFmtId="3" fontId="9" fillId="6" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>',
     '<xf numFmtId="164" fontId="5" fillId="7" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>',
     '<xf numFmtId="165" fontId="3" fillId="3" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="right" vertical="center"/></xf>',
+    '<xf numFmtId="0" fontId="4" fillId="10" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>',
+    '<xf numFmtId="0" fontId="4" fillId="11" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center" wrapText="1"/></xf>',
     '</cellXfs>',
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>',
     '</styleSheet>'
@@ -415,8 +421,10 @@ function buildWorksheetXml_(sheetModel, sharedStrings, hasDrawing) {
   var parts = ['<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'];
   parts.push('<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">');
 
-  if (sheetModel.freezeHeader) {
-    parts.push('<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="A2" sqref="A2"/></sheetView></sheetViews>');
+  var freezeRows = sheetModel.freezeRows || (sheetModel.freezeHeader ? 1 : 0);
+  if (freezeRows > 0) {
+    var topCell = "A" + (freezeRows + 1);
+    parts.push('<sheetViews><sheetView workbookViewId="0"><pane ySplit="' + freezeRows + '" topLeftCell="' + topCell + '" activePane="bottomLeft" state="frozen"/><selection pane="bottomLeft" activeCell="' + topCell + '" sqref="' + topCell + '"/></sheetView></sheetViews>');
   } else {
     parts.push('<sheetViews><sheetView workbookViewId="0"><selection activeCell="A1" sqref="A1"/></sheetView></sheetViews>');
   }
@@ -1837,5 +1845,267 @@ function apiExportCompleteExcel(sessionToken) {
       archived: archivedObjects.length,
       auditLogs: auditCount
     }
+  };
+}
+
+var CUSTOMER_IMPORT_TEMPLATE_COLUMNS_ = [
+  { key: "CUSTOMER_NAME", group: "WAJIB", badge: "WAJIB", label: "Nama Pelanggan", format: "Teks bebas (nama akun/layanan utama)", example: "PT Contoh Nusantara", desc: "Wajib diisi. Baris tanpa Nama Pelanggan akan ditolak (INVALID)." },
+  { key: "CUSTOMER_TYPE", group: "WAJIB", badge: "WAJIB", label: "Tipe Pelanggan", format: "Local Loop / Corporate / Enterprise / Dedicated / Retail / Other", example: "Corporate", desc: "Wajib diisi sesuai daftar tipe pada sheet Referensi Nilai Valid." },
+  { key: "CUSTOMER_STATUS", group: "WAJIB", badge: "WAJIB", label: "Status Layanan", format: "Active / Prospect / Draft / Suspended / Inactive", example: "Active", desc: "Wajib diisi (jika dikosongkan sistem mengisi default Active). Gunakan Draft jika data masih sementara." },
+  { key: "PHONE", group: "WAJIB", badge: "WAJIB (Min. 1 Kontak)", label: "No. Telepon Utama", format: "Angka 7–15 digit (misal 081234567890)", example: "081200000001", desc: "Minimal salah satu dari PHONE atau EMAIL wajib diisi agar status kelengkapan menjadi Complete." },
+  { key: "EMAIL", group: "WAJIB", badge: "WAJIB (Min. 1 Kontak)", label: "Email Pelanggan", format: "Format email valid (nama@domain.tld)", example: "ops@contoh-nusantara.example", desc: "Minimal salah satu dari PHONE atau EMAIL wajib diisi. Email tidak valid akan ditandai INVALID." },
+  { key: "COMPANY_NAME", group: "OPSIONAL", badge: "OPSIONAL", label: "Nama Perusahaan", format: "Nama badan usaha resmi", example: "PT Contoh Nusantara Tbk", desc: "Bisa menyusul diisi, namun sangat disarankan diisi untuk membantu deteksi duplikat otomatis." },
+  { key: "CUSTOMER_CATEGORY", group: "OPSIONAL", badge: "OPSIONAL", label: "Kategori / Segmen", format: "ISP / Operator, Enterprise, Government, Education, SMB", example: "Enterprise", desc: "Opsional untuk klasifikasi laporan segmen pelanggan." },
+  { key: "CONTACT_PERSON", group: "OPSIONAL", badge: "OPSIONAL", label: "Nama PIC Utama", format: "Nama kontak PIC pelanggan", example: "Budi Santoso", desc: "Opsional (sangat disarankan untuk pelanggan tipe Local Loop)." },
+  { key: "ALTERNATIVE_PHONE", group: "OPSIONAL", badge: "OPSIONAL", label: "Telepon Alternatif", format: "Angka 7–15 digit", example: "0215550101", desc: "Opsional untuk kontak darurat / NOC / WhatsApp cadangan." },
+  { key: "ADDRESS", group: "OPSIONAL", badge: "OPSIONAL", label: "Alamat Pemasangan", format: "Alamat lengkap lokasi pelanggan", example: "Jl. Contoh Merdeka No. 10", desc: "Opsional, bisa dilengkapi kemudian pada halaman Profil Pelanggan." },
+  { key: "CITY", group: "OPSIONAL", badge: "OPSIONAL", label: "Kota", format: "Nama kota/kabupaten", example: "Jakarta", desc: "Opsional untuk filter wilayah/cabang." },
+  { key: "PROVINCE", group: "OPSIONAL", badge: "OPSIONAL", label: "Provinsi", format: "Nama provinsi", example: "DKI Jakarta", desc: "Opsional untuk pemetaan regional." },
+  { key: "CUSTOMER_SOURCE", group: "OPSIONAL", badge: "OPSIONAL", label: "Sumber Pelanggan", format: "Direct Sales / Referral / Website / Partner", example: "Direct Sales", desc: "Opsional; jika kosong sistem menandai sumber sebagai Import Batch." },
+  { key: "ASSIGNED_STAFF", group: "OPSIONAL", badge: "OPSIONAL", label: "Sales / Staff PIC", format: "Email atau nama Sales/Staff internal", example: "sales@perusahaan.example", desc: "Opsional untuk pembagian scope akses Staff." },
+  { key: "SERVICE_TYPE", group: "OPSIONAL", badge: "OPSIONAL", label: "Detail Layanan", format: "Deskripsi paket / layanan", example: "Dedicated Internet 100 Mbps", desc: "Opsional; bisa ditambahkan menyusul setelah aktivasi." },
+  { key: "BANDWIDTH", group: "OPSIONAL", badge: "OPSIONAL", label: "Bandwidth", format: "Angka + satuan (misal 100 Mbps, 1 Gbps)", example: "100 Mbps", desc: "Opsional untuk ringkasan kapasitas layanan." },
+  { key: "BRAND", group: "OPSIONAL", badge: "OPSIONAL", label: "Brand", format: "CIFO / SIMAYA / FORTIVA", example: "CIFO", desc: "Opsional untuk pengelompokan unit brand." },
+  { key: "BRANCH", group: "OPSIONAL", badge: "OPSIONAL", label: "Cabang", format: "Nama cabang operasional", example: "Jakarta", desc: "Opsional untuk laporan per cabang." },
+  { key: "SITE_NAME", group: "OPSIONAL", badge: "OPSIONAL", label: "Nama Site", format: "Nama lokasi/titik instalasi", example: "Kantor Pusat", desc: "Opsional khusus pelanggan multi-site / Local Loop." },
+  { key: "IP_ADDRESS", group: "OPSIONAL", badge: "OPSIONAL", label: "IP Address", format: "IPv4 / subnet pelanggan", example: "198.51.100.10/29", desc: "Opsional, dapat menyusul setelah provisioning teknis." },
+  { key: "NOTES", group: "OPSIONAL", badge: "OPSIONAL", label: "Catatan Tambahan", format: "Teks bebas", example: "Jadwal instalasi menyusul", desc: "Opsional untuk catatan tim Sales/NOC." }
+];
+
+function buildImportTemplateGuideSheet_() {
+  var rows = [];
+  var merges = ["A1:F1", "A2:F2", "A4:F4"];
+  var rowHeights = { 1: 30, 2: 24, 4: 22 };
+
+  rows.push([
+    { v: "PANDUAN PENGISIAN FORM IMPORT BATCH PELANGGAN — WIZEHUB CIS", s: EXCEL_STYLES.TITLE },
+    { v: "", s: EXCEL_STYLES.TITLE }, { v: "", s: EXCEL_STYLES.TITLE },
+    { v: "", s: EXCEL_STYLES.TITLE }, { v: "", s: EXCEL_STYLES.TITLE }, { v: "", s: EXCEL_STYLES.TITLE }
+  ]);
+  rows.push([
+    { v: "Isi data pelanggan pada sheet 'Form Import Pelanggan', lalu unggah langsung file .xlsx ini di menu Reports -> Batch Import (.xlsx / .csv).", s: EXCEL_STYLES.SUBTITLE },
+    { v: "", s: EXCEL_STYLES.SUBTITLE }, { v: "", s: EXCEL_STYLES.SUBTITLE },
+    { v: "", s: EXCEL_STYLES.SUBTITLE }, { v: "", s: EXCEL_STYLES.SUBTITLE }, { v: "", s: EXCEL_STYLES.SUBTITLE }
+  ]);
+  rows.push([]);
+  rows.push([
+    { v: "A. HAL PENTING — KOLOM WAJIB HARUS DIISI (HEADER WARNA MERAH)", s: EXCEL_STYLES.SECTION },
+    { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION },
+    { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }
+  ]);
+  rows.push([
+    { v: "NAMA KOLOM", s: EXCEL_STYLES.TH_REQUIRED },
+    { v: "STATUS", s: EXCEL_STYLES.TH_REQUIRED },
+    { v: "LABEL", s: EXCEL_STYLES.TH_REQUIRED },
+    { v: "FORMAT / NILAI VALID", s: EXCEL_STYLES.TH_REQUIRED },
+    { v: "CONTOH PENGISIAN", s: EXCEL_STYLES.TH_REQUIRED },
+    { v: "KETERANGAN & ATURAN VALIDASI", s: EXCEL_STYLES.TH_REQUIRED }
+  ]);
+
+  var requiredCols = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group === "WAJIB"; });
+  requiredCols.forEach(function(col, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: col.key, s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: col.badge, s: EXCEL_STYLES.BADGE_RED },
+      { v: col.label, s: td },
+      { v: col.format, s: td },
+      { v: col.example, s: td },
+      { v: col.desc, s: td }
+    ]);
+  });
+
+  rows.push([]);
+  var optSectionRow = rows.length + 1;
+  merges.push("A" + optSectionRow + ":F" + optSectionRow);
+  rowHeights[optSectionRow] = 22;
+  rows.push([
+    { v: "B. KOLOM OPSIONAL — BISA MENYUSUL DIISI KEMUDIAN (HEADER WARNA ABU GELAP)", s: EXCEL_STYLES.SECTION },
+    { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION },
+    { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }
+  ]);
+  rows.push([
+    { v: "NAMA KOLOM", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "STATUS", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "LABEL", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "FORMAT / NILAI VALID", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "CONTOH PENGISIAN", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "KETERANGAN", s: EXCEL_STYLES.TH_OPTIONAL }
+  ]);
+
+  var optionalCols = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group !== "WAJIB"; });
+  optionalCols.forEach(function(col, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: col.key, s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: col.badge, s: EXCEL_STYLES.BADGE_BLUE },
+      { v: col.label, s: td },
+      { v: col.format, s: td },
+      { v: col.example, s: td },
+      { v: col.desc, s: td }
+    ]);
+  });
+
+  rows.push([]);
+  var tipsSectionRow = rows.length + 1;
+  merges.push("A" + tipsSectionRow + ":F" + tipsSectionRow);
+  rowHeights[tipsSectionRow] = 22;
+  rows.push([
+    { v: "C. ATURAN PENTING SAAT UPLOAD BATCH", s: EXCEL_STYLES.SECTION },
+    { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION },
+    { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }, { v: "", s: EXCEL_STYLES.SECTION }
+  ]);
+
+  var tips = [
+    ["1. Jangan ubah nama kolom Baris 1", "Pastikan nama kolom pada Baris 1 sheet 'Form Import Pelanggan' tetap utuh agar sistem memetakan data secara otomatis."],
+    ["2. Baris Legend & [CONTOH]", "Baris 2 (penanda WAJIB/OPSIONAL) dan baris yang diawali '[CONTOH]' otomatis dilewati saat upload, namun tetap disarankan menghapus contoh sebelum mengisi."],
+    ["3. Format File Upload", "Anda dapat langsung mengunggah file .xlsx ini tanpa perlu mengubah ke CSV terlebih dahulu. Format .csv juga tetap didukung."],
+    ["4. Pelanggan Tipe Local Loop", "Pelanggan Local Loop dapat diimpor via batch, namun status kelengkapan otomatis ditandai Incomplete sampai detail fisik (DC -> Rack -> Switch -> Port -> VLAN) ditambahkan di menu Interconnections."],
+    ["5. Deteksi Duplikat & Validasi", "Sebelum disimpan ke database, tahap 'Validasi & Preview' menampilkan baris READY, WARNING/DUPLICATE, dan INVALID sehingga data aman dari duplikasi."]
+  ];
+  tips.forEach(function(t, idx) {
+    var rNum = rows.length + 1;
+    merges.push("B" + rNum + ":F" + rNum);
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: t[0], s: EXCEL_STYLES.BADGE_AMBER },
+      { v: t[1], s: td }, { v: "", s: td }, { v: "", s: td }, { v: "", s: td }, { v: "", s: td }
+    ]);
+  });
+
+  return {
+    name: "Panduan Pengisian",
+    rows: rows,
+    colCount: 6,
+    colWidths: [26, 22, 22, 34, 28, 48],
+    fixedColWidths: [true, true, true, true, true, true],
+    merges: merges,
+    rowHeights: rowHeights,
+    freezeRows: 0
+  };
+}
+
+function buildImportTemplateFormSheet_() {
+  var headersRow = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function(c) {
+    return {
+      v: c.key,
+      s: c.group === "WAJIB" ? EXCEL_STYLES.TH_REQUIRED : EXCEL_STYLES.TH_OPTIONAL
+    };
+  });
+  var legendRow = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function(c) {
+    return {
+      v: c.badge,
+      s: c.group === "WAJIB" ? EXCEL_STYLES.BADGE_RED : EXCEL_STYLES.BADGE_BLUE
+    };
+  });
+
+  var sample1 = [
+    "[CONTOH] PT Contoh Nusantara", "Corporate", "Active", "081200000001", "ops@contoh-nusantara.example",
+    "PT Contoh Nusantara Tbk", "Enterprise", "Budi Santoso", "0215550101", "Jl. Contoh Merdeka No. 10",
+    "Jakarta", "DKI Jakarta", "Direct Sales", "", "Dedicated Internet 100 Mbps", "100 Mbps",
+    "CIFO", "Jakarta", "Kantor Pusat", "198.51.100.10/29", "Hapus atau timpa baris contoh ini"
+  ].map(function(v) { return { v: v, s: EXCEL_STYLES.TD }; });
+
+  var sample2 = [
+    "[CONTOH] PT Contoh Metro Loop", "Local Loop", "Active", "081200000002", "noc@contoh-loop.example",
+    "PT Contoh Metro Loop", "ISP / Operator", "Siti Rahma", "", "Jl. Contoh Industri No. 25",
+    "Bandung", "Jawa Barat", "Partner", "", "Local Loop Metro E 1 Gbps", "1 Gbps",
+    "SIMAYA", "Bandung", "Site Cabang Bandung", "", "Detail DC/Switch/Port/VLAN dilengkapi setelah import"
+  ].map(function(v) { return { v: v, s: EXCEL_STYLES.TD_ALT }; });
+
+  var blankRows = [];
+  for (var i = 0; i < 20; i++) {
+    var st = i % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    blankRows.push(CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function() { return { v: "", s: st }; }));
+  }
+
+  return {
+    name: "Form Import Pelanggan",
+    rows: [headersRow, legendRow, sample1, sample2].concat(blankRows),
+    colCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.length,
+    colWidths: [28, 16, 16, 18, 28, 26, 18, 20, 18, 30, 15, 16, 16, 22, 26, 14, 12, 14, 22, 18, 30],
+    fixedColWidths: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.map(function() { return true; }),
+    rowHeights: { 1: 24, 2: 20 },
+    freezeRows: 2,
+    autoFilterRef: "A1:" + colLetter_(CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.length) + "4"
+  };
+}
+
+function buildImportTemplateReferencesSheet_() {
+  var rows = [];
+  rows.push([
+    { v: "KATEGORI REFERENSI", s: EXCEL_STYLES.TH },
+    { v: "NILAI VALID (GUNAKAN PERSIS)", s: EXCEL_STYLES.TH },
+    { v: "KETERANGAN", s: EXCEL_STYLES.TH }
+  ]);
+
+  var refs = readObjects_(DB.REFERENCES).filter(function(r) { return isTrue_(r.ACTIVE); });
+  var targetCats = ["CUSTOMER_TYPE", "CUSTOMER_STATUS", "CUSTOMER_CATEGORY", "CUSTOMER_SOURCE"];
+  refs
+    .filter(function(r) { return targetCats.indexOf(clean_(r.CATEGORY)) !== -1; })
+    .sort(function(a, b) {
+      if (clean_(a.CATEGORY) !== clean_(b.CATEGORY)) return clean_(a.CATEGORY).localeCompare(clean_(b.CATEGORY));
+      return (Number(a.SORT_ORDER) || 0) - (Number(b.SORT_ORDER) || 0);
+    })
+    .forEach(function(r, idx) {
+      var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+      rows.push([
+        { v: clean_(r.CATEGORY), s: EXCEL_STYLES.BADGE_BLUE },
+        { v: clean_(r.CODE || r.LABEL), s: td },
+        { v: clean_(r.LABEL), s: td }
+      ]);
+    });
+
+  rows.push([]);
+  rows.push([
+    { v: "ATURAN VALIDASI AKTIF", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "TARGET FIELD", s: EXCEL_STYLES.TH_OPTIONAL },
+    { v: "PESAN / KEBIJAKAN", s: EXCEL_STYLES.TH_OPTIONAL }
+  ]);
+  getActiveValidationRules_().forEach(function(rule, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: clean_(rule.CUSTOMER_TYPE) + (isTrue_(rule.REQUIRED) ? " (Wajib)" : " (Opsional)"), s: isTrue_(rule.REQUIRED) ? EXCEL_STYLES.BADGE_RED : EXCEL_STYLES.BADGE_GREEN },
+      { v: clean_(rule.FIELD_NAME), s: td },
+      { v: clean_(rule.ERROR_MESSAGE), s: td }
+    ]);
+  });
+
+  return {
+    name: "Referensi Nilai Valid",
+    rows: rows,
+    colCount: 3,
+    colWidths: [28, 28, 52],
+    fixedColWidths: [true, true, true],
+    freezeRows: 1
+  };
+}
+
+function apiDownloadCustomerImportTemplate(sessionToken) {
+  var auth = requireAuth_(sessionToken, "");
+  if (!auth.permissions["report:import"] && !auth.permissions["customer:create"]) {
+    throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import batch.");
+  }
+
+  var sheetsSpec = [
+    buildImportTemplateGuideSheet_(),
+    buildImportTemplateFormSheet_(),
+    buildImportTemplateReferencesSheet_()
+  ];
+  var base64Content = buildXlsxBase64_(sheetsSpec, []);
+  var today = formatDateIsoLocal_(new Date()) || "template";
+  var filename = "WizeHub-Form-Import-Pelanggan-" + today + ".xlsx";
+
+  logAction_(auth.actor, "EXPORT", "IMPORT_TEMPLATE", "XLSX", "Mengunduh form template import batch pelanggan (.xlsx).");
+
+  return {
+    success: true,
+    filename: filename,
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    base64Content: base64Content,
+    sheetCount: sheetsSpec.length,
+    columnCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.length,
+    requiredCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group === "WAJIB"; }).length,
+    optionalCount: CUSTOMER_IMPORT_TEMPLATE_COLUMNS_.filter(function(c) { return c.group !== "WAJIB"; }).length
   };
 }

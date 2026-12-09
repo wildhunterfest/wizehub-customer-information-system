@@ -244,7 +244,7 @@ function apiExportReportCsv(sessionToken, reportType, filters) {
 }
 
 function normalizeCsvImportHeader_(header) {
-  var h = clean_(header).toUpperCase().replace(/[^A-Z0-9]+/g, "_");
+  var h = clean_(header).replace(/\*+/g, "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
   var aliases = {
     NAMA_PELANGGAN: "CUSTOMER_NAME",
     CUSTOMER_NAME: "CUSTOMER_NAME",
@@ -265,6 +265,7 @@ function normalizeCsvImportHeader_(header) {
     CONTACT_PERSON: "CONTACT_PERSON",
     TELEPON: "PHONE",
     NO_TELP: "PHONE",
+    NO_HP: "PHONE",
     PHONE: "PHONE",
     TELEPON_ALTERNATIF: "ALTERNATIVE_PHONE",
     ALTERNATIVE_PHONE: "ALTERNATIVE_PHONE",
@@ -279,26 +280,206 @@ function normalizeCsvImportHeader_(header) {
     CUSTOMER_SOURCE: "CUSTOMER_SOURCE",
     ASSIGNED_STAFF: "ASSIGNED_STAFF",
     STAFF: "ASSIGNED_STAFF",
+    SALES: "ASSIGNED_STAFF",
     SERVICE_TYPE: "SERVICE_TYPE",
     LAYANAN: "SERVICE_TYPE",
+    BANDWIDTH: "BANDWIDTH",
+    BRAND: "BRAND",
+    BRANCH: "BRANCH",
+    CABANG: "BRANCH",
+    SITE_NAME: "SITE_NAME",
+    NAMA_SITE: "SITE_NAME",
+    SITE: "SITE_NAME",
+    IP_ADDRESS: "IP_ADDRESS",
+    IP: "IP_ADDRESS",
     CATATAN: "NOTES",
     NOTES: "NOTES"
   };
   return aliases[h] || h;
 }
 
-function parseCustomerImportRows_(csvText) {
-  var grid = parseCsvText_(csvText);
+function decodeXmlEntitiesForXlsx_(s) {
+  if (!s) return "";
+  return String(s)
+    .replace(/&#x([0-9a-fA-F]+);/g, function(_, h) { return String.fromCharCode(parseInt(h, 16)); })
+    .replace(/&#(\d+);/g, function(_, d) { return String.fromCharCode(parseInt(d, 10)); })
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function xlsxColLettersToIdx_(letters) {
+  var idx = 0;
+  for (var i = 0; i < letters.length; i++) {
+    idx = idx * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return idx - 1;
+}
+
+function parseXlsxBase64ToGrid_(base64Content) {
+  var rawB64 = String(base64Content || "").replace(/^data:[^;]+;base64,/, "").trim();
+  if (!rawB64) throw new Error("File Excel (.xlsx) kosong.");
+
+  var zipBytes = Utilities.base64Decode(rawB64);
+  var zipBlob = Utilities.newBlob(zipBytes, "application/zip", "import.xlsx");
+  var entries = Utilities.unzip(zipBlob);
+  var fileMap = {};
+  entries.forEach(function(blob) {
+    var name = String(blob.getName() || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    fileMap[name] = blob.getDataAsString("UTF-8");
+  });
+
+  var wbXml = fileMap["xl/workbook.xml"] || "";
+  var relsXml = fileMap["xl/_rels/workbook.xml.rels"] || "";
+  if (!wbXml) throw new Error("Format file .xlsx tidak valid (workbook.xml tidak ditemukan).");
+
+  var sst = [];
+  var sstXml = fileMap["xl/sharedStrings.xml"] || "";
+  if (sstXml) {
+    var siRe = /<si\b[^>]*>([\s\S]*?)<\/si>/g;
+    var sm;
+    while ((sm = siRe.exec(sstXml)) !== null) {
+      var tRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+      var parts = [];
+      var tm;
+      while ((tm = tRe.exec(sm[1])) !== null) {
+        parts.push(decodeXmlEntitiesForXlsx_(tm[1]));
+      }
+      sst.push(parts.join(""));
+    }
+  }
+
+  var rels = {};
+  var relRe = /<Relationship\b([^>]*?)\/?>/g;
+  var rm;
+  while ((rm = relRe.exec(relsXml)) !== null) {
+    var idM = /Id="([^"]+)"/.exec(rm[1]);
+    var tgtM = /Target="([^"]+)"/.exec(rm[1]);
+    if (idM && tgtM) {
+      var tgt = tgtM[1].replace(/^\/+/, "");
+      if (tgt.indexOf("xl/") !== 0) tgt = "xl/" + tgt;
+      rels[idM[1]] = tgt;
+    }
+  }
+
+  var sheets = [];
+  var shRe = /<sheet\b([^>]*?)\/?>/g;
+  var shm;
+  while ((shm = shRe.exec(wbXml)) !== null) {
+    var nM = /name="([^"]+)"/.exec(shm[1]);
+    var rM = /r:id="([^"]+)"/.exec(shm[1]);
+    if (nM && rM && rels[rM[1]]) {
+      sheets.push({ name: decodeXmlEntitiesForXlsx_(nM[1]), target: rels[rM[1]] });
+    }
+  }
+  if (!sheets.length) throw new Error("Tidak ada worksheet ditemukan di dalam file .xlsx.");
+
+  var chosen = sheets.find(function(s) { return /form\s*import|pelanggan|customer/i.test(s.name); }) ||
+    sheets.find(function(s) { return !/panduan|guide|referensi|reference|petunjuk/i.test(s.name); }) ||
+    sheets[0];
+
+  var sheetXml = fileMap[chosen.target] || "";
+  if (!sheetXml) throw new Error("Worksheet '" + chosen.name + "' tidak dapat dibaca.");
+
+  var grid = [];
+  var rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  var rowM;
+  while ((rowM = rowRe.exec(sheetXml)) !== null) {
+    var rowArr = [];
+    var cellRe = /<c\b([^>]*?)\/>|<c\b([^>]*?)>([\s\S]*?)<\/c>/g;
+    var cm;
+    while ((cm = cellRe.exec(rowM[1])) !== null) {
+      var attrs = cm[1] !== undefined ? cm[1] : cm[2];
+      var inner = cm[3] || "";
+      var refM = /\br="([A-Z]+)\d+"/.exec(attrs);
+      if (!refM) continue;
+      var colIdx = xlsxColLettersToIdx_(refM[1]);
+      var tM = /\bt="([^"]*)"/.exec(attrs);
+      var type = tM ? tM[1] : "";
+      var val = "";
+      if (type === "s") {
+        var vM = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        if (vM) {
+          var sIdx = parseInt(vM[1], 10);
+          val = (sIdx >= 0 && sIdx < sst.length) ? sst[sIdx] : "";
+        }
+      } else if (type === "inlineStr") {
+        var itRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        var iParts = [];
+        var itm;
+        while ((itm = itRe.exec(inner)) !== null) iParts.push(decodeXmlEntitiesForXlsx_(itm[1]));
+        val = iParts.join("");
+      } else {
+        var nvM = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        if (nvM) {
+          val = decodeXmlEntitiesForXlsx_(nvM[1]);
+          if ((type === "" || type === "n") && /^-?\d+\.0+$/.test(val)) {
+            val = val.replace(/\.0+$/, "");
+          }
+        }
+      }
+      while (rowArr.length <= colIdx) rowArr.push("");
+      rowArr[colIdx] = val;
+    }
+    if (rowArr.some(function(c) { return clean_(c) !== ""; })) {
+      grid.push(rowArr);
+    }
+  }
+
+  return { grid: grid, sheetName: chosen.name };
+}
+
+function isTemplateLegendOrSampleRow_(rowVals, mappedHeaders) {
+  var nonEmpty = (rowVals || []).map(clean_).filter(Boolean);
+  if (!nonEmpty.length) return true;
+  var legendTokens = nonEmpty.filter(function(v) {
+    return /^(WAJIB|OPSIONAL|WAJIB\s*\([^)]*\))$/i.test(v);
+  });
+  if (legendTokens.length >= 2 && legendTokens.length >= Math.floor(nonEmpty.length * 0.6)) {
+    return true;
+  }
+  var nameIdx = mappedHeaders.indexOf("CUSTOMER_NAME");
+  var firstName = nameIdx >= 0 ? clean_(rowVals[nameIdx]) : clean_(rowVals[0]);
+  if (/^\[CONTOH\]/i.test(firstName)) {
+    return true;
+  }
+  return false;
+}
+
+function parseCustomerImportRows_(input) {
+  var isObj = input && typeof input === "object";
+  var sourceFormat = "CSV";
+  var sourceSheetName = "";
+  var grid = [];
+
+  if (isObj && clean_(input.xlsxBase64)) {
+    sourceFormat = "XLSX";
+    var parsedXlsx = parseXlsxBase64ToGrid_(input.xlsxBase64);
+    grid = parsedXlsx.grid;
+    sourceSheetName = parsedXlsx.sheetName;
+  } else {
+    var csvText = isObj ? String(input.csvText || "") : String(input || "");
+    grid = parseCsvText_(csvText);
+  }
+
   if (grid.length < 2) {
-    throw new Error("CSV harus memiliki baris header dan minimal 1 baris data.");
+    throw new Error("File import harus memiliki baris header dan minimal 1 baris data.");
   }
 
   var mappedHeaders = grid[0].map(normalizeCsvImportHeader_);
   var rules = getActiveValidationRules_();
   var preview = [];
+  var skippedTemplateRows = 0;
 
   for (var i = 1; i < grid.length; i++) {
     var rowVals = grid[i];
+    if (isTemplateLegendOrSampleRow_(rowVals, mappedHeaders)) {
+      skippedTemplateRows++;
+      continue;
+    }
+
     var obj = {
       CUSTOMER_TYPE: "",
       CUSTOMER_NAME: "",
@@ -312,14 +493,19 @@ function parseCustomerImportRows_(csvText) {
       ADDRESS: "",
       CITY: "",
       PROVINCE: "",
-      CUSTOMER_SOURCE: "Import CSV",
+      CUSTOMER_SOURCE: sourceFormat === "XLSX" ? "Import Excel" : "Import CSV",
       ASSIGNED_STAFF: "",
       SERVICE_TYPE: "",
+      BANDWIDTH: "",
+      BRAND: "",
+      BRANCH: "",
+      SITE_NAME: "",
+      IP_ADDRESS: "",
       NOTES: ""
     };
 
     mappedHeaders.forEach(function(key, idx) {
-      if (obj.hasOwnProperty(key) && rowVals[idx] !== undefined) {
+      if (obj.hasOwnProperty(key) && rowVals[idx] !== undefined && clean_(rowVals[idx]) !== "") {
         obj[key] = clean_(rowVals[idx]);
       }
     });
@@ -346,14 +532,27 @@ function parseCustomerImportRows_(csvText) {
     });
   }
 
+  if (!preview.length && skippedTemplateRows > 0) {
+    throw new Error("Belum ada baris data pelanggan yang diisi (hanya baris panduan/contoh '[CONTOH]' yang ditemukan).");
+  }
+
+  preview._meta = {
+    sourceFormat: sourceFormat,
+    sourceSheetName: sourceSheetName,
+    skippedTemplateRows: skippedTemplateRows
+  };
   return preview;
 }
 
-function apiPreviewCustomerImport(sessionToken, csvText) {
+function apiPreviewCustomerImport(sessionToken, payloadOrCsv) {
   requireAuth_(sessionToken, "report:import");
-  var rows = parseCustomerImportRows_(csvText);
+  var rows = parseCustomerImportRows_(payloadOrCsv);
+  var meta = rows._meta || {};
   return {
     totalRows: rows.length,
+    sourceFormat: meta.sourceFormat || "CSV",
+    sourceSheetName: meta.sourceSheetName || "",
+    skippedTemplateRows: meta.skippedTemplateRows || 0,
     readyCount: rows.filter(function(r) { return r.status === "READY"; }).length,
     warningCount: rows.filter(function(r) { return r.status === "INCOMPLETE_WARNING" || r.status === "DUPLICATE_WARNING"; }).length,
     invalidCount: rows.filter(function(r) { return r.status === "INVALID"; }).length,
@@ -361,10 +560,12 @@ function apiPreviewCustomerImport(sessionToken, csvText) {
   };
 }
 
-function apiCommitCustomerImport(sessionToken, csvText, skipDuplicates) {
+function apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates) {
   var auth = requireAuth_(sessionToken, "report:import");
   return withLock_(function() {
-    var rows = parseCustomerImportRows_(csvText);
+    var rows = parseCustomerImportRows_(payloadOrCsv);
+    var meta = rows._meta || {};
+    var srcLabel = meta.sourceFormat || "CSV";
     var existingCustomers = readObjects_(DB.CUSTOMERS);
     var maxNum = 0;
     existingCustomers.forEach(function(c) {
@@ -408,18 +609,18 @@ function apiCommitCustomerImport(sessionToken, csvText, skipDuplicates) {
 
     if (toInsert.length > 0) {
       appendObjectsBatch_(DB.CUSTOMERS, toInsert);
-      // Run completeness evaluation across imported records so issues & notifications are recorded.
       runPeriodicValidationInternal_(auth.actor);
-      logAction_(auth.actor, "IMPORT", "CUSTOMER", "CSV",
-        "Mengimpor " + toInsert.length + " pelanggan via CSV (" + skipped.length + " baris dilewati).");
+      logAction_(auth.actor, "IMPORT", "CUSTOMER", srcLabel,
+        "Mengimpor " + toInsert.length + " pelanggan via " + srcLabel + " (" + skipped.length + " baris dilewati).");
     }
 
     return {
       success: true,
+      sourceFormat: srcLabel,
       importedCount: toInsert.length,
       skippedCount: skipped.length,
       skipped: skipped,
-      message: toInsert.length + " pelanggan berhasil diimpor, " + skipped.length + " baris dilewati."
+      message: toInsert.length + " pelanggan berhasil diimpor via " + srcLabel + ", " + skipped.length + " baris dilewati."
     };
   });
 }

@@ -4,23 +4,34 @@
   <base target="_top">
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="light dark">
   <title>WizeHub</title>
   <?!= include('frontend/Styles'); ?>
 </head>
 <body>
 
   <!-- PORTAL LOGIN & BOOTSTRAP SUPER ADMIN SCREEN -->
-  <div id="authScreen" class="min-h-screen flex items-center justify-center p-4 bg-canvas">
-    <div class="card w-full max-w-[420px] p-6 sm:p-8">
-      <div class="flex items-center gap-3 mb-6">
-        <div class="brand-logo w-10 h-10 rounded-xl shrink-0">
-          <img class="brand-logo-img" alt="WizeHub Logo">
+  <div id="authScreen" class="min-h-screen flex items-center justify-center p-4 auth-portal-backdrop relative">
+    <button type="button" id="authThemeToggleBtn" class="theme-toggle-pill fixed top-4 right-4 z-20" onclick="toggleThemeMode()" title="Ganti Mode Terang / Gelap">
+      <span class="signal-dot"></span><span class="theme-toggle-label">Dark Mode</span>
+    </button>
+    <div class="card w-full max-w-[440px] p-6 sm:p-8">
+      <div class="flex items-center justify-between gap-3 mb-5">
+        <div class="flex items-center gap-3">
+          <div class="brand-logo w-10 h-10 rounded-xl shrink-0">
+            <img class="brand-logo-img" alt="WizeHub Logo">
+          </div>
+          <div>
+            <div class="font-display font-extrabold text-[17px] text-ink leading-none">Wize<span class="text-brand">Hub</span></div>
+            <div class="text-[9.5px] font-mono font-bold tracking-wider text-slate-400 uppercase mt-1">Customer Information System</div>
+          </div>
         </div>
-        <div>
-          <div class="font-display font-extrabold text-[15px] text-ink">Wize<span class="text-brand">Hub</span></div>
-          <div class="text-[10px] font-bold tracking-wider text-slate-400 uppercase">Customer Information System</div>
-        </div>
+        <span class="editorial-pill"><span class="signal-dot"></span>CIS</span>
+      </div>
+      <div class="flex flex-wrap gap-1.5 mb-5">
+        <span class="editorial-pill">Data Center</span>
+        <span class="editorial-pill">Local Loop</span>
+        <span class="editorial-pill">Bundling</span>
       </div>
 
       <div id="authCheckingState" class="py-6 text-center">
@@ -215,7 +226,7 @@
 
     <!-- MAIN CONTENT -->
     <main class="main-area flex-1 min-h-screen">
-      <header class="h-[72px] bg-white border-b border-slate-200/80 flex items-center justify-between px-6 topbar-pad sticky top-0 z-40">
+      <header class="h-[72px] topbar-bar flex items-center justify-between px-6 topbar-pad sticky top-0 z-40">
         <div class="flex items-center gap-3 min-w-0">
           <button class="lg:hidden btn-ghost text-lg" onclick="toggleSidebar(true)" aria-label="Open menu">☰</button>
           <div class="min-w-0">
@@ -229,6 +240,10 @@
             <span class="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-xs">⌕</span>
             <input id="globalSearch" class="field !w-[210px] !py-1.5 !pl-8 !text-[11.5px]" placeholder="Cari pelanggan (Enter)..." onkeydown="if(event.key==='Enter'){openCustomersSub('all');document.getElementById('customerSearch').value=this.value;state.customerPage=1;loadCustomers();}">
           </div>
+
+          <button type="button" id="themeToggleBtn" class="theme-toggle-pill" onclick="toggleThemeMode()" title="Ganti Mode Terang / Gelap">
+            <span class="signal-dot"></span><span class="theme-toggle-label hidden sm:inline">Dark Mode</span>
+          </button>
 
           <!-- NOTIFICATION CENTER -->
           <div class="relative">

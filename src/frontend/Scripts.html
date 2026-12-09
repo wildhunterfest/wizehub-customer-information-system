@@ -52,6 +52,8 @@ const state = {
   bundlingData: { totals: {}, clients: [], sites: [] },
   bundlingAutoTriggered: false,
   charts: {},
+  chartSpecs: {},
+  pendingImportXlsx: null,
   confirmResolver: null,
   comboRegistry: {},
   switchPortViewMode: {},
@@ -831,46 +833,117 @@ async function loadDashboard() {
   }
 }
 
-function renderChart(key, canvasId, config) {
+function getCurrentTheme() {
+  return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
+}
+
+function syncThemeToggleButtons(theme) {
+  const active = theme === 'dark' ? 'dark' : 'light';
+  const label = active === 'dark' ? 'Light Mode' : 'Dark Mode';
+  const title = active === 'dark' ? 'Ganti ke Mode Terang' : 'Ganti ke Mode Gelap';
+  ['themeToggleBtn', 'authThemeToggleBtn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.setAttribute('aria-pressed', active === 'dark' ? 'true' : 'false');
+    btn.setAttribute('title', title);
+    const labelEl = btn.querySelector('.theme-toggle-label');
+    if (labelEl) labelEl.textContent = label;
+  });
+}
+
+function getChartThemeColors(theme) {
+  const isDark = (theme || getCurrentTheme()) === 'dark';
+  return {
+    isDark,
+    brand: isDark ? '#FF5D34' : '#F04E23',
+    brandSoft: isDark ? 'rgba(255, 93, 52, 0.18)' : 'rgba(240, 78, 35, 0.12)',
+    text: isDark ? '#D4D8E2' : '#4B505C',
+    muted: isDark ? '#9399A8' : '#616571',
+    grid: isDark ? 'rgba(255, 255, 255, 0.08)' : 'rgba(17, 18, 20, 0.07)',
+    empty: isDark ? '#262A34' : '#E5E2DA',
+    palette: isDark
+      ? ['#FF5D34', '#38BDF8', '#34D399', '#FBBF24', '#A78BFA', '#94A3B8']
+      : ['#F04E23', '#0EA5E9', '#10B981', '#F59E0B', '#8B5CF6', '#64748B']
+  };
+}
+
+function applyThemeMode(theme, persist = true) {
+  const next = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.setAttribute('data-theme', next);
+  document.documentElement.style.colorScheme = next;
+  if (persist) {
+    try { localStorage.setItem('cis_theme', next); } catch (e) {}
+  }
+  syncThemeToggleButtons(next);
+  Object.keys(state.chartSpecs || {}).forEach(key => {
+    const spec = state.chartSpecs[key];
+    if (spec && spec.canvasId && spec.configOrBuilder) {
+      renderChart(key, spec.canvasId, spec.configOrBuilder);
+    }
+  });
+}
+
+function toggleThemeMode() {
+  applyThemeMode(getCurrentTheme() === 'dark' ? 'light' : 'dark', true);
+}
+
+function renderChart(key, canvasId, configOrBuilder) {
   const canvas = document.getElementById(canvasId);
   if (!canvas || typeof Chart === 'undefined') return;
+  state.chartSpecs[key] = { canvasId, configOrBuilder };
+  const themeColors = getChartThemeColors();
+  const config = typeof configOrBuilder === 'function' ? configOrBuilder(themeColors) : configOrBuilder;
   if (state.charts[key]) state.charts[key].destroy();
   state.charts[key] = new Chart(canvas.getContext('2d'), config);
 }
 
 function renderDashboardCharts(charts) {
   const byType = charts.byType || { labels: [], values: [] };
-  renderChart('custType', 'chartCustomerType', {
+  renderChart('custType', 'chartCustomerType', tc => ({
     type: 'doughnut',
     data: {
       labels: byType.labels.length ? byType.labels : ['Belum ada data'],
       datasets: [{
         data: byType.values.length ? byType.values : [1],
-        backgroundColor: byType.values.length ? ['#3157D5', '#0EA5E9', '#10B981', '#F59E0B', '#8B5CF6', '#64748B'] : ['#E2E8F0'],
+        backgroundColor: byType.values.length ? tc.palette : [tc.empty],
         borderWidth: 0
       }]
     },
-    options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'bottom', labels: { boxWidth: 10, font: { size: 11 } } } }, cutout: '62%' }
-  });
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: {
+          position: 'bottom',
+          labels: { boxWidth: 10, color: tc.text, font: { family: 'Plus Jakarta Sans', size: 11, weight: '600' } }
+        }
+      },
+      cutout: '64%'
+    }
+  }));
 
   const byDc = charts.byDataCenter || { labels: [], values: [] };
-  renderChart('dcConn', 'chartDcConnections', {
+  renderChart('dcConn', 'chartDcConnections', tc => ({
     type: 'bar',
     data: {
       labels: byDc.labels.length ? byDc.labels : ['DC-ALPHA', 'DC-BETA', 'DC-GAMMA'],
       datasets: [{
         label: 'Interconnections',
         data: byDc.values.length ? byDc.values : [0, 0, 0],
-        backgroundColor: '#3157D5',
-        borderRadius: 6
+        backgroundColor: tc.brand,
+        borderRadius: 7
       }]
     },
     options: {
-      responsive: true, maintainAspectRatio: false,
+      responsive: true,
+      maintainAspectRatio: false,
       plugins: { legend: { display: false } },
-      scales: { y: { beginAtZero: true, ticks: { precision: 0 } }, x: { grid: { display: false } } }
+      scales: {
+        y: { beginAtZero: true, ticks: { precision: 0, color: tc.muted }, grid: { color: tc.grid } },
+        x: { ticks: { color: tc.muted }, grid: { display: false } }
+      }
     }
-  });
+  }));
 }
 
 function renderRecentCustomers(customers) {
@@ -1504,7 +1577,7 @@ function renderCustomerSheetFormBody() {
           return `
             <div>
               <label class="field-label">${escapeHtml(label)} <span class="text-[10px] font-semibold text-emerald-700">(IDR)</span></label>
-              <div class="flex items-stretch rounded-[10px] border border-slate-200 bg-white overflow-hidden focus-within:border-[#3157D5] focus-within:ring-2 focus-within:ring-indigo-100">
+              <div class="flex items-stretch rounded-[10px] border border-slate-200 bg-white overflow-hidden focus-within:border-brand focus-within:ring-2 focus-within:ring-orange-100">
                 <span class="px-2.5 flex items-center text-[11px] font-bold text-slate-600 bg-slate-100 border-r border-slate-200 select-none">Rp</span>
                 <input type="text" inputmode="decimal" data-ext-key="${escapeHtml(item.key)}" data-ext-type="currency" class="w-full px-2.5 py-2 text-[12.5px] bg-white focus:outline-none font-mono" value="${escapeHtml(inputBody)}" placeholder="Contoh: 1.000.000">
               </div>
@@ -4154,24 +4227,48 @@ async function loadReportsView() {
     const dash = await apiCall('apiGetDashboardData');
     const c = dash.charts || {};
     const m = c.byMonth || { labels: [], values: [] };
-    renderChart('repMonthly', 'chartRepMonthly', {
+    renderChart('repMonthly', 'chartRepMonthly', tc => ({
       type: 'line',
       data: {
         labels: m.labels.length ? m.labels : ['Bulan ini'],
-        datasets: [{ label: 'Pelanggan Baru', data: m.values.length ? m.values : [0], borderColor: '#3157D5', backgroundColor: 'rgba(49,87,213,0.1)', fill: true, tension: 0.3 }]
+        datasets: [{
+          label: 'Pelanggan Baru',
+          data: m.values.length ? m.values : [0],
+          borderColor: tc.brand,
+          backgroundColor: tc.brandSoft,
+          pointBackgroundColor: tc.brand,
+          fill: true,
+          tension: 0.32
+        }]
       },
-      options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
-    });
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: tc.text } } },
+        scales: {
+          y: { beginAtZero: true, ticks: { precision: 0, color: tc.muted }, grid: { color: tc.grid } },
+          x: { ticks: { color: tc.muted }, grid: { color: tc.grid } }
+        }
+      }
+    }));
 
     const comp = c.byCompleteness || { labels: [], values: [] };
-    renderChart('repComp', 'chartRepCompleteness', {
+    renderChart('repComp', 'chartRepCompleteness', tc => ({
       type: 'bar',
       data: {
         labels: comp.labels,
-        datasets: [{ data: comp.values, backgroundColor: ['#10B981', '#F59E0B', '#EF4444', '#8B5CF6'], borderRadius: 6 }]
+        datasets: [{ data: comp.values, backgroundColor: ['#10B981', '#F59E0B', '#EF4444', '#8B5CF6'], borderRadius: 7 }]
       },
-      options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { y: { beginAtZero: true, ticks: { precision: 0 } } } }
-    });
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          y: { beginAtZero: true, ticks: { precision: 0, color: tc.muted }, grid: { color: tc.grid } },
+          x: { ticks: { color: tc.muted }, grid: { display: false } }
+        }
+      }
+    }));
   } catch (e) {}
 }
 
@@ -4290,6 +4387,27 @@ async function exportReport(reportType, extraFilters = {}) {
   }
 }
 
+async function downloadImportTemplateXlsx(buttonId = '') {
+  if (buttonId) setBtnLoading(buttonId, true, 'Membuat Form .xlsx...');
+  try {
+    const res = await apiCall('apiDownloadCustomerImportTemplate');
+    const binary = atob(res.base64Content || '');
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], {
+      type: res.mimeType || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    });
+    triggerBlobDownload(blob, res.filename || 'WizeHub-Form-Import-Pelanggan.xlsx');
+    showToast(`Form import Excel (.xlsx) berhasil diunduh (${res.sheetCount || 3} sheet · ${res.requiredCount || 5} kolom wajib, ${res.optionalCount || 16} kolom opsional).`);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (buttonId) setBtnLoading(buttonId, false);
+  }
+}
+
 function downloadImportTemplate() {
   const sample = 'CUSTOMER_NAME,COMPANY_NAME,CUSTOMER_TYPE,CUSTOMER_STATUS,CONTACT_PERSON,PHONE,EMAIL,ADDRESS,CITY,PROVINCE,SERVICE_TYPE\r\n' +
     'PT Contoh Pelanggan,PT Contoh Pelanggan,Local Loop,Active,PIC Contoh,081200000000,pic@contoh.example,Jl. Contoh Raya No. 1,Jakarta,DKI Jakarta,Local Loop 1G';
@@ -4297,9 +4415,45 @@ function downloadImportTemplate() {
   triggerBlobDownload(blob, 'template-import-pelanggan.csv');
 }
 
+function clearUploadedImportFile() {
+  state.pendingImportXlsx = null;
+  const input = document.getElementById('csvFileInput');
+  if (input) input.value = '';
+  const chip = document.getElementById('xlsxImportFileChip');
+  if (chip) chip.classList.add('hidden');
+  const nameEl = document.getElementById('xlsxImportFileName');
+  if (nameEl) nameEl.textContent = '';
+  const commitBtn = document.getElementById('btnCommitImport');
+  if (commitBtn) commitBtn.classList.add('hidden');
+}
+
 function handleCsvFileUpload(e) {
   const file = e.target.files?.[0];
   if (!file) return;
+  const isXlsx = /\.xlsx$/i.test(file.name) || file.type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+  if (isXlsx) {
+    const reader = new FileReader();
+    reader.onload = ev => {
+      const dataUrl = String(ev.target.result || '');
+      const base64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      state.pendingImportXlsx = { fileName: file.name, base64Content: base64 };
+      const pasteEl = document.getElementById('csvPasteArea');
+      if (pasteEl) pasteEl.value = '';
+      const chip = document.getElementById('xlsxImportFileChip');
+      if (chip) chip.classList.remove('hidden');
+      const nameEl = document.getElementById('xlsxImportFileName');
+      if (nameEl) nameEl.textContent = file.name;
+      const commitBtn = document.getElementById('btnCommitImport');
+      if (commitBtn) commitBtn.classList.add('hidden');
+      showToast(`File Excel "${file.name}" siap divalidasi. Klik "1. Validasi & Preview".`);
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
+
+  state.pendingImportXlsx = null;
+  const chip = document.getElementById('xlsxImportFileChip');
+  if (chip) chip.classList.add('hidden');
   const reader = new FileReader();
   reader.onload = ev => {
     document.getElementById('csvPasteArea').value = ev.target.result || '';
@@ -4307,22 +4461,41 @@ function handleCsvFileUpload(e) {
   reader.readAsText(file);
 }
 
+function getCurrentImportPayload() {
+  if (state.pendingImportXlsx && state.pendingImportXlsx.base64Content) {
+    return {
+      xlsxBase64: state.pendingImportXlsx.base64Content,
+      fileName: state.pendingImportXlsx.fileName || 'import.xlsx'
+    };
+  }
+  return document.getElementById('csvPasteArea').value.trim();
+}
+
 async function previewCsvImport() {
-  const csvText = document.getElementById('csvPasteArea').value.trim();
-  if (!csvText) { showToast('Tempel atau upload file CSV terlebih dahulu.', 'error'); return; }
+  const payload = getCurrentImportPayload();
+  if (!payload) { showToast('Upload file Excel (.xlsx) / CSV atau tempel isi CSV terlebih dahulu.', 'error'); return; }
   setBtnLoading('btnPreviewImport', true, 'Memvalidasi...');
   try {
-    const res = await apiCall('apiPreviewCustomerImport', csvText);
+    const res = await apiCall('apiPreviewCustomerImport', payload);
     const box = document.getElementById('importPreviewResult');
     box.classList.remove('hidden');
     document.getElementById('btnCommitImport').classList.remove('hidden');
 
+    const fmtBadge = res.sourceFormat === 'XLSX'
+      ? `<span class="badge badge-blue">XLSX${res.sourceSheetName ? ' · ' + escapeHtml(res.sourceSheetName) : ''}</span>`
+      : '<span class="badge badge-gray">CSV</span>';
+    const skippedNote = res.skippedTemplateRows > 0
+      ? `<span class="text-slate-500">Baris panduan/contoh diabaikan: <b>${res.skippedTemplateRows}</b></span>`
+      : '';
+
     box.innerHTML = `
-      <div class="flex flex-wrap gap-3 text-[12px] p-3 rounded-lg bg-slate-50 border border-slate-200">
+      <div class="flex flex-wrap items-center gap-3 text-[12px] p-3 rounded-xl bg-slate-50 border border-slate-200">
+        ${fmtBadge}
         <span>Total: <b>${res.totalRows}</b></span>
         <span class="text-emerald-700">Ready: <b>${res.readyCount}</b></span>
         <span class="text-amber-700">Warning / Incomplete: <b>${res.warningCount}</b></span>
         <span class="text-rose-700">Invalid (dilewati): <b>${res.invalidCount}</b></span>
+        ${skippedNote}
       </div>
       <div class="table-wrap border border-slate-200 rounded-xl overflow-hidden">
         <table>
@@ -4348,13 +4521,15 @@ async function previewCsvImport() {
 }
 
 async function commitCsvImport() {
-  const csvText = document.getElementById('csvPasteArea').value.trim();
+  const payload = getCurrentImportPayload();
+  if (!payload) { showToast('Upload file Excel (.xlsx) / CSV atau tempel isi CSV terlebih dahulu.', 'error'); return; }
   const skipDupes = document.getElementById('importSkipDupes').checked;
   setBtnLoading('btnCommitImport', true, 'Mengimpor...');
   try {
-    const res = await apiCall('apiCommitCustomerImport', csvText, skipDupes);
+    const res = await apiCall('apiCommitCustomerImport', payload, skipDupes);
     showToast(res.message);
-    document.getElementById('btnCommitImport').classList.add('hidden');
+    clearUploadedImportFile();
+    document.getElementById('csvPasteArea').value = '';
     refreshAll();
   } catch (err) {
     showToast(err.message, 'error');
@@ -6528,10 +6703,12 @@ function applyVectorIcons() {
 }
 
 document.addEventListener('DOMContentLoaded', () => {
+  syncThemeToggleButtons(getCurrentTheme());
   applyBrandLogos();
   applyVectorIcons();
   initAuth();
 });
+syncThemeToggleButtons(getCurrentTheme());
 applyBrandLogos();
 applyVectorIcons();
 </script>

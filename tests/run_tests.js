@@ -193,6 +193,43 @@ function createGasSandbox() {
           getBytes: () => Array.from(gzBuf, b => (b > 127 ? b - 256 : b)),
           _buf: gzBuf
         };
+      },
+      base64Decode: b64 => {
+        const buf = Buffer.from(String(b64 || ''), 'base64');
+        return Array.from(buf, b => (b > 127 ? b - 256 : b));
+      },
+      unzip: blob => {
+        const zipBuf = blob._buf || Buffer.from(blob.getBytes().map(b => (b < 0 ? b + 256 : b)));
+        let eocdPos = -1;
+        for (let p = zipBuf.length - 22; p >= Math.max(0, zipBuf.length - 1024); p--) {
+          if (zipBuf.readUInt32LE(p) === 0x06054b50) { eocdPos = p; break; }
+        }
+        if (eocdPos === -1) throw new Error('Invalid ZIP archive');
+        const totalEntries = zipBuf.readUInt16LE(eocdPos + 10);
+        let pos = zipBuf.readUInt32LE(eocdPos + 16);
+        const out = [];
+        for (let i = 0; i < totalEntries; i++) {
+          const method = zipBuf.readUInt16LE(pos + 10);
+          const compSize = zipBuf.readUInt32LE(pos + 20);
+          const nameLen = zipBuf.readUInt16LE(pos + 28);
+          const extraLen = zipBuf.readUInt16LE(pos + 30);
+          const commentLen = zipBuf.readUInt16LE(pos + 32);
+          const lfhOffset = zipBuf.readUInt32LE(pos + 42);
+          const fileName = zipBuf.toString('utf8', pos + 46, pos + 46 + nameLen);
+          const lfhNameLen = zipBuf.readUInt16LE(lfhOffset + 26);
+          const lfhExtraLen = zipBuf.readUInt16LE(lfhOffset + 28);
+          const dataStart = lfhOffset + 30 + lfhNameLen + lfhExtraLen;
+          const compSlice = zipBuf.subarray(dataStart, dataStart + compSize);
+          const rawBuf = method === 8 ? zlib.inflateRawSync(compSlice) : compSlice;
+          out.push({
+            getName: () => fileName,
+            getDataAsString: () => rawBuf.toString('utf8'),
+            getBytes: () => Array.from(rawBuf, b => (b > 127 ? b - 256 : b)),
+            _buf: rawBuf
+          });
+          pos += 46 + nameLen + extraLen + commentLen;
+        }
+        return out;
       }
     },
     Session: {
@@ -1322,6 +1359,15 @@ function runTests() {
   });
   assert.ok(!allHtml.includes('Akses Tanpa Password') && !allHtml.includes('operatorSwitchModal'), 'Passwordless operator switch modal must not remain active');
   assert.ok(jsFns.has('submitLogin') && jsFns.has('submitBootstrap') && jsFns.has('submitChangePassword') && jsFns.has('logoutAction'));
+
+  // Verify Dark Mode, Editorial Typography & Batch XLSX Import UI bindings
+  ['themeToggleBtn', 'authThemeToggleBtn', 'btnDownloadImportTemplateXlsx', 'btnCustDownloadImportXlsx', 'xlsxImportFileChip', 'xlsxImportFileName'].forEach(domId => {
+    assert.ok(ids.has(domId), 'Batch XLSX / Dark Mode DOM ID missing: ' + domId);
+  });
+  assert.ok(jsFns.has('toggleThemeMode') && jsFns.has('applyThemeMode') && jsFns.has('downloadImportTemplateXlsx') && jsFns.has('clearUploadedImportFile'));
+  const stylesHtml = fs.readFileSync(path.join(srcDir, 'frontend/Styles.html'), 'utf8');
+  assert.ok(stylesHtml.includes('Bricolage Grotesque') && stylesHtml.includes('Plus Jakarta Sans'), 'Editorial grotesque typography must be loaded in Styles.html');
+  assert.ok(stylesHtml.includes('html[data-theme="dark"]') && stylesHtml.includes("localStorage.getItem('cis_theme')"), 'Dark mode theme CSS & zero-flash init must exist in Styles.html');
 
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
@@ -2892,6 +2938,75 @@ function runTests() {
   const wbExport = migBox.apiExportCompleteExcel(migTok);
   assert.strictEqual(wbExport.success, true);
   assert.strictEqual(wbExport.sheetCount, 10);
+
+  console.log('23. Testing Downloadable Batch Import Template (.xlsx) with Guide Sheet & Round-Trip XLSX Upload...');
+  const impBox = createGasSandbox();
+  const impAdmin = bootstrapSuperAdminForTest(impBox);
+  const impTok = impAdmin.sessionToken;
+
+  // 23a. Download .xlsx batch import template and verify 3-sheet OOXML structure
+  const tplRes = impBox.apiDownloadCustomerImportTemplate(impTok);
+  assert.strictEqual(tplRes.success, true);
+  assert.ok(tplRes.filename.endsWith('.xlsx'));
+  assert.strictEqual(tplRes.sheetCount, 3, 'Import template must contain 3 sheets (Panduan, Form Import, Referensi)');
+  assert.strictEqual(tplRes.requiredCount, 5, 'Import template must define 5 required columns');
+  assert.strictEqual(tplRes.optionalCount, 16, 'Import template must define 16 optional columns');
+
+  const tplFiles = unzipAndVerifyXlsx(tplRes.base64Content);
+  assert.ok(tplFiles['xl/workbook.xml'].includes('name="Panduan Pengisian"'), 'Must include Panduan Pengisian sheet');
+  assert.ok(tplFiles['xl/workbook.xml'].includes('name="Form Import Pelanggan"'), 'Must include Form Import Pelanggan sheet');
+  assert.ok(tplFiles['xl/workbook.xml'].includes('name="Referensi Nilai Valid"'), 'Must include Referensi Nilai Valid sheet');
+  assert.ok(tplFiles['xl/sharedStrings.xml'].includes('HAL PENTING — KOLOM WAJIB HARUS DIISI'), 'Guide sheet must highlight required columns');
+  assert.ok(tplFiles['xl/sharedStrings.xml'].includes('KOLOM OPSIONAL — BISA MENYUSUL DIISI KEMUDIAN'), 'Guide sheet must explain optional follow-up columns');
+  assert.ok(tplFiles['xl/sharedStrings.xml'].includes('[CONTOH]'), 'Form sheet must contain example rows tagged [CONTOH]');
+  assert.ok(tplFiles['xl/sharedStrings.xml'].includes('CUSTOMER_NAME') && tplFiles['xl/sharedStrings.xml'].includes('BANDWIDTH') && tplFiles['xl/sharedStrings.xml'].includes('IP_ADDRESS'));
+
+  // 23b. Viewer role must be blocked from downloading batch import form
+  impBox.apiSaveUser(impTok, { name: 'Viewer Imp', email: 'viewerimp@company.local', password: 'ViewerImpPass123!', role: 'Viewer', status: 'Active' });
+  const viewerImpLogin = impBox.apiLogin('viewerimp@company.local', 'ViewerImpPass123!');
+  assert.throws(() => impBox.apiDownloadCustomerImportTemplate(viewerImpLogin.sessionToken), /Akses ditolak|izin/i);
+
+  // 23c. Uploading untouched template (only legend + [CONTOH] rows) must give clear guidance error
+  assert.throws(
+    () => impBox.apiPreviewCustomerImport(impTok, { xlsxBase64: tplRes.base64Content, fileName: tplRes.filename }),
+    /Belum ada baris data pelanggan|CONTOH/i
+  );
+
+  // 23d. Round-trip .xlsx batch import with filled dummy rows + skipped legend/[CONTOH] + invalid row
+  const filledFormRows = [
+    ['CUSTOMER_NAME*', 'CUSTOMER_TYPE*', 'CUSTOMER_STATUS*', 'PHONE*', 'EMAIL*', 'COMPANY_NAME', 'CUSTOMER_CATEGORY', 'CONTACT_PERSON', 'ADDRESS', 'CITY', 'SERVICE_TYPE', 'BANDWIDTH', 'BRAND', 'SITE_NAME', 'IP_ADDRESS', 'NOTES'],
+    ['WAJIB', 'WAJIB', 'WAJIB', 'WAJIB / ATAU EMAIL', 'WAJIB / ATAU PHONE', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL', 'OPSIONAL'],
+    ['[CONTOH] PT Contoh Abaikan', 'Corporate', 'Active', '081200000001', 'contoh@example.test', 'PT Contoh Abaikan', 'Enterprise', 'PIC Contoh', 'Jl Contoh 1', 'Jakarta', 'Dedicated', '100 Mbps', 'CIFO', 'HQ', '198.51.100.1', 'Abaikan otomatis'],
+    ['PT Batch Dummy Satu', 'Corporate', 'Active', '081299001122', 'ops@batchsatu.example', 'PT Batch Dummy Satu', 'Enterprise', 'Budi Dummy', 'Jl. Sudirman Dummy No. 1', 'Jakarta', 'Dedicated Internet', '200 Mbps', 'CIFO', 'Site Alpha', '198.51.100.10', 'Batch import test 1'],
+    ['PT Batch Dummy Dua', 'ISP', 'Active', '', 'noc@batchdua.example', '', '', '', '', 'Bandung', 'Metro-E', '1 Gbps', 'SIMAYA', 'POP Beta', '198.51.100.20', 'Field opsional kosong'],
+    ['', 'Corporate', 'Active', '081299009999', 'invalid@batch.example', 'Tanpa Nama', '', '', '', '', '', '', '', '', '', 'Harus invalid']
+  ];
+  const filledXlsxB64 = impBox.buildXlsxBase64_([
+    { name: 'Panduan Pengisian', rows: [['PANDUAN'], ['Info']], colCount: 2 },
+    { name: 'Form Import Pelanggan', rows: filledFormRows, colCount: 16 },
+    { name: 'Referensi Nilai Valid', rows: [['KATEGORI', 'NILAI']], colCount: 2 }
+  ], []);
+
+  const prevXlsx = impBox.apiPreviewCustomerImport(impTok, { xlsxBase64: filledXlsxB64, fileName: 'batch-tim.xlsx' });
+  assert.strictEqual(prevXlsx.sourceFormat, 'XLSX');
+  assert.strictEqual(prevXlsx.sourceSheetName, 'Form Import Pelanggan');
+  assert.strictEqual(prevXlsx.skippedTemplateRows, 2, 'Must automatically skip Row 2 WAJIB/OPSIONAL legend and Row 3 [CONTOH] sample');
+  assert.strictEqual(prevXlsx.totalRows, 3);
+  assert.strictEqual(prevXlsx.invalidCount, 1, 'Row without CUSTOMER_NAME must be marked INVALID');
+  assert.ok(prevXlsx.readyCount + prevXlsx.warningCount === 2);
+
+  const commitXlsx = impBox.apiCommitCustomerImport(impTok, { xlsxBase64: filledXlsxB64, fileName: 'batch-tim.xlsx' }, true);
+  assert.strictEqual(commitXlsx.success, true);
+  assert.strictEqual(commitXlsx.sourceFormat, 'XLSX');
+  assert.strictEqual(commitXlsx.importedCount, 2);
+  assert.strictEqual(commitXlsx.skippedCount, 1);
+
+  const importedCusts = impBox.apiGetCustomers(impTok, { page: 1, pageSize: 50 }).items;
+  assert.strictEqual(importedCusts.some(c => c.CUSTOMER_NAME.includes('[CONTOH]')), false, 'Sample [CONTOH] row must NEVER be imported');
+  const cSatu = importedCusts.find(c => c.CUSTOMER_NAME === 'PT Batch Dummy Satu');
+  const cDua = importedCusts.find(c => c.CUSTOMER_NAME === 'PT Batch Dummy Dua');
+  assert.ok(cSatu && cSatu.BANDWIDTH === '200 Mbps' && cSatu.BRAND === 'CIFO' && cSatu.SITE_NAME === 'Site Alpha' && cSatu.IP_ADDRESS === '198.51.100.10');
+  assert.ok(cDua && cDua.EMAIL === 'noc@batchdua.example' && cDua.CUSTOMER_SOURCE === 'Import Excel');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

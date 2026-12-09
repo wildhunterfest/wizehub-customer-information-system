@@ -3,7 +3,7 @@
     <div>
       <div class="eyebrow mb-1.5">Reporting &amp; Data Exchange</div>
       <h1 class="page-title">Reports, Export &amp; Import</h1>
-      <p class="text-[12px] text-slate-500 mt-1">Laporan pelanggan, laporan interkoneksi Local Loop (DC/Rack/Switch/Port/VLAN), kualitas data, serta impor CSV tervalidasi.</p>
+      <p class="text-[12px] text-slate-500 mt-1">Laporan pelanggan, laporan interkoneksi Local Loop (DC/Rack/Switch/Port/VLAN), kualitas data, serta impor batch Excel (.xlsx) &amp; CSV tervalidasi.</p>
     </div>
     <div class="flex flex-wrap gap-2">
       <button id="btnExportCompleteExcelReports" class="btn-primary permission-report-export" onclick="exportCompleteExcel('btnExportCompleteExcelReports')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Complete Excel (.xlsx + Charts)</span></button>
@@ -14,7 +14,7 @@
     <button class="tab-pill active" id="repTab-customers" onclick="switchReportTab('customers')">Customer Reports</button>
     <button class="tab-pill" id="repTab-interconnections" onclick="switchReportTab('interconnections')">Interconnection Reports</button>
     <button class="tab-pill" id="repTab-quality" onclick="switchReportTab('quality')">Data Quality Reports</button>
-    <button class="tab-pill permission-report-import" id="repTab-import" onclick="switchReportTab('import')">Bulk CSV Import</button>
+    <button class="tab-pill permission-report-import" id="repTab-import" onclick="switchReportTab('import')">Batch Import (.xlsx / .csv)</button>
   </div>
 
   <!-- REPORT: CUSTOMERS -->
@@ -91,21 +91,44 @@
     <div id="repQualityPreview" class="card overflow-hidden"></div>
   </div>
 
-  <!-- IMPORT CSV WIZARD -->
+  <!-- BATCH IMPORT (.XLSX / .CSV) WIZARD -->
   <div id="repPanel-import" class="hidden space-y-4">
     <div class="card p-5 space-y-4">
-      <div class="flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <div class="font-display font-bold text-[14px]">Bulk Customer CSV Import</div>
-          <div class="text-[11.5px] text-slate-500 mt-0.5">Setiap baris akan divalidasi format, kelengkapan, serta potensi duplikat sebelum disimpan.</div>
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span class="editorial-pill"><span class="signal-dot"></span>Excel .xlsx &amp; CSV</span>
+            <span class="badge badge-red">Kolom Wajib Ditandai Merah</span>
+            <span class="badge badge-gray">Kolom Opsional Bisa Menyusul</span>
+          </div>
+          <div class="font-display font-bold text-[16px]">Batch Import Pelanggan (.xlsx / .csv)</div>
+          <div class="text-[11.5px] text-slate-500 mt-0.5">Unduh form Excel (.xlsx) yang dilengkapi sheet <b>Panduan Pengisian</b> (hal penting wajib diisi vs opsional) &amp; <b>Referensi Nilai Valid</b>, isi data secara batch, lalu unggah langsung di sini.</div>
         </div>
-        <button class="btn-secondary" onclick="downloadImportTemplate()">↓ Download Template CSV</button>
+        <div class="flex flex-wrap gap-2">
+          <button id="btnDownloadImportTemplateXlsx" class="btn-primary" onclick="downloadImportTemplateXlsx('btnDownloadImportTemplateXlsx')">↓ Download Form Import (.xlsx)</button>
+          <button class="btn-secondary" onclick="downloadImportTemplate()">↓ Template CSV</button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px]">
+        <div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5">
+          <div class="font-bold text-rose-700 mb-0.5">Wajib Diisi (Penting)</div>
+          <div class="text-slate-600"><code>CUSTOMER_NAME</code>, <code>CUSTOMER_TYPE</code>, <code>CUSTOMER_STATUS</code>, serta minimal <code>PHONE</code> atau <code>EMAIL</code>.</div>
+        </div>
+        <div class="rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+          <div class="font-bold text-slate-800 mb-0.5">Opsional (Bisa Menyusul)</div>
+          <div class="text-slate-600"><code>COMPANY_NAME</code>, <code>CONTACT_PERSON</code>, <code>ADDRESS</code>, <code>CITY</code>, <code>BANDWIDTH</code>, <code>BRAND</code>, <code>SITE_NAME</code>, <code>IP_ADDRESS</code>, dll.</div>
+        </div>
+        <div class="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3.5 py-2.5">
+          <div class="font-bold text-indigo-700 mb-0.5">Otomatis Aman</div>
+          <div class="text-slate-600">Sheet panduan, baris legend <code>WAJIB/OPSIONAL</code>, dan baris <code>[CONTOH]</code> otomatis diabaikan saat upload <code>.xlsx</code>.</div>
+        </div>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3 items-end">
         <div>
-          <label class="field-label">Upload file CSV</label>
-          <input type="file" id="csvFileInput" accept=".csv,text/csv" class="field" onchange="handleCsvFileUpload(event)">
+          <label class="field-label" for="csvFileInput">Upload File Excel (.xlsx) atau CSV (.csv)</label>
+          <input type="file" id="csvFileInput" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="field" onchange="handleCsvFileUpload(event)">
         </div>
         <div class="flex items-center gap-4">
           <label class="flex items-center gap-2 text-[12px] text-slate-700">
@@ -115,12 +138,20 @@
         </div>
       </div>
 
-      <div>
-        <label class="field-label">Atau tempel isi CSV di sini</label>
-        <textarea id="csvPasteArea" class="field font-mono text-[11px] min-h-[120px]" placeholder="CUSTOMER_NAME,COMPANY_NAME,CUSTOMER_TYPE,CUSTOMER_STATUS,CONTACT_PERSON,PHONE,EMAIL,CITY&#10;PT Contoh Pelanggan,PT Contoh Pelanggan,Local Loop,Active,PIC Contoh,081200000000,pic@contoh.example,Jakarta"></textarea>
+      <div id="xlsxImportFileChip" class="hidden rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+        <div class="flex items-center gap-2 text-emerald-700 font-semibold">
+          <span>✓</span>
+          <span>File Excel siap divalidasi: <b id="xlsxImportFileName"></b></span>
+        </div>
+        <button type="button" class="btn-ghost !py-1 !px-2 text-[11px]" onclick="clearUploadedImportFile()">✕ Hapus File</button>
       </div>
 
-      <div class="flex gap-2">
+      <div>
+        <label class="field-label">Atau tempel isi CSV langsung di sini</label>
+        <textarea id="csvPasteArea" class="field font-mono text-[11px] min-h-[110px]" placeholder="CUSTOMER_NAME,CUSTOMER_TYPE,CUSTOMER_STATUS,PHONE,EMAIL,COMPANY_NAME,CITY&#10;PT Contoh Pelanggan,Corporate,Active,081200000000,pic@contoh.example,PT Contoh Pelanggan,Jakarta"></textarea>
+      </div>
+
+      <div class="flex flex-wrap gap-2">
         <button id="btnPreviewImport" class="btn-secondary" onclick="previewCsvImport()">1. Validasi &amp; Preview</button>
         <button id="btnCommitImport" class="btn-primary hidden" onclick="commitCsvImport()">2. Jalankan Import ke Database</button>
       </div>
