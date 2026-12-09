@@ -4105,18 +4105,18 @@ async function loadQualityIssues() {
         <tbody>
           ${state.qualityIssues.map(i => `
             <tr>
-              <td class="cursor-pointer" onclick="viewCustomerDetail('${escapeHtml(i.CUSTOMER_ID)}')">
+              <td class="min-w-[165px] cursor-pointer" onclick="viewCustomerDetail('${escapeHtml(i.CUSTOMER_ID)}')">
                 <div class="font-bold text-slate-800 hover:text-brand">${escapeHtml(i.CUSTOMER_NAME || i.CUSTOMER_ID)}</div>
-                <div class="text-[10px] text-slate-400">${escapeHtml(i.CUSTOMER_ID)} · ${escapeHtml(i.CUSTOMER_TYPE)}</div>
+                <div class="text-[10px] text-slate-400 whitespace-nowrap">${escapeHtml(i.CUSTOMER_ID)} · ${escapeHtml(i.CUSTOMER_TYPE)}</div>
               </td>
-              <td>${i.DC_CODE ? `<span class="badge badge-blue">${escapeHtml(i.DC_CODE)}</span>` : '—'}</td>
-              <td><span class="badge ${i.ISSUE_TYPE === 'MISSING_DATA' ? 'badge-yellow' : i.ISSUE_TYPE === 'NEEDS_REVIEW' ? 'badge-purple' : 'badge-red'}">${escapeHtml(i.ISSUE_TYPE)}</span></td>
-              <td class="max-w-[300px] whitespace-normal text-[11.5px]"><div class="font-semibold text-slate-700">${escapeHtml(i.FIELD_NAME)}</div><div class="text-slate-500">${escapeHtml(i.ISSUE_DESCRIPTION)}</div></td>
-              <td>${severityBadge(i.SEVERITY)}</td>
-              <td class="text-[11px]">${escapeHtml(i.ASSIGNED_TO || 'ADMIN')}</td>
-              <td><span class="badge ${i.ISSUE_STATUS === 'Resolved' ? 'badge-green' : 'badge-yellow'}">${escapeHtml(i.ISSUE_STATUS)}</span></td>
-              <td class="text-right">
-                <div class="flex justify-end gap-1">
+              <td class="whitespace-nowrap">${i.DC_CODE ? `<span class="badge badge-blue">${escapeHtml(i.DC_CODE)}</span>` : '—'}</td>
+              <td class="whitespace-nowrap"><span class="badge ${i.ISSUE_TYPE === 'MISSING_DATA' ? 'badge-yellow' : i.ISSUE_TYPE === 'NEEDS_REVIEW' ? 'badge-purple' : 'badge-red'}">${escapeHtml(i.ISSUE_TYPE)}</span></td>
+              <td class="min-w-[220px] max-w-[340px] whitespace-normal text-[11.5px]"><div class="font-semibold text-slate-700">${escapeHtml(i.FIELD_NAME)}</div><div class="text-slate-500">${escapeHtml(i.ISSUE_DESCRIPTION)}</div></td>
+              <td class="whitespace-nowrap">${severityBadge(i.SEVERITY)}</td>
+              <td class="text-[11px] whitespace-nowrap">${escapeHtml(i.ASSIGNED_TO || 'ADMIN')}</td>
+              <td class="whitespace-nowrap"><span class="badge ${i.ISSUE_STATUS === 'Resolved' ? 'badge-green' : 'badge-yellow'}">${escapeHtml(i.ISSUE_STATUS)}</span></td>
+              <td class="text-right whitespace-nowrap">
+                <div class="inline-flex items-center justify-end gap-1 whitespace-nowrap">
                   <button class="btn-ghost" onclick="viewCustomerDetail('${escapeHtml(i.CUSTOMER_ID)}')">Perbaiki</button>
                   ${i.ISSUE_STATUS !== 'Resolved' && canResolve ? `<button class="btn-ghost text-brand font-bold" onclick="resolveIssueAction('${escapeHtml(i.ISSUE_ID)}')">Validasi</button>` : ''}
                 </div>
