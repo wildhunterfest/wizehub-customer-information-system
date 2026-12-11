@@ -24,6 +24,7 @@ var DB = {
   SWITCH: "MASTER_SWITCH",
   PORT: "MASTER_PORT",
   VLAN: "MASTER_VLAN",
+  SNMP_TRAPS: "SNMP_TRAPS",
   ISSUES: "DATA_ISSUES",
   NOTIFICATIONS: "NOTIFICATIONS",
   VALIDATION_RULES: "VALIDATION_RULES",
@@ -88,7 +89,10 @@ var HEADERS = {
 
   MASTER_SWITCH: [
     "SWITCH_ID", "RACK_ID", "HOSTNAME", "VENDOR",
-    "MODEL", "MANAGEMENT_IP", "STATUS", "SUPPORTS_HYBRID"
+    "MODEL", "MANAGEMENT_IP", "STATUS", "SUPPORTS_HYBRID",
+    "SNMP_ENABLED", "SNMP_VERSION", "SNMP_COMMUNITY",
+    "LAST_TRAP_AT", "LAST_TRAP_TYPE", "LAST_TRAP_SUMMARY",
+    "SNMP_IFINDEX_MAP_JSON"
   ],
 
   MASTER_PORT: [
@@ -100,6 +104,14 @@ var HEADERS = {
   MASTER_VLAN: [
     "VLAN_POLICY_ID", "SWITCH_ID", "VLAN_ID",
     "VLAN_NAME", "MODE_ALLOWED", "STATUS"
+  ],
+
+  SNMP_TRAPS: [
+    "TRAP_ID", "SWITCH_ID", "SOURCE_IP", "HOSTNAME",
+    "SNMP_VERSION", "COMMUNITY", "TRAP_OID", "TRAP_TYPE",
+    "SEVERITY", "PORT_ID", "PORT_NAME", "IF_INDEX",
+    "PREV_PORT_STATUS", "NEW_PORT_STATUS", "AUTO_UPDATED",
+    "SUMMARY", "VARBINDS_JSON", "RECEIVED_AT"
   ],
 
   DATA_ISSUES: [
@@ -307,7 +319,12 @@ var DEFAULT_SETTINGS = [
   ["RACK_MASTER_SEED_IMPORTED", "false", "Status apakah katalog awal Master DC & Rack sudah disinkronkan.", "", "SYSTEM"],
   ["RACK_MASTER_SEED_VERSION", "", "Versi katalog Master DC & Rack yang terakhir diterapkan.", "", "SYSTEM"],
   ["STRICT_VLAN_POLICY", "false", "Jika true, switch yang memiliki policy MASTER_VLAN menolak VLAN di luar daftar preset.", "", "SYSTEM"],
-  ["FAVICON_URL", "", "URL publik gambar PNG untuk ikon tab browser Google Apps Script (misal Google Drive publik berakhiran .png atau &format=png).", "", "SYSTEM"]
+  ["FAVICON_URL", "", "URL publik gambar PNG untuk ikon tab browser Google Apps Script (misal Google Drive publik berakhiran .png atau &format=png).", "", "SYSTEM"],
+  ["SNMP_TRAP_ENABLED", "true", "Aktifkan pemrosesan SNMP Trap untuk memantau dan memperbarui status port switch secara otomatis.", "", "SYSTEM"],
+  ["SNMP_TRAP_PORT", "1162", "Port UDP listener SNMP Trap pada server Node.js standalone (contoh: 162 atau 1162).", "", "SYSTEM"],
+  ["SNMP_DEFAULT_COMMUNITY", "public", "Community string SNMP default (kosongkan jika menerima semua community internal).", "", "SYSTEM"],
+  ["SNMP_AUTO_UPDATE_PORT", "true", "Otomatis memperbarui status operasional port switch (Up/Down) saat trap linkUp/linkDown diterima.", "", "SYSTEM"],
+  ["SNMP_TRAP_WEBHOOK_SECRET", "", "Token rahasia opsional untuk validasi HTTP webhook /api/snmp/trap atau Google Apps Script doPost.", "", "SYSTEM"]
 ];
 
 var SHEET_COLUMN_GROUPS = [

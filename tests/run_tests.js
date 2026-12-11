@@ -453,9 +453,9 @@ function runTests() {
 
   console.log('2. Loading GAS backend files & verifying strict session init + Super Admin bootstrap...');
   const gas = createGasSandbox();
-  // Opening the Web App on a blank spreadsheet should auto-initialize all 16 schema sheets & require bootstrap (NO auto-login bypass)
+  // Opening the Web App on a blank spreadsheet should auto-initialize all 17 schema sheets & require bootstrap (NO auto-login bypass)
   const preAuth = gas.apiGetAuthState('');
-  assert.strictEqual(gas._getSheets().size, 16, 'apiGetAuthState() should auto-create all 16 sheets');
+  assert.strictEqual(gas._getSheets().size, 17, 'apiGetAuthState() should auto-create all 17 sheets');
   assert.ok(gas._getSheets().has('PENGATURAN'), 'PENGATURAN sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('PELANGGAN_SITES'), 'PELANGGAN_SITES sheet must exist after auto-init');
   assert.strictEqual(preAuth.authenticated, false, 'Fresh portal must not auto-authenticate');
@@ -499,7 +499,7 @@ function runTests() {
   // Calling setupDatabase() again must remain idempotent
   const dbRes = gas.setupDatabase();
   assert.strictEqual(dbRes.success, true);
-  assert.strictEqual(dbRes.sheets.length, 16, 'Should report all 16 sheets');
+  assert.strictEqual(dbRes.sheets.length, 17, 'Should report all 17 sheets');
 
   console.log('3. Testing Active Login Portal, Brute-Force Guard, Change Password, Logout & RBAC...');
   const superToken = authState.sessionToken;
@@ -1366,12 +1366,15 @@ function runTests() {
     'appFavicon', 'themeToggleBtn', 'authThemeToggleBtn',
     'importCard-customers', 'importCard-localloop', 'importCard-datacenter',
     'btnDownloadImportTemplateXlsx', 'btnExportFocusedDc', 'btnExportFocusedLl', 'btnExportFocusedCust',
-    'xlsxImportFileChip', 'xlsxImportFileName', 'importSelectedTitle', 'importReqSummary', 'importOptSummary', 'importSkipDupesWrap'
+    'xlsxImportFileChip', 'xlsxImportFileName', 'importSelectedTitle', 'importReqSummary', 'importOptSummary', 'importSkipDupesWrap',
+    'btnOpenSnmpTraps', 'snmpInventoryBadge', 'dcSnmpStatusStrip', 'snmpTrapModal', 'snmpTrapsTable',
+    'mSwSnmpEnabled', 'mSwSnmpVersion', 'mSwSnmpCommunity', 'snmpSimSwitchId', 'snmpSimPortId', 'snmpSimTrapType'
   ].forEach(domId => {
-    assert.ok(ids.has(domId), 'Import/Export Center / Theme DOM ID missing: ' + domId);
+    assert.ok(ids.has(domId), 'Import/Export Center / Theme / SNMP DOM ID missing: ' + domId);
   });
   assert.ok(allHtml.includes('openReportSub(\'import\')') && allHtml.includes('Import &amp; Export Center'), 'Reports sidebar must expose Import & Export Center item');
   assert.ok(jsFns.has('toggleThemeMode') && jsFns.has('applyThemeMode') && jsFns.has('selectImportFormType') && jsFns.has('downloadImportTemplateXlsx') && jsFns.has('exportFocusedExcel') && jsFns.has('clearUploadedImportFile'));
+  assert.ok(jsFns.has('openSnmpTrapModal') && jsFns.has('submitSnmpSimulation') && jsFns.has('loadSnmpTrapsList') && jsFns.has('renderSnmpCliGuide'));
   assert.ok(fs.existsSync(path.join(ROOT, 'assets/wizehub-logo-orange.png')), 'Orange WizeHub PNG asset must exist for favicon');
   const stylesHtml = fs.readFileSync(path.join(srcDir, 'frontend/Styles.html'), 'utf8');
   assert.ok(stylesHtml.includes('Bricolage Grotesque') && stylesHtml.includes('Plus Jakarta Sans'), 'Editorial grotesque typography must be loaded in Styles.html');
@@ -3140,6 +3143,107 @@ function runTests() {
   const staffDcXlsx = impBox.apiExportFocusedExcel(staffDcLogin.sessionToken, 'datacenter');
   const staffDcFiles = unzipAndVerifyXlsx(staffDcXlsx.base64Content);
   assert.ok(!staffDcFiles['xl/sharedStrings.xml'].includes('198.51.100.77'), 'Staff Data Center Excel export must mask Switch Management IP');
+
+  console.log('25. Testing Switch SNMP Trap Info, Auto Port Status Update, ifIndex Learning & Webhook Guard...');
+  // 25a. Save Switch with SNMP enabled & community secret
+  const snmpBox = createGasSandbox();
+  const snmpAuth = bootstrapSuperAdminForTest(snmpBox);
+  const snmpTok = snmpAuth.sessionToken;
+  snmpBox.apiSaveSystemSettings(snmpTok, [{ key: 'SNMP_TRAP_WEBHOOK_SECRET', value: 'SecretHook42!' }]);
+  const snmpRack = snmpBox.apiSaveRack(snmpTok, { dcId: 'DC-ALPHA', rackName: 'RACK-SNMP-01', location: 'Lt. 1', status: 'Active' });
+  const snmpSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA',
+    rackId: snmpRack.rackId,
+    hostname: 'SW-SNMP-DEMO-01',
+    vendor: 'Arista',
+    model: 'DCS-7050S-52-R',
+    managementIp: '198.51.100.55',
+    snmpEnabled: true,
+    snmpVersion: 'v2c',
+    snmpCommunity: 'CorpTrapComm!',
+    initialPortCount: 12,
+    portPrefix: 'Ethernet1/',
+    status: 'Active'
+  });
+  assert.strictEqual(snmpSw.success, true);
+
+  // Non-admin Staff sees masked MANAGEMENT_IP & SNMP_COMMUNITY
+  snmpBox.apiSaveUser(snmpTok, { name: 'Staff SNMP', email: 'staffsnmp@company.local', password: 'StaffSnmpPass123!', role: 'Staff', status: 'Active' });
+  const snmpStaff = snmpBox.apiLogin('staffsnmp@company.local', 'StaffSnmpPass123!');
+  const staffInvSnmp = snmpBox.apiGetInventoryOverview(snmpStaff.sessionToken);
+  const maskedSnmpSw = staffInvSnmp.switches.find(s => s.SWITCH_ID === snmpSw.switchId);
+  assert.strictEqual(maskedSnmpSw.MANAGEMENT_IP, 'Restricted');
+  assert.strictEqual(maskedSnmpSw.SNMP_COMMUNITY, 'Restricted');
+
+  // 25b. Webhook authentication guard + real OID varbind trap matching by IP + normalized short port name ("Et1/5") -> auto flips Ethernet1/5 to Down + learns ifIndex=5
+  assert.throws(
+    () => snmpBox.apiReceiveSnmpTrapWebhook_({ sourceIp: '198.51.100.55', trapOid: '1.3.6.1.6.3.1.1.5.3' }, 'wrong-secret'),
+    /secret tidak valid/i
+  );
+
+  const trapDownRes = snmpBox.apiReceiveSnmpTrapWebhook_({
+    sourceIp: '198.51.100.55',
+    version: 'v2c',
+    community: 'CorpTrapComm!',
+    trapOid: '1.3.6.1.6.3.1.1.5.3',
+    varbinds: [
+      { oid: '1.3.6.1.2.1.2.2.1.1.5', value: '5' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.5', value: 'Et1/5' },
+      { oid: '1.3.6.1.2.1.31.1.1.1.18.5', value: 'CUST-METRO-PRIMARY' }
+    ]
+  }, 'SecretHook42!');
+  assert.strictEqual(trapDownRes.success, true);
+  assert.strictEqual(trapDownRes.switchMatched, true);
+  assert.strictEqual(trapDownRes.portMatched, true);
+  assert.strictEqual(trapDownRes.autoUpdated, true);
+  assert.strictEqual(trapDownRes.prevStatus, 'Up');
+  assert.strictEqual(trapDownRes.newStatus, 'Down');
+
+  const swPortsAfterDown = snmpBox.apiGetPortsBySwitch(snmpTok, snmpSw.switchId, true);
+  assert.strictEqual(swPortsAfterDown.find(p => p.PORT_NAME === 'Ethernet1/5').OPERATIONAL_STATUS, 'Down');
+
+  // 25c. Subsequent linkUp trap containing ONLY ifIndex=5 (no portName) resolves via learned SNMP_IFINDEX_MAP_JSON -> flips Ethernet1/5 back to Up!
+  const trapUpRes = snmpBox.apiReceiveSnmpTrapWebhook_({
+    sourceIp: '198.51.100.55',
+    version: 'v2c',
+    community: 'CorpTrapComm!',
+    trapOid: '1.3.6.1.6.3.1.1.5.4',
+    ifIndex: '5'
+  }, 'SecretHook42!');
+  assert.strictEqual(trapUpRes.portMatched, true);
+  assert.strictEqual(trapUpRes.autoUpdated, true);
+  assert.strictEqual(trapUpRes.newStatus, 'Up');
+  assert.strictEqual(snmpBox.apiGetPortsBySwitch(snmpTok, snmpSw.switchId, true).find(p => p.PORT_NAME === 'Ethernet1/5').OPERATIONAL_STATUS, 'Up');
+
+  // 25d. Wrong community rejected cleanly, and UI Simulator works for Admin while Viewer cannot simulate
+  assert.throws(
+    () => snmpBox.apiReceiveSnmpTrapWebhook_({
+      sourceIp: '198.51.100.55',
+      community: 'WrongCommunity',
+      trapOid: '1.3.6.1.6.3.1.1.5.3',
+      ifIndex: '5'
+    }, 'SecretHook42!'),
+    /Community SNMP tidak cocok/i
+  );
+
+  const simRes = snmpBox.apiSimulateSnmpTrap(snmpTok, {
+    switchId: snmpSw.switchId,
+    trapType: 'coldStart'
+  });
+  assert.strictEqual(simRes.success, true);
+  assert.strictEqual(simRes.trap.TRAP_TYPE, 'coldStart');
+
+  const trapFeed = snmpBox.apiGetSnmpTraps(snmpStaff.sessionToken, { switchId: snmpSw.switchId });
+  assert.strictEqual(trapFeed.totalCount, 3);
+  assert.ok(trapFeed.traps.every(t => t.SOURCE_IP === 'Restricted' && t.COMMUNITY !== 'CorpTrapComm!'));
+
+  snmpBox.apiSaveUser(snmpTok, { name: 'Viewer SNMP', email: 'viewersnmp@company.local', password: 'ViewerSnmpPass123!', role: 'Viewer', status: 'Active' });
+  const snmpViewer = snmpBox.apiLogin('viewersnmp@company.local', 'ViewerSnmpPass123!');
+  assert.throws(() => snmpBox.apiSimulateSnmpTrap(snmpViewer.sessionToken, { switchId: snmpSw.switchId, trapType: 'linkDown' }), /Akses ditolak|izin/i);
+  assert.throws(() => snmpBox.apiClearSnmpTraps(snmpViewer.sessionToken, snmpSw.switchId), /Akses ditolak|izin/i);
+
+  const clearedRes = snmpBox.apiClearSnmpTraps(snmpTok, snmpSw.switchId);
+  assert.strictEqual(clearedRes.deletedCount, 3);
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

@@ -66,7 +66,8 @@ const state = {
   localLoopAutoTriggered: false,
   cliSeedPrimaryAutoTriggered: false,
   cliSeedSecondaryAutoTriggered: false,
-  masterPortMode: 'bulk'
+  masterPortMode: 'bulk',
+  snmpModalTab: 'logs'
 };
 
 function renderExpandableTextHtml(text, maxLen = 58) {
@@ -3567,6 +3568,10 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
               const lagPref = (sw.BONDING_SPEC && sw.BONDING_SPEC.prefix) || 'LAG';
               const swDefaultOpen = !!sw._autoOpen;
               const isSwExpanded = expSwMap[sw.SWITCH_ID] !== undefined ? !!expSwMap[sw.SWITCH_ID] : swDefaultOpen;
+              const snmpOn = sw.SNMP_ENABLED === undefined || sw.SNMP_ENABLED === '' ? true : isTruthy(sw.SNMP_ENABLED);
+              const lastTrapType = String(sw.LAST_TRAP_TYPE || '');
+              const trapBadgeCls = !snmpOn ? 'badge-gray' : lastTrapType === 'linkDown' ? 'badge-red' : lastTrapType === 'coldStart' || lastTrapType === 'authenticationFailure' ? 'badge-yellow' : sw.LAST_TRAP_AT ? 'badge-green' : 'badge-gray';
+              const trapPillLabel = !snmpOn ? 'SNMP Off' : (sw.LAST_TRAP_AT ? (lastTrapType || 'Trap') : 'SNMP Ready');
 
               return `
                 <div class="bg-white rounded-xl border border-slate-200 p-3 text-[11px] space-y-2.5">
@@ -3575,11 +3580,13 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                       <div class="flex flex-wrap items-center gap-1.5">
                         <b class="text-slate-800 text-[12px]">${escapeHtml(sw.HOSTNAME)}</b>
                         ${serviceStatusBadge(sw.STATUS)}
+                        <button type="button" class="badge ${trapBadgeCls} cursor-pointer" title="${escapeHtml(sw.LAST_TRAP_SUMMARY || 'Klik untuk lihat riwayat / simulasi SNMP Trap switch ini')}" onclick="openSnmpTrapModal('${escapeHtml(sw.SWITCH_ID)}')">⚡ ${escapeHtml(trapPillLabel)}${sw.TRAP_COUNT ? ' (' + Number(sw.TRAP_COUNT) + ')' : ''}</button>
                       </div>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: ${escapeHtml(sw.MANAGEMENT_IP || '—')} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}</div>
+                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: ${escapeHtml(sw.MANAGEMENT_IP || '—')} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${sw.LAST_TRAP_SUMMARY ? ' · Trap terakhir: <span class="text-slate-600 font-semibold">' + escapeHtml(sw.LAST_TRAP_SUMMARY) + '</span>' : ''}</div>
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
                       <button type="button" class="text-[10.5px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md px-2 py-0.5" onclick="toggleSwitchExpand('${escapeHtml(sw.SWITCH_ID)}', ${swDefaultOpen})">${isSwExpanded ? '▴ Show Less' : '▾ Show More'}</button>
+                      <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px]" title="SNMP Trap Info &amp; Simulator" onclick="openSnmpTrapModal('${escapeHtml(sw.SWITCH_ID)}')">⚡ Trap</button>
                       ${canManage ? `
                         <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-indigo-700" title="Import CLI show interfaces status / running-config" onclick="openSwitchCliImportModal('${escapeHtml(sw.SWITCH_ID)}')">⌨ CLI</button>
                         <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px]" onclick="openMasterSwitchModal('${escapeHtml(sw.SWITCH_ID)}')">Edit</button>
@@ -3638,8 +3645,35 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
     </div>`;
 }
 
+function renderInventorySnmpStrip(inv) {
+  const snmp = (inv && inv.snmpStatus) || null;
+  const badge = document.getElementById('snmpInventoryBadge');
+  const strip = document.getElementById('dcSnmpStatusStrip');
+  if (badge) {
+    const cnt = snmp ? (snmp.totalTraps || 0) : 0;
+    badge.textContent = String(cnt);
+    badge.className = 'badge ' + (snmp && snmp.linkDownCount > 0 ? 'badge-red' : cnt > 0 ? 'badge-blue' : 'badge-gray');
+    badge.classList.toggle('hidden', cnt === 0);
+  }
+  if (strip && snmp) {
+    strip.classList.remove('hidden');
+    strip.innerHTML = `
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="editorial-pill"><span class="signal-dot"></span>SNMP Trap Monitor</span>
+        <span class="badge ${snmp.trapEnabled ? 'badge-green' : 'badge-gray'}">${snmp.trapEnabled ? 'Aktif' : 'Nonaktif'}</span>
+        <span class="text-slate-600">Auto-Update Port: <b>${snmp.autoUpdatePort ? 'ON (linkUp/linkDown)' : 'OFF'}</b></span>
+        <span class="text-slate-500 font-mono">UDP :${escapeHtml(snmp.udpPort || '1162')}</span>
+      </div>
+      <div class="flex items-center gap-2">
+        <span class="text-slate-500">Total Trap: <b>${snmp.totalTraps || 0}</b>${snmp.linkDownCount ? ` · <span class="text-rose-600 font-bold">linkDown: ${snmp.linkDownCount}</span>` : ''}</span>
+        <button type="button" class="btn-ghost !py-1 !px-2 text-brand font-bold" onclick="openSnmpTrapModal('')">Lihat Trap &amp; Konfigurasi →</button>
+      </div>`;
+  }
+}
+
 function renderDcInventoryFromState(inv) {
   if (!inv) return;
+  renderInventorySnmpStrip(inv);
   const box = document.getElementById('dcInventoryContainer');
   if (!box) return;
   const canManage = !!state.permissions['master:manage'];
@@ -5198,6 +5232,12 @@ async function openMasterSwitchModal(swId = '', presetRackId = '') {
   document.getElementById('mSwIp').value = item?.MANAGEMENT_IP || '';
   document.getElementById('mSwStatus').value = item?.STATUS || 'Active';
   document.getElementById('mSwHybrid').checked = item ? isTruthy(item.SUPPORTS_HYBRID) : true;
+  const snmpChk = document.getElementById('mSwSnmpEnabled');
+  if (snmpChk) snmpChk.checked = item && item.SNMP_ENABLED !== undefined && item.SNMP_ENABLED !== '' ? isTruthy(item.SNMP_ENABLED) : true;
+  const snmpVer = document.getElementById('mSwSnmpVersion');
+  if (snmpVer) snmpVer.value = (item && item.SNMP_VERSION) ? item.SNMP_VERSION : 'v2c';
+  const snmpComm = document.getElementById('mSwSnmpCommunity');
+  if (snmpComm) snmpComm.value = (item && item.SNMP_COMMUNITY) ? item.SNMP_COMMUNITY : '';
   const initSec = document.getElementById('mSwInitPortsSection');
   if (initSec) initSec.classList.toggle('hidden', !!item);
   document.getElementById('mSwDeleteBtn')?.classList.toggle('hidden', !item || !state.permissions['master:manage']);
@@ -5237,6 +5277,9 @@ async function submitMasterSwitch(e, confirmImpact = false) {
       managementIp: valueOf('mSwIp'),
       status: valueOf('mSwStatus'),
       supportsHybrid: document.getElementById('mSwHybrid').checked,
+      snmpEnabled: !!document.getElementById('mSwSnmpEnabled')?.checked,
+      snmpVersion: valueOf('mSwSnmpVersion') || 'v2c',
+      snmpCommunity: valueOf('mSwSnmpCommunity'),
       initialPortCount: shouldInitPorts ? (parseInt(valueOf('mSwInitPortCount'), 10) || 24) : 0,
       portPrefix: shouldInitPorts ? (document.getElementById('mSwInitPortPrefix').value || 'Ethernet1/') : '',
       portType: shouldInitPorts ? valueOf('mSwInitPortType') : '',
@@ -5258,6 +5301,204 @@ async function submitMasterSwitch(e, confirmImpact = false) {
   } finally {
     setBtnLoading('mSwSubmitBtn', false);
   }
+}
+
+/**************** SNMP TRAP MONITOR & SIMULATOR ****************/
+
+function switchSnmpModalTab(tab) {
+  state.snmpModalTab = tab || 'logs';
+  ['logs', 'test', 'setup'].forEach(t => {
+    document.getElementById('snmpTabBtn-' + t)?.classList.toggle('active', t === state.snmpModalTab);
+    document.getElementById('snmpTabPanel-' + t)?.classList.toggle('hidden', t !== state.snmpModalTab);
+  });
+  if (state.snmpModalTab === 'setup') renderSnmpCliGuide();
+}
+
+async function openSnmpTrapModal(presetSwitchId = '') {
+  const inv = await ensureMasterAdminData();
+  const switches = inv.switches || [];
+  const filterSel = document.getElementById('snmpTrapSwitchFilter');
+  const simSel = document.getElementById('snmpSimSwitchId');
+  const opts = switches.map(s => `<option value="${escapeHtml(s.SWITCH_ID)}">${escapeHtml(s.HOSTNAME)}${s.MANAGEMENT_IP ? ' (' + escapeHtml(s.MANAGEMENT_IP) + ')' : ''}</option>`).join('');
+
+  if (filterSel) {
+    filterSel.innerHTML = '<option value="">Semua Switch</option>' + opts;
+    if (presetSwitchId && switches.some(s => s.SWITCH_ID === presetSwitchId)) {
+      filterSel.value = presetSwitchId;
+    }
+  }
+  if (simSel) {
+    simSel.innerHTML = switches.length
+      ? opts
+      : '<option value="">Belum ada switch terdaftar</option>';
+    if (presetSwitchId && switches.some(s => s.SWITCH_ID === presetSwitchId)) {
+      simSel.value = presetSwitchId;
+    }
+  }
+
+  onSnmpSimSwitchChange();
+  switchSnmpModalTab('logs');
+  openModal('snmpTrapModal');
+  await loadSnmpTrapsList();
+}
+
+function onSnmpSimSwitchChange() {
+  const swId = valueOf('snmpSimSwitchId');
+  const portSel = document.getElementById('snmpSimPortId');
+  if (!portSel) return;
+  const ports = ((state.masterAdminData && state.masterAdminData.ports) || [])
+    .filter(p => p.SWITCH_ID === swId);
+  if (!ports.length) {
+    portSel.innerHTML = '<option value="">(Tidak ada port / event level Switch)</option>';
+  } else {
+    portSel.innerHTML = '<option value="">(Pilih Port atau biarkan kosong)</option>' +
+      ports.map(p => `<option value="${escapeHtml(p.PORT_ID)}">${escapeHtml(p.PORT_NAME)} [${escapeHtml(p.OPERATIONAL_STATUS || 'Up')}]${p.CONNECTED_SUMMARY ? ' · ' + escapeHtml(p.CONNECTED_SUMMARY) : ''}</option>`).join('');
+  }
+}
+
+async function loadSnmpTrapsList() {
+  const box = document.getElementById('snmpTrapsTable');
+  const metaBox = document.getElementById('snmpTrapModalMeta');
+  if (!box) return;
+  try {
+    const res = await apiCall('apiGetSnmpTraps', {
+      switchId: valueOf('snmpTrapSwitchFilter'),
+      trapType: valueOf('snmpTrapTypeFilter'),
+      limit: 100
+    });
+    const cfg = res.config || {};
+    if (metaBox) {
+      metaBox.innerHTML = `
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="badge ${cfg.trapEnabled ? 'badge-green' : 'badge-gray'}">Trap Processor: ${cfg.trapEnabled ? 'Aktif' : 'Nonaktif'}</span>
+          <span class="badge ${cfg.autoUpdatePort ? 'badge-blue' : 'badge-gray'}">Auto-Update Port: ${cfg.autoUpdatePort ? 'ON' : 'OFF'}</span>
+          <span class="font-mono text-slate-600">UDP Port :${escapeHtml(cfg.trapPort || '1162')}</span>
+          <span class="font-mono text-slate-500">Webhook: <code>POST /api/snmp/trap</code></span>
+        </div>
+        <div class="text-slate-500">Total tercatat: <b>${res.totalCount || 0}</b></div>`;
+    }
+    const list = res.traps || [];
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state text-xs">Belum ada SNMP Trap diterima. Gunakan tab <b>Simulate / Test Trap</b> untuk menguji atau arahkan switch ke UDP port server.</div>';
+      return;
+    }
+    box.innerHTML = `
+      <table>
+        <thead><tr><th>Waktu</th><th>Switch / IP</th><th>Event</th><th>Port / ifIndex</th><th>Status Port</th><th>Ringkasan</th></tr></thead>
+        <tbody>
+          ${list.map(t => {
+            const typeBadge = t.TRAP_TYPE === 'linkDown' ? 'badge-red'
+              : t.TRAP_TYPE === 'linkUp' ? 'badge-green'
+              : (t.TRAP_TYPE === 'coldStart' || t.TRAP_TYPE === 'authenticationFailure') ? 'badge-yellow'
+              : 'badge-gray';
+            const statusText = (t.PREV_PORT_STATUS || t.NEW_PORT_STATUS)
+              ? `${escapeHtml(t.PREV_PORT_STATUS || '—')} → <b>${escapeHtml(t.NEW_PORT_STATUS || '—')}</b>`
+              : '—';
+            return `
+              <tr>
+                <td class="font-mono text-[10.5px] whitespace-nowrap">${escapeHtml(formatDate(t.RECEIVED_AT))}</td>
+                <td><b>${escapeHtml(t.HOSTNAME || 'Unknown')}</b><div class="text-[10px] font-mono text-slate-400">${escapeHtml(t.SOURCE_IP || '—')}</div></td>
+                <td class="whitespace-nowrap"><span class="badge ${typeBadge}">${escapeHtml(t.TRAP_TYPE)}</span></td>
+                <td class="font-mono text-[11px] whitespace-nowrap">${escapeHtml(t.PORT_NAME || '—')}${t.IF_INDEX ? `<div class="text-[10px] text-slate-400">ifIndex: ${escapeHtml(t.IF_INDEX)}</div>` : ''}</td>
+                <td class="whitespace-nowrap text-[11px]">${statusText}${isTruthy(t.AUTO_UPDATED) ? ' <span class="badge badge-blue">Auto</span>' : ''}</td>
+                <td class="text-[11px] text-slate-600">${escapeHtml(t.SUMMARY || '')}</td>
+              </tr>`;
+          }).join('')}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    box.innerHTML = `<div class="empty-state text-rose-600 text-xs">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function submitSnmpSimulation(e) {
+  if (e) e.preventDefault();
+  const swId = valueOf('snmpSimSwitchId');
+  if (!swId) { showToast('Pilih Switch terlebih dahulu.', 'error'); return; }
+  setBtnLoading('snmpSimSubmitBtn', true, 'Mengirim Trap...');
+  try {
+    const res = await apiCall('apiSimulateSnmpTrap', {
+      switchId: swId,
+      trapType: valueOf('snmpSimTrapType') || 'linkDown',
+      portId: valueOf('snmpSimPortId'),
+      ifIndex: valueOf('snmpSimIfIndex')
+    });
+    showToast(res.message || 'SNMP Trap berhasil diproses.');
+    switchSnmpModalTab('logs');
+    await Promise.all([loadSnmpTrapsList(), refreshAfterMasterSave(), loadNotifications()]);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('snmpSimSubmitBtn', false);
+  }
+}
+
+async function clearSnmpTrapsAction() {
+  const swId = valueOf('snmpTrapSwitchFilter');
+  const ok = await showConfirmDialog(
+    'Bersihkan Riwayat SNMP Trap?',
+    swId ? `Hapus seluruh riwayat SNMP Trap untuk switch ${swId}?` : 'Hapus seluruh riwayat SNMP Trap yang tercatat?',
+    '',
+    'Ya, Bersihkan',
+    true
+  );
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiClearSnmpTraps', swId);
+    showToast(res.message);
+    await Promise.all([loadSnmpTrapsList(), refreshAfterMasterSave()]);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function renderSnmpCliGuide() {
+  const vendor = valueOf('snmpGuideVendor') || 'arista';
+  const ip = valueOf('snmpGuideServerIp') || '198.51.100.10';
+  const port = valueOf('snmpGuidePort') || '1162';
+  const comm = valueOf('snmpGuideCommunity') || 'public';
+  const guides = {
+    arista: [
+      `! Arista EOS / Cisco IOS SNMPv2c Trap Config`,
+      `snmp-server community ${comm} ro`,
+      `snmp-server host ${ip} version 2c ${comm} udp-port ${port}`,
+      `snmp-server enable traps snmp linkdown linkup coldstart warmstart`,
+      `end`,
+      `write memory`
+    ].join('\n'),
+    ruijie: [
+      `! Ruijie RGOS SNMPv2c Trap Config`,
+      `snmp-server community ${comm} ro`,
+      `snmp-server host ${ip} traps version 2c ${comm} udp-port ${port}`,
+      `snmp-server enable traps snmp linkdown linkup`,
+      `end`,
+      `write`
+    ].join('\n'),
+    juniper: [
+      `# Juniper Junos SNMPv2c Trap Config`,
+      `set snmp community ${comm} authorization read-only`,
+      `set snmp trap-group wizehub-cis version v2`,
+      `set snmp trap-group wizehub-cis destination-port ${port}`,
+      `set snmp trap-group wizehub-cis categories link`,
+      `set snmp trap-group wizehub-cis targets ${ip}`,
+      `commit`
+    ].join('\n'),
+    huawei: [
+      `# Huawei VRP SNMPv2c Trap Config`,
+      `snmp-agent sys-info version v2c`,
+      `snmp-agent community read ${comm}`,
+      `snmp-agent target-host trap address udp-domain ${ip} udp-port ${port} params securityname ${comm} v2c`,
+      `snmp-agent trap enable feature-name ifnet`,
+      `save`
+    ].join('\n'),
+    mikrotik: [
+      `# MikroTik RouterOS 7 SNMP Trap Target`,
+      `/snmp community set [ find default=yes ] read-access=yes`,
+      `/snmp set enabled=yes trap-version=2 trap-community=${comm} trap-target=${ip} trap-port=${port} trap-generators=interfaces,start-trap`
+    ].join('\n')
+  };
+  const pre = document.getElementById('snmpCliGuideCode');
+  if (pre) pre.textContent = guides[vendor] || guides.arista;
 }
 
 async function deleteSwitchPrompt(swId) {
