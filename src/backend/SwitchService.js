@@ -79,6 +79,12 @@ function apiSaveSwitch(sessionToken, payload) {
     var model = clean_(payload.model);
     var mgmtIp = clean_(payload.managementIp);
     var supportsHybrid = payload.supportsHybrid === undefined ? true : isTrue_(payload.supportsHybrid);
+    var hasSnmpEnabled = payload.snmpEnabled !== undefined;
+    var snmpEnabled = hasSnmpEnabled ? isTrue_(payload.snmpEnabled) : true;
+    var hasSnmpVersion = payload.snmpVersion !== undefined;
+    var snmpVersion = clean_(payload.snmpVersion) || "v2c";
+    var hasSnmpCommunity = payload.snmpCommunity !== undefined;
+    var snmpCommunity = clean_(payload.snmpCommunity);
     var status = clean_(payload.status) || "Active";
     var confirmImpact = isTrue_(payload.confirmImpact);
 
@@ -169,6 +175,11 @@ function apiSaveSwitch(sessionToken, payload) {
       if (auth.permissions["sensitive:view_mgmt_ip"] && mgmtIp !== "Restricted") {
         existing.MANAGEMENT_IP = mgmtIp;
       }
+      if (hasSnmpEnabled) existing.SNMP_ENABLED = snmpEnabled;
+      if (hasSnmpVersion) existing.SNMP_VERSION = snmpVersion;
+      if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
+        existing.SNMP_COMMUNITY = snmpCommunity;
+      }
       existing.SUPPORTS_HYBRID = supportsHybrid;
       existing.STATUS = status;
       writeObject_(DB.SWITCH, existing._row, existing);
@@ -218,7 +229,14 @@ function apiSaveSwitch(sessionToken, payload) {
         MODEL: model,
         MANAGEMENT_IP: mgmtIp,
         STATUS: status,
-        SUPPORTS_HYBRID: supportsHybrid
+        SUPPORTS_HYBRID: supportsHybrid,
+        SNMP_ENABLED: hasSnmpEnabled ? snmpEnabled : true,
+        SNMP_VERSION: snmpVersion,
+        SNMP_COMMUNITY: snmpCommunity,
+        LAST_TRAP_AT: "",
+        LAST_TRAP_TYPE: "",
+        LAST_TRAP_SUMMARY: "",
+        SNMP_IFINDEX_MAP_JSON: "{}"
       };
       appendObject_(DB.SWITCH, createdSw);
       logAction_(auth.actor, "CREATE", "MASTER_SWITCH", newId, "Menambahkan Switch " + hostname + " di Rack " + rack.RACK_NAME);

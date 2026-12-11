@@ -73,11 +73,16 @@
         <div class="text-[11px] text-slate-500">Tambah &amp; kelola Data Center beserta parameter di dalamnya (Rack, Switch, Port, dan VLAN Policy) secara langsung.</div>
       </div>
       <div class="flex flex-wrap gap-2">
+        <button id="btnOpenSnmpTraps" type="button" class="btn-secondary" onclick="openSnmpTrapModal('')">
+          <span>⚡ SNMP Trap Info</span>
+          <span id="snmpInventoryBadge" class="badge badge-gray hidden">0</span>
+        </button>
         <button class="btn-secondary permission-master-manage" onclick="switchView('settings'); switchSettingsTab('master');">⚙ Kelola Master Data</button>
         <button class="btn-secondary" onclick="loadDcInventoryView()">↻ Refresh</button>
         <button class="btn-primary permission-master-manage" onclick="openMasterDcModal()">＋ Add Data Center</button>
       </div>
     </div>
+    <div id="dcSnmpStatusStrip" class="hidden rounded-xl border border-slate-200 bg-white px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]"></div>
     <div class="card p-4">
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
         <div class="sm:col-span-5">

@@ -1421,13 +1421,32 @@ function apiGetInventoryOverview(sessionToken) {
     return masked;
   });
   var vlans = readObjects_(DB.VLAN).map(toClientObject_);
+  var allTraps = readObjects_(DB.SNMP_TRAPS);
+  var settings = getSettingsMap_();
+  var trapCountBySw = {};
+  var linkDownCount = 0;
+  allTraps.forEach(function(t) {
+    var sid = clean_(t.SWITCH_ID);
+    if (sid) trapCountBySw[sid] = (trapCountBySw[sid] || 0) + 1;
+    if (clean_(t.TRAP_TYPE) === "linkDown") linkDownCount++;
+  });
+  switches.forEach(function(sw) {
+    sw.TRAP_COUNT = trapCountBySw[clean_(sw.SWITCH_ID)] || 0;
+  });
 
   return {
     dataCenters: dcs,
     racks: racks,
     switches: switches,
     ports: ports,
-    vlans: vlans
+    vlans: vlans,
+    snmpStatus: {
+      trapEnabled: settings.SNMP_TRAP_ENABLED === undefined ? true : isTrue_(settings.SNMP_TRAP_ENABLED),
+      autoUpdatePort: settings.SNMP_AUTO_UPDATE_PORT === undefined ? true : isTrue_(settings.SNMP_AUTO_UPDATE_PORT),
+      udpPort: clean_(settings.SNMP_TRAP_PORT) || "1162",
+      totalTraps: allTraps.length,
+      linkDownCount: linkDownCount
+    }
   };
 }
 

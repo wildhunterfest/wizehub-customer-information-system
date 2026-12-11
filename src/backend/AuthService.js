@@ -459,6 +459,7 @@ function maskSwitchForAuth_(auth, sw) {
   var copy = toClientObject_(sw);
   if (!auth || !auth.permissions["sensitive:view_mgmt_ip"]) {
     copy.MANAGEMENT_IP = copy.MANAGEMENT_IP ? "Restricted" : "";
+    copy.SNMP_COMMUNITY = copy.SNMP_COMMUNITY ? "Restricted" : "";
   }
   return copy;
 }

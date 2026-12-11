@@ -96,6 +96,13 @@ function ensureDatabaseInitialized_() {
         needsSetup = true;
       }
     }
+    var swSheet = ss.getSheetByName(DB.SWITCH);
+    if (!needsSetup && swSheet && swSheet.getLastRow() >= 1) {
+      var swHeaders = swSheet.getRange(1, 1, 1, Math.max(swSheet.getLastColumn(), 1)).getValues()[0].map(clean_);
+      if (swHeaders.indexOf("SNMP_ENABLED") === -1 || swHeaders.indexOf("SNMP_IFINDEX_MAP_JSON") === -1) {
+        needsSetup = true;
+      }
+    }
   }
 
   if (needsSetup) {
@@ -316,6 +323,34 @@ function menuRunValidation() {
 function menuInstallTriggers() {
   var res = installScheduledTriggers();
   SpreadsheetApp.getUi().alert(res.message);
+}
+
+function doPost(e) {
+  var jsonResponse = function(obj) {
+    return ContentService
+      .createTextOutput(JSON.stringify(obj))
+      .setMimeType(ContentService.MimeType.JSON);
+  };
+  try {
+    ensureDatabaseInitialized_();
+    var rawBody = e && e.postData && e.postData.contents ? String(e.postData.contents) : "{}";
+    var body = parseJsonSafe_(rawBody, null);
+    if (!body || typeof body !== "object") {
+      return jsonResponse({ ok: false, error: "Payload JSON tidak valid." });
+    }
+    var action = clean_(body.action || (e && e.parameter && e.parameter.action) || "snmp_trap").toLowerCase();
+    if (action !== "snmp_trap") {
+      return jsonResponse({ ok: false, error: "Aksi webhook tidak didukung: " + action });
+    }
+    var hdrSecret = clean_(body.secret || (e && e.parameter && e.parameter.secret) || "");
+    var result = apiReceiveSnmpTrapWebhook_(body, hdrSecret);
+    return jsonResponse({ ok: true, result: result });
+  } catch (err) {
+    return jsonResponse({
+      ok: false,
+      error: String((err && err.message) || err || "Webhook error").replace(/^Error:\s*/i, "")
+    });
+  }
 }
 
 function menuSendDigest() {
