@@ -3616,6 +3616,46 @@ function runTests() {
   assert.strictEqual(snmpBox.inferSnmpPortTypeRate_(0, 'xgei-0/1/0/1', '', 6, null, 'Down'), '10G SFP+');
   assert.strictEqual(snmpBox.inferSnmpPortTypeRate_(0, 'TGigaEthernet0/1', '', 6, null, 'Down'), '10G SFP+');
 
+  // 25k. SNMP live bonding member sync (including SNMP-live Up members without IS_OCCUPIED & stale member removal on hasLagTelemetry)
+  const lagSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, managementIp: '198.51.100.220', snmpCommunity: 'lag-ro', status: 'Active'
+  });
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: lagSw.switchId, sourceIp: '198.51.100.220', community: 'lag-ro',
+    sysName: 'SW-ARISTA-LAG-01', sysObjectID: '1.3.6.1.4.1.30065.1.3011.7060',
+    sysDescr: 'Arista Networks EOS DCS-7060CX-32S',
+    hasLagTelemetry: true,
+    ports: [
+      { ifIndex: '1001', portName: 'Ethernet1/1', ifType: 6, operStatus: 'Up', speedMbps: 100000, bondingGroup: 'Port-Channel8' },
+      { ifIndex: '2001', portName: 'Ethernet2/1', ifType: 6, operStatus: 'Up', speedMbps: 100000, bondingGroup: 'Port-Channel8' },
+      { ifIndex: '3001', portName: 'Ethernet3/1', ifType: 6, operStatus: 'Down', speedMbps: 0, bondingGroup: 'Port-Channel3' },
+      { ifIndex: '1000008', portName: 'Port-Channel8', ifType: 161, operStatus: 'Up', speedMbps: 200000, ifAlias: 'Uplink Peer-Core' },
+      { ifIndex: '1000003', portName: 'Port-Channel3', ifType: 161, operStatus: 'Down', speedMbps: 0, ifAlias: 'Trunk Standby' }
+    ], vlans: []
+  }, 'SecretHook42!');
+  let lagInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  let lagPorts = lagInv.ports.filter(p => p.SWITCH_ID === lagSw.switchId);
+  assert.strictEqual(lagPorts.find(p => p.PORT_NAME === 'Ethernet1/1').BONDING_GROUP, 'Po8');
+  assert.strictEqual(lagPorts.find(p => p.PORT_NAME === 'Ethernet2/1').BONDING_GROUP, 'Po8');
+  assert.strictEqual(lagPorts.find(p => p.PORT_NAME === 'Ethernet3/1').BONDING_GROUP, 'Po3');
+  const lagPanelHtml = renderPortsPanelFn(lagInv.switches.find(s => s.SWITCH_ID === lagSw.switchId), lagPorts, { mode: 'inventory' });
+  assert.ok(lagPanelHtml.includes('200G (2×100G)') && lagPanelHtml.includes('sw-lag-member-dot up'), 'SNMP-live Up bonding members must aggregate speed and render green member dots even without manual IS_OCCUPIED');
+  assert.ok(lagPanelHtml.includes('Po3') && lagPanelHtml.includes('100G') && !lagPanelHtml.includes('Belum ada member'), 'Down Port-Channel3 must still show its configured member Ethernet3/1');
+
+  // Removing Ethernet2/1 from Port-Channel8 on live switch clears stale BONDING_GROUP cleanly
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: lagSw.switchId, sourceIp: '198.51.100.220', community: 'lag-ro',
+    sysName: 'SW-ARISTA-LAG-01', hasLagTelemetry: true,
+    ports: [
+      { ifIndex: '1001', portName: 'Ethernet1/1', ifType: 6, operStatus: 'Up', speedMbps: 100000, bondingGroup: 'Port-Channel8' },
+      { ifIndex: '2001', portName: 'Ethernet2/1', ifType: 6, operStatus: 'Up', speedMbps: 100000, bondingGroup: '' },
+      { ifIndex: '1000008', portName: 'Port-Channel8', ifType: 161, operStatus: 'Up', speedMbps: 100000, ifAlias: 'Uplink Peer-Core' }
+    ], vlans: []
+  }, 'SecretHook42!');
+  lagInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  lagPorts = lagInv.ports.filter(p => p.SWITCH_ID === lagSw.switchId);
+  assert.strictEqual(lagPorts.find(p => p.PORT_NAME === 'Ethernet2/1').BONDING_GROUP, '', 'Removed bonding member must clear stale BONDING_GROUP when hasLagTelemetry is true');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 
