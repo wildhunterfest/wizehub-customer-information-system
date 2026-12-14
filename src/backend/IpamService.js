@@ -998,10 +998,55 @@ function apiGetIpamOverview(sessionToken, filters) {
   var conflictItems = [];
   var liveAuditItems = [];
 
+  // Fast VRF + IPv4 /24-bucketed lookup for utilization & cached fuzzy candidates (critical when CIS has 3,500+ customers & 3,000+ IPs)
+  var subnetsByVrfVer = {};
+  var subnetsByVrfSlash24 = {};
+  rawSubnets.forEach(function(s) {
+    var k = clean_(s.VRF) + "|" + Number(s.IP_VERSION);
+    if (!subnetsByVrfVer[k]) subnetsByVrfVer[k] = [];
+    subnetsByVrfVer[k].push(s);
+    if (Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) >= 24) {
+      var b24 = clean_(s.VRF) + "|" + ((Number(s.NETWORK_INT) >>> 8) >>> 0);
+      if (!subnetsByVrfSlash24[b24]) subnetsByVrfSlash24[b24] = [];
+      subnetsByVrfSlash24[b24].push(s);
+    }
+  });
+  var addrsByVrfVer = {};
+  var addrsByVrfSlash24 = {};
+  rawAddrs.forEach(function(a) {
+    var k = clean_(a.VRF) + "|" + Number(a.IP_VERSION);
+    if (!addrsByVrfVer[k]) addrsByVrfVer[k] = [];
+    addrsByVrfVer[k].push(a);
+    if (Number(a.IP_VERSION) === 4) {
+      var b24 = clean_(a.VRF) + "|" + ((Number(a.IP_INT) >>> 8) >>> 0);
+      if (!addrsByVrfSlash24[b24]) addrsByVrfSlash24[b24] = [];
+      addrsByVrfSlash24[b24].push(a);
+    }
+  });
+  var overviewMatchCache = {};
+  var cachedCandidatesFor_ = function(rawName, roleHint, statusHint) {
+    var key = clean_(rawName).toLowerCase() + "|" + clean_(roleHint).toLowerCase();
+    if (!overviewMatchCache.hasOwnProperty(key)) {
+      if (Object.keys(overviewMatchCache).length >= 120) {
+        overviewMatchCache[key] = { matchScore: 0, matchNote: "", candidates: [] };
+      } else {
+        overviewMatchCache[key] = matchIpamClientToCis_(rawName, null, cisIndex, roleHint, statusHint);
+      }
+    }
+    return overviewMatchCache[key];
+  };
+
   var enrichedSubnets = rawSubnets.map(function(s) {
     var obj = toClientObject_(s);
     if (clean_(obj.VRF)) vrfSet[clean_(obj.VRF)] = true;
-    var util = computeSubnetUtilization_(s, rawSubnets, rawAddrs);
+    var bvKey = clean_(s.VRF) + "|" + Number(s.IP_VERSION);
+    var sPool = (Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) >= 24)
+      ? (subnetsByVrfSlash24[clean_(s.VRF) + "|" + ((Number(s.NETWORK_INT) >>> 8) >>> 0)] || [])
+      : (subnetsByVrfVer[bvKey] || []);
+    var aPool = (Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) >= 24)
+      ? (addrsByVrfSlash24[clean_(s.VRF) + "|" + ((Number(s.NETWORK_INT) >>> 8) >>> 0)] || [])
+      : (addrsByVrfVer[bvKey] || []);
+    var util = computeSubnetUtilization_(s, sPool, aPool);
     obj.UTIL = util;
     obj.DEPTH = getDepth_(s);
     obj.DC_LABEL = cisIndex.dcMap[clean_(s.DC_ID)] ? clean_(cisIndex.dcMap[clean_(s.DC_ID)].DC_CODE || cisIndex.dcMap[clean_(s.DC_ID)].DC_NAME) : clean_(s.DC_ID);
@@ -1036,7 +1081,7 @@ function apiGetIpamOverview(sessionToken, filters) {
       });
     }
     if ((clean_(s.MATCH_STATUS) === "Review" || clean_(s.MATCH_STATUS) === "Unmatched") && clean_(s.RAW_CLIENT_NAME) && !clean_(s.CUSTOMER_ID)) {
-      var candMatch = matchIpamClientToCis_(s.RAW_CLIENT_NAME, parseIpOrCidr_(s.CIDR), cisIndex, s.ROLE, s.STATUS);
+      var candMatch = reconciliationQueue.length < 200 ? cachedCandidatesFor_(s.RAW_CLIENT_NAME, s.ROLE, s.STATUS) : { matchScore: 0, matchNote: "", candidates: [] };
       reconciliationQueue.push({
         recordType: "SUBNET",
         recordId: obj.SUBNET_ID,
@@ -1132,7 +1177,7 @@ function apiGetIpamOverview(sessionToken, filters) {
     }
 
     if ((clean_(a.MATCH_STATUS) === "Review" || clean_(a.MATCH_STATUS) === "Unmatched") && clean_(a.RAW_CLIENT_NAME) && !clean_(a.CUSTOMER_ID)) {
-      var candM = matchIpamClientToCis_(a.RAW_CLIENT_NAME, parseIpOrCidr_(a.IP_ADDRESS), cisIndex, a.ASSIGNMENT_TYPE, a.STATUS);
+      var candM = reconciliationQueue.length < 200 ? cachedCandidatesFor_(a.RAW_CLIENT_NAME, a.ASSIGNMENT_TYPE, a.STATUS) : { matchScore: 0, matchNote: "", candidates: [] };
       reconciliationQueue.push({
         recordType: "ADDRESS",
         recordId: obj.IP_RECORD_ID,
@@ -2278,6 +2323,84 @@ function apiSyncIpamFromCis(sessionToken) {
 
 /**************** EXTERNAL IP DATABASE IMPORTER (MULTI-SHEET XLSX + CSV) ****************/
 
+function sanitizeIpamCredentialText_(text) {
+  var raw = clean_(text);
+  if (!raw) return { text: "", redacted: false };
+  var out = raw;
+  out = out.replace(/user(?:name)?\s*[:=]\s*[^\s\/|,;]+(?:\s+pass(?:word)?\s*[:=]?\s*[^\s\/|,;]+)?/gi, "[CREDENTIAL REDACTED]");
+  out = out.replace(/\b(?:pass|password|passwd|pwd)\s*[:=]?\s*[^\s\/|,;]+/gi, "pass: [REDACTED]");
+  out = out.replace(/\b(?:root|admin|administrator)\s*[:\/]\s*[^\s\/|,;]+/gi, "[CREDENTIAL REDACTED]");
+  out = out.replace(/(\[CREDENTIAL REDACTED\]\s*[\/|,;-]*\s*){2,}/g, "[CREDENTIAL REDACTED] ");
+  out = clean_(out);
+  return { text: out, redacted: out !== raw };
+}
+
+function extractVlanHintFromText_(text) {
+  var s = clean_(text);
+  if (!s) return "";
+  var m = s.match(/\b(?:vlan|vid|vl)\s*[-:#.]?\s*(\d{1,4})\b/i);
+  if (m) {
+    var v = parseInt(m[1], 10);
+    if (v >= 2 && v <= 4094) return String(v);
+  }
+  if (/^\d{1,4}(?:\.0+)?$/.test(s)) {
+    var n = parseInt(s, 10);
+    if (n >= 2 && n <= 4094) return String(n);
+  }
+  return "";
+}
+
+function isIpamBoilerplateCell_(val) {
+  var s = clean_(val);
+  if (!s) return true;
+  if (/^(available|never|free|kosong|unused|empty|subnet\s*address|broadcast|broadcast\s*address|network\s*address|nama|noted|notes|keterangan|ok|rto|tewas|-|n\/a|none)$/i.test(s)) return true;
+  if (/^255\.255\.\d{1,3}\.\d{1,3}$/.test(s)) return true;
+  if (/^\d{5}(?:\.0+)?$/.test(s)) {
+    var num = parseInt(s, 10);
+    if (num >= 35000 && num <= 60000) return true; // Excel serial date
+  }
+  return false;
+}
+
+function isLikelyNetmaskLikeToken_(val) {
+  var s = clean_(val);
+  if (!s) return false;
+  if (/^255\.255\.\d{1,3}\.\d{1,3}$/.test(s)) return true;
+  if (/^\/\d{1,2}$/.test(s)) return true;
+  return false;
+}
+
+function inferIspSheetMeta_(sheetName, base24Cidr) {
+  var name = clean_(sheetName);
+  var up = name.toUpperCase();
+  var vrf = "Global Public";
+  var role = "POP Pool";
+  var dcHint = "";
+
+  var parsedBase = base24Cidr ? parseIpOrCidr_(base24Cidr) : null;
+  var isPriv = parsedBase ? isPrivateOrRfc1918Ipv4_(parsedBase.networkNum) : false;
+
+  if (/\b(PTP|BACKBONE|BGP|LINK)\b/i.test(up)) {
+    vrf = "Backbone PTP";
+    role = "PTP Link";
+  } else if (/\b(MGMT|MANAGEMENT|OOB)\b/i.test(up)) {
+    vrf = "Management / OOB";
+    role = "Management";
+  } else if (isPriv || /\b(PRIVATE|LOCAL|WLAN|INTERNAL)\b/i.test(up)) {
+    vrf = "Private / Internal";
+    role = "POP Pool";
+  }
+
+  // Extract POP/DC hint before IP digits (e.g. "POP-ALPHA - 203.0.113" -> "POP-ALPHA", "DC-BETA - 198.51.100" -> "DC-BETA")
+  var beforeIp = name.replace(/[-–—]?\s*(?:\d{1,3}\.){2,3}\d{1,3}(?:\/\d{1,2})?.*$/, "").trim();
+  beforeIp = beforeIp.replace(/[-–—\s]+$/, "").trim();
+  if (beforeIp && !/^(PRIVATE|BACKUP|PTP|WLAN|LOCAL)/i.test(beforeIp)) {
+    var parts = beforeIp.split(/\s*-\s*/).map(clean_).filter(Boolean);
+    dcHint = parts.length > 1 ? parts[parts.length - 1] : parts[0];
+  }
+  return { vrf: vrf, role: role, dcHint: dcHint, subnetName: name || (base24Cidr ? ("Pool " + base24Cidr) : "") };
+}
+
 function normalizeIpamImportHeader_(header) {
   var h = clean_(header).replace(/\*+/g, "").trim().toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_|_$/g, "");
   var aliases = {
@@ -2285,6 +2408,8 @@ function normalizeIpamImportHeader_(header) {
     SUBNET: "IP_OR_CIDR",
     PREFIX: "IP_OR_CIDR",
     NETWORK: "IP_OR_CIDR",
+    SEGMENT: "IP_OR_CIDR",
+    SEGMENT_24: "IP_OR_CIDR",
     IP: "IP_OR_CIDR",
     IP_ADDRESS: "IP_OR_CIDR",
     IP_PUBLIC: "IP_OR_CIDR",
@@ -2307,6 +2432,7 @@ function normalizeIpamImportHeader_(header) {
     PREFIX_LEN: "MASK",
     SLASH: "MASK",
     CIDR_LEN: "MASK",
+    ALOKASI: "RAW_CLIENT_NAME",
     CLIENT: "RAW_CLIENT_NAME",
     CLIENT_NAME: "RAW_CLIENT_NAME",
     CUSTOMER: "RAW_CLIENT_NAME",
@@ -2344,24 +2470,30 @@ function normalizeIpamImportHeader_(header) {
     DATA_CENTER: "DC_NAME",
     DC_CODE: "DC_NAME",
     POP: "DC_NAME",
+    CABANG: "DC_NAME",
+    BRANCH: "DC_NAME",
     LOCATION: "DC_NAME",
     LOKASI: "DC_NAME",
     AREA: "DC_NAME",
     ROUTER: "HOSTNAME",
     DEVICE: "HOSTNAME",
     HOSTNAME: "HOSTNAME",
+    HOSTNAME_RO_GW: "HOSTNAME",
+    RO_GW: "HOSTNAME",
     SWITCH: "HOSTNAME",
     PERANGKAT: "HOSTNAME",
     VLAN: "VLAN_ID",
     VLAN_ID: "VLAN_ID",
     GATEWAY: "GATEWAY",
     GW: "GATEWAY",
+    GATEWAY_ROUTER: "GATEWAY_ROUTER",
     MAC: "MAC_ADDRESS",
     MAC_ADDRESS: "MAC_ADDRESS",
     DESCRIPTION: "DESCRIPTION",
     DESC: "DESCRIPTION",
     KETERANGAN: "NOTES",
     NOTES: "NOTES",
+    NOTED: "NOTES",
     CATATAN: "NOTES",
     REMARK: "NOTES",
     REMARKS: "NOTES",
@@ -2383,11 +2515,13 @@ function normalizeIpamImportStatus_(raw) {
 }
 
 function extractSheetCidrHint_(sheetName) {
-  var s = clean_(sheetName).replace(/_/g, "/").replace(/\s+/g, "");
+  var s = clean_(sheetName).replace(/_/g, "/");
   var m = s.match(/((?:\d{1,3}\.){3}\d{1,3}\/\d{1,2})/);
   if (m) return parseIpOrCidr_(m[1]);
   var m2 = s.match(/((?:\d{1,3}\.){3}\d{1,3})/);
   if (m2) return parseIpOrCidr_(m2[1] + "/24");
+  var m3 = s.match(/(?:^|[^0-9.])(\d{1,3}\.\d{1,3}\.\d{1,3})(?:[^0-9.]|$)/);
+  if (m3) return parseIpOrCidr_(m3[1] + ".0/24");
   return null;
 }
 
@@ -2398,6 +2532,38 @@ function findIpamHeaderRowIndex_(grid) {
     if (mapped.indexOf("IP_OR_CIDR") !== -1) return r;
   }
   return 0;
+}
+
+function detectIspSlash24Sheet_(grid, headerRowIdx, ipColIdx, sheetCidrHint) {
+  var prefixCounts = {};
+  var ipRows = 0;
+  for (var r = headerRowIdx + 1; r < grid.length; r++) {
+    var cell = clean_((grid[r] || [])[ipColIdx]);
+    if (!cell) continue;
+    var m = cell.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})(?:\/\d{1,2})?$/);
+    if (!m) continue;
+    var p = parseIpOrCidr_(m[1] + "." + m[2]);
+    if (!p || p.version !== 4) continue;
+    var p24 = m[1] + ".0/24";
+    prefixCounts[p24] = (prefixCounts[p24] || 0) + 1;
+    ipRows++;
+  }
+  if (ipRows < 30) return null;
+  var best24 = "";
+  var bestCnt = 0;
+  Object.keys(prefixCounts).forEach(function(k) {
+    if (prefixCounts[k] > bestCnt) {
+      bestCnt = prefixCounts[k];
+      best24 = k;
+    }
+  });
+  if (bestCnt >= 30 && (bestCnt / ipRows) >= 0.7) {
+    return parseIpOrCidr_(best24);
+  }
+  if (sheetCidrHint && sheetCidrHint.version === 4 && sheetCidrHint.prefixLen === 24 && ipRows >= 30) {
+    return sheetCidrHint;
+  }
+  return null;
 }
 
 function parseIpamImportRows_(input) {
@@ -2411,7 +2577,7 @@ function parseIpamImportRows_(input) {
     var requestedSheet = clean_(input.sheetName);
     allSheets.forEach(function(sh) {
       if (requestedSheet && sh.name !== requestedSheet) return;
-      if (!requestedSheet && /panduan|guide|referensi|reference|petunjuk/i.test(sh.name)) return;
+      if (!requestedSheet && /^(panduan|guide|referensi|reference|petunjuk|hostname|vlan\s*database|ipv6|audit\s*ip|sheet\d+)$/i.test(clean_(sh.name))) return;
       if (sh.grid && sh.grid.length >= 2) {
         sheetsToParse.push({ name: sh.name, grid: sh.grid });
       }
@@ -2435,26 +2601,423 @@ function parseIpamImportRows_(input) {
       }
     }
     for (var j = 0; j < dcs.length; j++) {
-      if (clean_(dcs[j].DC_NAME).toLowerCase().indexOf(t) !== -1 || t.indexOf(clean_(dcs[j].DC_CODE).toLowerCase()) !== -1) {
+      var code = clean_(dcs[j].DC_CODE).toLowerCase();
+      var name = clean_(dcs[j].DC_NAME).toLowerCase();
+      if ((name && name.indexOf(t) !== -1) || (code && code.length >= 3 && t.indexOf(code) !== -1)) {
         return clean_(dcs[j].DC_ID);
       }
     }
     return "";
   };
 
+  var matchCache = {};
+  var cachedMatch_ = function(label, parsed, role, status) {
+    var ipHit = (parsed && cisIndex.ipIndex) ? (cisIndex.ipIndex[parsed.cidr] || cisIndex.ipIndex[parsed.ip]) : null;
+    if (ipHit) return matchIpamClientToCis_(label, parsed, cisIndex, role, status);
+    var ck = clean_(label).toLowerCase() + "|" + clean_(role).toLowerCase() + "|" + clean_(status).toLowerCase();
+    if (!matchCache.hasOwnProperty(ck)) {
+      matchCache[ck] = matchIpamClientToCis_(label, parsed, cisIndex, role, status);
+    }
+    return matchCache[ck];
+  };
+
   var preview = [];
   var skippedTemplateRows = 0;
+  var redactedCredentials = 0;
   var sheetsRead = [];
+
+  var cleanAndRedact_ = function(val) {
+    var r = sanitizeIpamCredentialText_(val);
+    if (r.redacted) redactedCredentials++;
+    return r.text;
+  };
+
+  var pushItem_ = function(opts) {
+    var parsed = opts.parsed;
+    var isSubnet = opts.isSubnet;
+    var label = cleanAndRedact_(opts.rawClientName || "");
+    var subName = cleanAndRedact_(opts.subnetName || "");
+    var hostname = cleanAndRedact_(opts.hostname || "");
+    var desc = cleanAndRedact_(opts.description || "");
+    var notes = cleanAndRedact_(opts.notes || "");
+    var vrf = opts.vrf || inferDefaultVrfForParsedIp_(parsed, opts.role);
+    var role = opts.role || (isSubnet ? (parsed.version === 4 && parsed.prefixLen <= 22 ? "Aggregate" : (label ? "Customer Static" : "POP Pool")) : "Customer");
+    var normStatus = normalizeIpamImportStatus_(opts.status);
+    var mRes = cachedMatch_(label, parsed, role, normStatus);
+    var matchedCust = mRes.customerId ? cisIndex.byId[mRes.customerId] : null;
+
+    preview.push({
+      rowNumber: opts.rowNumber || 1,
+      sheetName: opts.sheetName || "",
+      recordType: isSubnet ? "SUBNET" : "ADDRESS",
+      ipOrCidr: isSubnet ? parsed.cidr : parsed.ip,
+      parsed: parsed,
+      rawClientName: label,
+      subnetName: subName || (label ? label + " (" + parsed.cidr + ")" : parsed.cidr),
+      vrf: vrf,
+      role: role,
+      status: isSubnet && normStatus === "Available" ? "Free" : normStatus,
+      dcId: opts.dcId || resolveDcId_(opts.dcName),
+      dcName: clean_(opts.dcName),
+      vlanId: clean_(opts.vlanId),
+      gateway: clean_(opts.gateway),
+      hostname: hostname,
+      macAddress: clean_(opts.macAddress),
+      description: desc,
+      notes: notes,
+      matchStatus: mRes.matchStatus,
+      matchScore: mRes.matchScore,
+      matchNote: mRes.matchNote,
+      customerId: mRes.customerId,
+      siteRecordId: mRes.siteRecordId || "",
+      customerName: matchedCust ? matchedCust.customerName : "",
+      customerStatus: matchedCust ? matchedCust.customerStatus : "",
+      candidates: mRes.candidates || []
+    });
+  };
 
   sheetsToParse.forEach(function(sh) {
     var grid = sh.grid || [];
     if (grid.length < 2) return;
     var headerRowIdx = findIpamHeaderRowIndex_(grid);
-    var mappedHeaders = (grid[headerRowIdx] || []).map(normalizeIpamImportHeader_);
-    if (mappedHeaders.indexOf("IP_OR_CIDR") === -1) return;
+    var rawHeaders = grid[headerRowIdx] || [];
+    var mappedHeaders = rawHeaders.map(normalizeIpamImportHeader_);
+
+    // Prevent secondary IP columns (like "IP PUBLIC" in Private PTP sheets) from overriding main "IP Address"
+    var seenIpCol = -1;
+    for (var hi = 0; hi < mappedHeaders.length; hi++) {
+      if (mappedHeaders[hi] === "IP_OR_CIDR") {
+        if (seenIpCol === -1) seenIpCol = hi;
+        else mappedHeaders[hi] = "NOTES";
+      }
+    }
+    if (seenIpCol === -1) return;
+
     sheetsRead.push(sh.name);
     var sheetCidrHint = extractSheetCidrHint_(sh.name);
+    var headerRowText = rawHeaders.join(" ");
+    var isCompact24Sheet = /segment\s*\(\s*\/24\s*\)/i.test(headerRowText) || (/private\s*local/i.test(sh.name) && mappedHeaders.indexOf("GATEWAY_ROUTER") !== -1);
+    var ispBase24 = !isCompact24Sheet ? detectIspSlash24Sheet_(grid, headerRowIdx, seenIpCol, sheetCidrHint) : null;
 
+    // MODE 1: ISP Full /24 Host-Table Sheet (e.g. 256-row public/PTP /24 spreadsheets with merged block labels)
+    if (ispBase24) {
+      var meta24 = inferIspSheetMeta_(sh.name, ispBase24.cidr);
+      var baseNet = ispBase24.networkNum;
+      var baseBcast = ispBase24.broadcastNum;
+      var baseDcId = resolveDcId_(meta24.dcHint);
+
+      // Emit Parent /24 Pool once
+      pushItem_({
+        rowNumber: headerRowIdx + 1,
+        sheetName: sh.name,
+        parsed: ispBase24,
+        isSubnet: true,
+        rawClientName: "",
+        subnetName: meta24.subnetName,
+        vrf: meta24.vrf,
+        role: meta24.role,
+        status: "Active",
+        dcId: baseDcId,
+        dcName: meta24.dcHint,
+        notes: "Parent /24 dari sheet " + clean_(sh.name)
+      });
+
+      var colIp = seenIpCol;
+      var colBlock = colIp > 0 ? 0 : -1;
+      var colMask = colIp + 1;
+      var colDesc = colIp + 2;
+      var colNote = colIp + 3;
+      var hasExplicitVlanCol = (mappedHeaders[colDesc] === "VLAN_ID");
+
+      // Pass 1: Detect explicit child sub-subnets (/25../31) inside this /24
+      var childSubnets = [];
+      var childCidrSeen = {};
+
+      var extractCidrInBase24_ = function(txt) {
+        var s = clean_(txt);
+        if (!s) return null;
+        var m = s.match(/((?:\d{1,3}\.){3}\d{1,3}\s*\/\s*\d{1,2})/);
+        if (!m) return null;
+        var p = parseIpOrCidr_(m[1].replace(/\s+/g, ""));
+        if (!p || p.version !== 4 || p.prefixLen <= 24 || p.prefixLen > 31) return null;
+        if (p.networkNum < baseNet || p.broadcastNum > baseBcast) return null;
+        return p;
+      };
+
+      for (var r1 = headerRowIdx + 1; r1 < grid.length; r1++) {
+        var row1 = grid[r1] || [];
+        var cA = colBlock >= 0 ? clean_(row1[colBlock]) : "";
+        var cB = clean_(row1[colIp]);
+        var cC = clean_(row1[colMask]);
+        var cD = clean_(row1[colDesc]);
+        var cE = clean_(row1[colNote]);
+
+        var candSub = extractCidrInBase24_(cB) || extractCidrInBase24_(cA);
+        if (!candSub && (/subnet\s*address/i.test(cD) || /subnet\s*address/i.test(cC))) {
+          var pIpOnly = parseIpOrCidr_(cB);
+          var maskLen = ipv4MaskToPrefixLen_(cC);
+          if (pIpOnly && pIpOnly.version === 4 && maskLen !== null && maskLen >= 25 && maskLen <= 30) {
+            var pSub = parseIpOrCidr_(pIpOnly.ip + "/" + maskLen);
+            if (pSub && pSub.isNetworkAddress && pSub.networkNum >= baseNet && pSub.broadcastNum <= baseBcast) {
+              candSub = pSub;
+            }
+          }
+        }
+        if (!candSub || childCidrSeen[candSub.cidr]) continue;
+
+        // Determine block owner: strip "Network x.x.x.x/yy" from Col A, else look ahead 1-2 rows (skipping pure "GATEWAY")
+        var owner = clean_(cA.replace(/network\s*(?:\d{1,3}\.){3}\d{1,3}\s*\/\s*\d{1,2}/ig, "").replace(/(?:\d{1,3}\.){3}\d{1,3}\s*\/\s*\d{1,2}/g, ""));
+        if (isIpamBoilerplateCell_(owner) || /^gateway$/i.test(owner)) owner = "";
+        var nextRow = grid[r1 + 1] || [];
+        var nextRow2 = grid[r1 + 2] || [];
+        var nextA = colBlock >= 0 ? clean_(nextRow[colBlock]) : "";
+        var nextA2 = colBlock >= 0 ? clean_(nextRow2[colBlock]) : "";
+        var nextE = clean_(nextRow[colNote]);
+        if (!owner && nextA && !isIpamBoilerplateCell_(nextA) && !/^network\b/i.test(nextA) && !/^gateway$/i.test(nextA)) {
+          owner = nextA;
+        }
+        if (!owner && nextA2 && !isIpamBoilerplateCell_(nextA2) && !/^network\b/i.test(nextA2) && !/^gateway$/i.test(nextA2)) {
+          owner = nextA2;
+        }
+        if (!owner && !isIpamBoilerplateCell_(cE) && !/^vlan/i.test(cE)) {
+          owner = cE;
+        }
+
+        // Skip unallocated/FREE child block boundaries with no owner and no populated hosts inside
+        var hasPopulatedHostInside = false;
+        var blockGw = "";
+        var blockVlan = extractVlanHintFromText_(owner + " " + cD + " " + cE + " " + nextE);
+        for (var scan = r1; scan < Math.min(grid.length, r1 + candSub.totalAddresses + 1); scan++) {
+          var sr = grid[scan] || [];
+          var sp = parseIpOrCidr_(clean_(sr[colIp]).replace(/\/\d{1,2}$/, ""));
+          if (!sp || sp.version !== 4 || sp.ipInt < candSub.networkNum || sp.ipInt > candSub.broadcastNum) continue;
+          var sA = colBlock >= 0 ? clean_(sr[colBlock]) : "";
+          var sC = clean_(sr[colMask]);
+          var sD = clean_(sr[colDesc]);
+          var sE = clean_(sr[colNote]);
+          if (/\bgateway\b|\bgw\b/i.test(sD + " " + sC) && !blockGw && sp.ipInt > candSub.networkNum && sp.ipInt < candSub.broadcastNum) {
+            blockGw = sp.ip;
+          }
+          if (!blockVlan) blockVlan = extractVlanHintFromText_(sD + " " + sE);
+          if ((!isIpamBoilerplateCell_(sA) && !/^network\b/i.test(sA)) || (!isIpamBoilerplateCell_(sC) && !isLikelyNetmaskLikeToken_(sC)) || !isIpamBoilerplateCell_(sD) || !isIpamBoilerplateCell_(sE)) {
+            if (sp.ipInt !== candSub.networkNum && sp.ipInt !== candSub.broadcastNum) {
+              hasPopulatedHostInside = true;
+            }
+          }
+        }
+        if (!owner && !hasPopulatedHostInside) continue;
+
+        childCidrSeen[candSub.cidr] = true;
+        var subRole = meta24.vrf === "Backbone PTP" ? "PTP Link" :
+          (/\b(loopback)\b/i.test(owner) ? "Loopback" :
+          (/\b(ptp|p2p|core|uplink|backbone|transit|peering|server\s*farm)\b/i.test(owner) ? "PTP Link" :
+          (/\b(pppoe|broadband|cgnat|dhcp|pool)\b/i.test(owner) ? "Dynamic Pool" :
+          (owner ? "Customer Static" : "POP Pool"))));
+        var subNoteParts = [];
+        for (var exC = colNote; exC < row1.length; exC++) {
+          var vEx = clean_(row1[exC]);
+          if (vEx && !isIpamBoilerplateCell_(vEx) && vEx !== owner) subNoteParts.push(vEx);
+        }
+        var childObj = {
+          parsed: candSub,
+          owner: owner,
+          ownerLow: owner.toLowerCase(),
+          vlanId: blockVlan,
+          gateway: blockGw,
+          role: subRole
+        };
+        childSubnets.push(childObj);
+        pushItem_({
+          rowNumber: r1 + 1,
+          sheetName: sh.name,
+          parsed: candSub,
+          isSubnet: true,
+          rawClientName: owner,
+          subnetName: owner ? (owner + " (" + candSub.cidr + ")") : candSub.cidr,
+          vrf: meta24.vrf,
+          role: subRole,
+          status: owner || hasPopulatedHostInside ? "Active" : "Free",
+          dcId: baseDcId,
+          dcName: meta24.dcHint,
+          vlanId: blockVlan,
+          gateway: blockGw,
+          notes: subNoteParts.join(" · ")
+        });
+      }
+
+      // Pass 2: Emit populated host IPs (skipping empty / KOSONG / Subnet / Broadcast / redundant blank child rows)
+      var seenHostIp = {};
+      for (var r2 = headerRowIdx + 1; r2 < grid.length; r2++) {
+        var row2 = grid[r2] || [];
+        var ipCell = clean_(row2[colIp]);
+        if (!ipCell) continue;
+        // Strip accidental /prefix on a host row (subnet already captured in Pass 1)
+        var ipOnlyStr = ipCell.replace(/\s*\/\s*\d{1,2}$/, "");
+        var hp = parseIpOrCidr_(ipOnlyStr);
+        if (!hp || hp.version !== 4) continue;
+        if (hp.ipInt < baseNet || hp.ipInt > baseBcast) continue; // Ignore copy-paste typo octets outside sheet /24
+        if (seenHostIp[hp.ip]) continue;
+
+        var hA = colBlock >= 0 ? clean_(row2[colBlock]) : "";
+        var hC = clean_(row2[colMask]);
+        var hD = clean_(row2[colDesc]);
+        var hE = clean_(row2[colNote]);
+
+        // Skip pure Subnet Address / Broadcast / Network boundary markers
+        if (/subnet\s*address|broadcast/i.test(hD) || /subnet\s*address|broadcast/i.test(hC) || /^network\s+\d/i.test(hA)) {
+          continue;
+        }
+        if (hp.ipInt === baseNet || hp.ipInt === baseBcast) continue;
+
+        var blockOwner = isIpamBoilerplateCell_(hA) || /^network\b/i.test(hA) || /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\/\d{1,2}$/.test(hA) ? "" : hA;
+        var colCInfo = (!isLikelyNetmaskLikeToken_(hC) && !isIpamBoilerplateCell_(hC)) ? hC : "";
+        var colDVlan = hasExplicitVlanCol ? extractVlanHintFromText_(hD) : "";
+        var colDInfo = (!hasExplicitVlanCol && !isIpamBoilerplateCell_(hD)) ? hD : "";
+
+        var extraParts = [];
+        for (var ec = colNote; ec < row2.length; ec++) {
+          var ev = clean_(row2[ec]);
+          if (ev && !isIpamBoilerplateCell_(ev)) extraParts.push(ev);
+        }
+        var vlanHint = colDVlan || extractVlanHintFromText_([blockOwner, colCInfo, colDInfo].concat(extraParts).join(" "));
+
+        // Find tightest emitted child subnet covering this IP
+        var coveringChild = null;
+        for (var ci = 0; ci < childSubnets.length; ci++) {
+          var cs = childSubnets[ci];
+          if (hp.ipInt >= cs.parsed.networkNum && hp.ipInt <= cs.parsed.broadcastNum) {
+            if (!coveringChild || cs.parsed.prefixLen > coveringChild.parsed.prefixLen) coveringChild = cs;
+          }
+        }
+        // Skip child subnet's own network/broadcast boundaries unless host has explicit detail
+        var hasHostSpecificDetail = !!(colCInfo || colDInfo || extraParts.length || colDVlan);
+        if (coveringChild && coveringChild.parsed.prefixLen <= 30 && (hp.ipInt === coveringChild.parsed.networkNum || hp.ipInt === coveringChild.parsed.broadcastNum) && !hasHostSpecificDetail) {
+          continue;
+        }
+        // Skip completely empty rows
+        if (!blockOwner && !hasHostSpecificDetail) continue;
+        // If covered by a child subnet that ALREADY owns this exact blockOwner and this host row adds no unique info, skip redundant placeholder row
+        if (coveringChild && !hasHostSpecificDetail && coveringChild.ownerLow && blockOwner.toLowerCase() === coveringChild.ownerLow) {
+          continue;
+        }
+
+        // Compose clean RAW_CLIENT_NAME, HOSTNAME, DESCRIPTION, NOTES
+        var isGwRow = /\bgateway\b|\bgw\b/i.test(colCInfo + " " + colDInfo + " " + blockOwner);
+        var hostClient = "";
+        var hostName = "";
+        var hostDesc = "";
+        var hostNotes = extraParts.slice();
+
+        if (isGwRow) {
+          hostClient = blockOwner || colCInfo || colDInfo || "Gateway";
+          if (colDInfo && colDInfo !== hostClient) hostDesc = colDInfo;
+          else if (colCInfo && colCInfo !== hostClient) hostDesc = colCInfo;
+        } else {
+          // Prefer specific host client/device name; keep blockOwner context
+          if (colCInfo && colDInfo && colCInfo.toLowerCase() !== colDInfo.toLowerCase()) {
+            hostClient = blockOwner || colCInfo;
+            hostName = colCInfo;
+            hostDesc = colDInfo;
+          } else {
+            var specific = colDInfo || colCInfo;
+            if (blockOwner && specific && blockOwner.toLowerCase() !== specific.toLowerCase()) {
+              // If blockOwner is generic pool/VLAN/PTP label, promote specific as primary client/device
+              if (/\b(vlan|pool|alokasi|public|server\s*farm|loopback|ptp|core|via|soho|broadband|pppoe)\b/i.test(blockOwner)) {
+                hostClient = specific;
+                hostDesc = blockOwner;
+              } else {
+                hostClient = blockOwner;
+                hostDesc = specific;
+              }
+            } else {
+              hostClient = specific || blockOwner || (extraParts.length ? extraParts[0] : "");
+              if (hostClient && extraParts.length && hostClient === extraParts[0]) hostNotes = extraParts.slice(1);
+            }
+          }
+        }
+        if (!hostClient && !hostDesc && !hostNotes.length) continue;
+
+        var hostRole = isGwRow ? "Reserved" :
+          (meta24.vrf === "Backbone PTP" ? "PTP Link" :
+          (/\b(loopback|ro-|sw-|rt-|core|dist|agg|router|switch|bng|bras|olt|peering|gateway|server|vm|esxi|proxmox|nms|dns|ntp)\b/i.test(hostClient + " " + hostDesc) ? "Infrastructure" : "Customer"));
+        var hostStatus = isGwRow ? "Reserved" : "Active";
+
+        seenHostIp[hp.ip] = true;
+        pushItem_({
+          rowNumber: r2 + 1,
+          sheetName: sh.name,
+          parsed: hp,
+          isSubnet: false,
+          rawClientName: hostClient,
+          vrf: meta24.vrf,
+          role: hostRole,
+          status: hostStatus,
+          dcId: baseDcId,
+          dcName: meta24.dcHint,
+          vlanId: vlanHint || (coveringChild ? coveringChild.vlanId : ""),
+          hostname: hostName,
+          description: hostDesc,
+          notes: hostNotes.join(" · ")
+        });
+      }
+      return;
+    }
+
+    // MODE 2: Compact /24 Summary Sheet (e.g. "PRIVATE LOCAL" with "10.99.10" -> "10.99.10.0/24")
+    if (isCompact24Sheet) {
+      for (var rc = headerRowIdx + 1; rc < grid.length; rc++) {
+        var rVals = grid[rc] || [];
+        var cObj = { IP_OR_CIDR: "", DC_NAME: "", GATEWAY_ROUTER: "", HOSTNAME: "", RAW_CLIENT_NAME: "", NOTES: "" };
+        mappedHeaders.forEach(function(key, idx) {
+          var v = clean_(rVals[idx]);
+          if (!v) return;
+          if (cObj.hasOwnProperty(key)) {
+            if (!cObj[key]) cObj[key] = v;
+            else if (key === "NOTES") cObj[key] += " · " + v;
+          } else if (idx >= 4) {
+            cObj.NOTES = cObj.NOTES ? (cObj.NOTES + " · " + v) : v;
+          }
+        });
+        if (!cObj.IP_OR_CIDR) continue;
+        // Skip empty / KOSONG ranges like "10.99.1-9"
+        if (/kosong|free|unused/i.test(cObj.DC_NAME) || /kosong|free|unused/i.test(cObj.RAW_CLIENT_NAME)) continue;
+        if (/-/.test(cObj.IP_OR_CIDR)) continue;
+        if (!cObj.DC_NAME && !cObj.RAW_CLIENT_NAME && !cObj.HOSTNAME && !cObj.GATEWAY_ROUTER) continue;
+
+        var segRaw = cObj.IP_OR_CIDR;
+        if (/^\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(segRaw)) segRaw = segRaw + ".0/24";
+        else if (/^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(segRaw)) segRaw = segRaw + "/24";
+        var pSeg = parseIpOrCidr_(segRaw);
+        if (!pSeg || pSeg.version !== 4) continue;
+
+        var allocLabel = (cObj.RAW_CLIENT_NAME && !/^unknown$/i.test(cObj.RAW_CLIENT_NAME)) ? cObj.RAW_CLIENT_NAME : "";
+        var isMgmt = /\b(mgmt|management|oob|onu)\b/i.test(allocLabel + " " + cObj.HOSTNAME);
+        var cVrf = isMgmt ? "Management / OOB" : "Private / Internal";
+        var cRole = isMgmt ? "Management" : "POP Pool";
+        var cNotes = [];
+        if (cObj.GATEWAY_ROUTER) cNotes.push("Router GW: " + cObj.GATEWAY_ROUTER);
+        if (cObj.HOSTNAME) cNotes.push("GW Host: " + cObj.HOSTNAME);
+        if (cObj.NOTES) cNotes.push(cObj.NOTES);
+
+        pushItem_({
+          rowNumber: rc + 1,
+          sheetName: sh.name,
+          parsed: pSeg,
+          isSubnet: true,
+          rawClientName: allocLabel || cObj.HOSTNAME || (cObj.DC_NAME ? ("Private Pool " + cObj.DC_NAME) : ""),
+          subnetName: [allocLabel || ("Private " + cObj.DC_NAME), cObj.HOSTNAME].filter(Boolean).join(" — ") || pSeg.cidr,
+          vrf: cVrf,
+          role: cRole,
+          status: "Active",
+          dcName: cObj.DC_NAME,
+          hostname: cObj.HOSTNAME,
+          notes: cNotes.join(" · ")
+        });
+      }
+      return;
+    }
+
+    // MODE 3: Standard WizeHub CSV / XLSX Import
     for (var i = headerRowIdx + 1; i < grid.length; i++) {
       var rowVals = grid[i];
       if (isTemplateLegendOrSampleRow_(rowVals, mappedHeaders)) {
@@ -2465,7 +3028,7 @@ function parseIpamImportRows_(input) {
       var rawObj = {
         IP_OR_CIDR: "", MASK: "", RAW_CLIENT_NAME: "", SUBNET_NAME: "",
         VRF: "", ROLE: "", STATUS: "", DC_NAME: "", HOSTNAME: "",
-        VLAN_ID: "", GATEWAY: "", MAC_ADDRESS: "", DESCRIPTION: "", NOTES: "", SITE_HINT: ""
+        VLAN_ID: "", GATEWAY: "", GATEWAY_ROUTER: "", MAC_ADDRESS: "", DESCRIPTION: "", NOTES: "", SITE_HINT: ""
       };
       mappedHeaders.forEach(function(key, idx) {
         if (rawObj.hasOwnProperty(key) && rowVals[idx] !== undefined && clean_(rowVals[idx]) !== "") {
@@ -2489,10 +3052,15 @@ function parseIpamImportRows_(input) {
         }
       }
 
-      var clientLabel = rawObj.RAW_CLIENT_NAME || rawObj.SUBNET_NAME || rawObj.DESCRIPTION;
+      var isInfraRoleHint = /^(aggregate|pop pool|dynamic pool|management|ptp link|loopback|reserved|infrastructure)$/i.test(rawObj.ROLE);
+      var clientLabel = rawObj.RAW_CLIENT_NAME || (isInfraRoleHint ? "" : (rawObj.SUBNET_NAME || rawObj.DESCRIPTION));
       var normStatus = normalizeIpamImportStatus_(rawObj.STATUS);
       var dcId = resolveDcId_(rawObj.DC_NAME);
-      var notesCombined = [rawObj.SITE_HINT ? ("Site: " + rawObj.SITE_HINT) : "", rawObj.NOTES].filter(Boolean).join(" · ");
+      var notesCombined = [
+        rawObj.SITE_HINT ? ("Site: " + rawObj.SITE_HINT) : "",
+        rawObj.GATEWAY_ROUTER ? ("Router GW: " + rawObj.GATEWAY_ROUTER) : "",
+        rawObj.NOTES
+      ].filter(Boolean).join(" · ");
 
       // Handle IPv4 Range (e.g. 203.0.113.10-14)
       var rangeParsed = parseIpv4Range_(ipRawText);
@@ -2507,7 +3075,20 @@ function parseIpamImportRows_(input) {
           });
         }
       } else {
-        var singleP = parseIpOrCidr_(ipRawText, rawObj.MASK);
+        // Only apply optional MASK column when IP itself is the network boundary; never collapse host IPs!
+        var singleP = null;
+        if (ipRawText.indexOf("/") !== -1) {
+          singleP = parseIpOrCidr_(ipRawText);
+        } else if (rawObj.MASK && ipv4MaskToPrefixLen_(rawObj.MASK) !== null) {
+          var withMask = parseIpOrCidr_(ipRawText, rawObj.MASK);
+          if (withMask && withMask.isNetworkAddress && withMask.prefixLen < 32) {
+            singleP = withMask;
+          } else {
+            singleP = parseIpOrCidr_(ipRawText);
+          }
+        } else {
+          singleP = parseIpOrCidr_(ipRawText);
+        }
         if (singleP) parsedList.push(singleP);
       }
 
@@ -2517,7 +3098,7 @@ function parseIpamImportRows_(input) {
           sheetName: sh.name,
           recordType: "INVALID",
           ipOrCidr: ipRawText,
-          rawClientName: clientLabel,
+          rawClientName: cleanAndRedact_(clientLabel),
           vrf: rawObj.VRF || "Global Public",
           status: "INVALID",
           matchStatus: "Invalid",
@@ -2533,38 +3114,24 @@ function parseIpamImportRows_(input) {
 
       parsedList.forEach(function(parsed) {
         var isSubnet = parsed.explicitPrefix && ((parsed.version === 4 && parsed.prefixLen < 32) || (parsed.version === 6 && parsed.prefixLen < 128));
-        var vrf = rawObj.VRF || inferDefaultVrfForParsedIp_(parsed, rawObj.ROLE);
-        var role = rawObj.ROLE || (isSubnet ? (parsed.version === 4 && parsed.prefixLen <= 22 ? "Aggregate" : (clientLabel ? "Customer Static" : "POP Pool")) : "Customer");
-        var mRes = matchIpamClientToCis_(clientLabel, parsed, cisIndex, role, normStatus);
-        var matchedCust = mRes.customerId ? cisIndex.byId[mRes.customerId] : null;
-
-        preview.push({
+        pushItem_({
           rowNumber: i + 1,
           sheetName: sh.name,
-          recordType: isSubnet ? "SUBNET" : "ADDRESS",
-          ipOrCidr: isSubnet ? parsed.cidr : parsed.ip,
           parsed: parsed,
+          isSubnet: isSubnet,
           rawClientName: clientLabel,
-          subnetName: rawObj.SUBNET_NAME || (clientLabel ? clientLabel + " (" + parsed.cidr + ")" : parsed.cidr),
-          vrf: vrf,
-          role: role,
-          status: isSubnet && normStatus === "Available" ? "Free" : normStatus,
+          subnetName: rawObj.SUBNET_NAME,
+          vrf: rawObj.VRF,
+          role: rawObj.ROLE,
+          status: normStatus,
           dcId: dcId,
           dcName: rawObj.DC_NAME,
-          vlanId: rawObj.VLAN_ID,
+          vlanId: rawObj.VLAN_ID || extractVlanHintFromText_(notesCombined),
           gateway: rawObj.GATEWAY,
           hostname: rawObj.HOSTNAME,
           macAddress: rawObj.MAC_ADDRESS,
           description: rawObj.DESCRIPTION,
-          notes: notesCombined,
-          matchStatus: mRes.matchStatus,
-          matchScore: mRes.matchScore,
-          matchNote: mRes.matchNote,
-          customerId: mRes.customerId,
-          siteRecordId: mRes.siteRecordId || "",
-          customerName: matchedCust ? matchedCust.customerName : "",
-          customerStatus: matchedCust ? matchedCust.customerStatus : "",
-          candidates: mRes.candidates || []
+          notes: notesCombined
         });
       });
     }
@@ -2577,7 +3144,8 @@ function parseIpamImportRows_(input) {
   preview._meta = {
     sourceFormat: sourceFormat,
     sheetsRead: sheetsRead,
-    skippedTemplateRows: skippedTemplateRows
+    skippedTemplateRows: skippedTemplateRows,
+    redactedCredentials: redactedCredentials
   };
   return preview;
 }
@@ -2593,6 +3161,7 @@ function apiPreviewIpamImport(sessionToken, payloadOrCsv) {
     sourceFormat: meta.sourceFormat || "CSV",
     sheetsRead: meta.sheetsRead || [],
     skippedTemplateRows: meta.skippedTemplateRows || 0,
+    redactedCredentials: meta.redactedCredentials || 0,
     totalRows: rows.length,
     subnetRows: rows.filter(function(r) { return r.recordType === "SUBNET"; }).length,
     addressRows: rows.filter(function(r) { return r.recordType === "ADDRESS"; }).length,
@@ -2636,8 +3205,10 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
     var autoCreateParent = options.autoCreateParentSubnet !== false;
     var now = new Date();
 
-    var allSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
-    var allAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
+    var allSubnetsRaw = readObjects_(DB.IPAM_SUBNETS);
+    var allAddrsRaw = readObjects_(DB.IPAM_ADDRESSES);
+    var allSubnets = allSubnetsRaw.filter(function(s) { return !isTrue_(s.IS_DELETED); });
+    var allAddrs = allAddrsRaw.filter(function(a) { return !isTrue_(a.IS_DELETED); });
 
     var subKeyMap = {};
     allSubnets.forEach(function(s) { subKeyMap[clean_(s.VRF) + "|" + clean_(s.CIDR)] = s; });
@@ -2645,12 +3216,12 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
     allAddrs.forEach(function(a) { addrKeyMap[clean_(a.VRF) + "|" + clean_(a.IP_ADDRESS)] = a; });
 
     var maxSub = 0;
-    readObjects_(DB.IPAM_SUBNETS).forEach(function(r) {
+    allSubnetsRaw.forEach(function(r) {
       var m = clean_(r.SUBNET_ID).match(/^SUB-(\d+)$/i);
       if (m) maxSub = Math.max(maxSub, parseInt(m[1], 10));
     });
     var maxAddr = 0;
-    readObjects_(DB.IPAM_ADDRESSES).forEach(function(r) {
+    allAddrsRaw.forEach(function(r) {
       var m = clean_(r.IP_RECORD_ID).match(/^IPA-(\d+)$/i);
       if (m) maxAddr = Math.max(maxAddr, parseInt(m[1], 10));
     });
@@ -2663,9 +3234,9 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
     var invalidCount = rows.filter(function(r) { return r.recordType === "INVALID"; }).length;
 
     var toInsertSubnets = [];
-    var updatedSubnets = 0;
+    var dirtySubnets = {};
     var toInsertAddrs = [];
-    var updatedAddrs = 0;
+    var dirtyAddrs = {};
     var matchedCount = 0;
     var reviewCount = 0;
     var unmatchedCount = 0;
@@ -2679,26 +3250,23 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
       else if (r.matchStatus === "Unmatched") unmatchedCount++;
 
       if (ex) {
-        var patch = {
-          SUBNET_NAME: r.subnetName || ex.SUBNET_NAME,
-          ROLE: r.role || ex.ROLE,
-          STATUS: r.status || ex.STATUS,
-          DC_ID: r.dcId || ex.DC_ID,
-          VLAN_ID: r.vlanId || ex.VLAN_ID,
-          GATEWAY: r.gateway || ex.GATEWAY,
-          RAW_CLIENT_NAME: r.rawClientName || ex.RAW_CLIENT_NAME,
-          NOTES: r.notes || ex.NOTES,
-          UPDATED_AT: now,
-          UPDATED_BY: auth.actor
-        };
+        ex.SUBNET_NAME = r.subnetName || ex.SUBNET_NAME;
+        ex.ROLE = r.role || ex.ROLE;
+        ex.STATUS = r.status || ex.STATUS;
+        ex.DC_ID = r.dcId || ex.DC_ID;
+        ex.VLAN_ID = r.vlanId || ex.VLAN_ID;
+        ex.GATEWAY = r.gateway || ex.GATEWAY;
+        ex.RAW_CLIENT_NAME = r.rawClientName || ex.RAW_CLIENT_NAME;
+        ex.NOTES = r.notes || ex.NOTES;
+        ex.UPDATED_AT = now;
+        ex.UPDATED_BY = auth.actor;
         if (!clean_(ex.CUSTOMER_ID) && r.customerId) {
-          patch.CUSTOMER_ID = r.customerId;
-          patch.MATCH_STATUS = r.matchStatus;
-          patch.MATCH_SCORE = r.matchScore;
-          patch.MATCH_NOTE = r.matchNote;
+          ex.CUSTOMER_ID = r.customerId;
+          ex.MATCH_STATUS = r.matchStatus;
+          ex.MATCH_SCORE = r.matchScore;
+          ex.MATCH_NOTE = r.matchNote;
         }
-        updateRowById_(DB.IPAM_SUBNETS, "SUBNET_ID", ex.SUBNET_ID, patch);
-        updatedSubnets++;
+        if (ex._row) dirtySubnets[ex.SUBNET_ID] = ex;
       } else {
         var par = findTightestParentSubnet_(r.parsed, r.vrf, allSubnets, "");
         var sRec = {
@@ -2786,30 +3354,29 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
         }
       }
 
-      var assignType = (r.matchStatus === "Infrastructure") ? "Infrastructure" : (r.matchStatus === "Free" ? "Other" : "Customer");
+      var assignType = (r.role === "Reserved" || r.status === "Reserved") ? "Gateway" :
+        ((r.matchStatus === "Infrastructure" || r.role === "Infrastructure" || r.role === "PTP Link") ? "Infrastructure" :
+        (r.matchStatus === "Free" ? "Other" : "Customer"));
       if (ex) {
-        var patchA = {
-          SUBNET_ID: (parent ? parent.SUBNET_ID : "") || ex.SUBNET_ID,
-          STATUS: r.status || ex.STATUS,
-          HOSTNAME: r.hostname || ex.HOSTNAME,
-          DC_ID: r.dcId || ex.DC_ID,
-          VLAN_ID: r.vlanId || ex.VLAN_ID,
-          RAW_CLIENT_NAME: r.rawClientName || ex.RAW_CLIENT_NAME,
-          MAC_ADDRESS: (r.macAddress || ex.MAC_ADDRESS || "").toUpperCase(),
-          DESCRIPTION: r.description || ex.DESCRIPTION,
-          NOTES: r.notes || ex.NOTES,
-          UPDATED_AT: now,
-          UPDATED_BY: auth.actor
-        };
+        ex.SUBNET_ID = (parent ? parent.SUBNET_ID : "") || ex.SUBNET_ID;
+        ex.STATUS = r.status || ex.STATUS;
+        ex.HOSTNAME = r.hostname || ex.HOSTNAME;
+        ex.DC_ID = r.dcId || ex.DC_ID;
+        ex.VLAN_ID = r.vlanId || ex.VLAN_ID;
+        ex.RAW_CLIENT_NAME = r.rawClientName || ex.RAW_CLIENT_NAME;
+        ex.MAC_ADDRESS = (r.macAddress || ex.MAC_ADDRESS || "").toUpperCase();
+        ex.DESCRIPTION = r.description || ex.DESCRIPTION;
+        ex.NOTES = r.notes || ex.NOTES;
+        ex.UPDATED_AT = now;
+        ex.UPDATED_BY = auth.actor;
         if (!clean_(ex.CUSTOMER_ID) && r.customerId) {
-          patchA.CUSTOMER_ID = r.customerId;
-          patchA.SITE_RECORD_ID = r.siteRecordId || ex.SITE_RECORD_ID;
-          patchA.MATCH_STATUS = r.matchStatus;
-          patchA.MATCH_SCORE = r.matchScore;
-          patchA.MATCH_NOTE = r.matchNote;
+          ex.CUSTOMER_ID = r.customerId;
+          ex.SITE_RECORD_ID = r.siteRecordId || ex.SITE_RECORD_ID;
+          ex.MATCH_STATUS = r.matchStatus;
+          ex.MATCH_SCORE = r.matchScore;
+          ex.MATCH_NOTE = r.matchNote;
         }
-        updateRowById_(DB.IPAM_ADDRESSES, "IP_RECORD_ID", ex.IP_RECORD_ID, patchA);
-        updatedAddrs++;
+        if (ex._row) dirtyAddrs[ex.IP_RECORD_ID] = ex;
       } else {
         var aRec = {
           IP_RECORD_ID: genAddrId_(),
@@ -2849,20 +3416,25 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
       }
     });
 
+    var updSubList = Object.keys(dirtySubnets).map(function(k) { return dirtySubnets[k]; });
+    var updAddrList = Object.keys(dirtyAddrs).map(function(k) { return dirtyAddrs[k]; });
     if (toInsertSubnets.length > 0) appendObjectsBatch_(DB.IPAM_SUBNETS, toInsertSubnets);
+    if (updSubList.length > 0) writeObjectsBatch_(DB.IPAM_SUBNETS, updSubList);
     if (toInsertAddrs.length > 0) appendObjectsBatch_(DB.IPAM_ADDRESSES, toInsertAddrs);
+    if (updAddrList.length > 0) writeObjectsBatch_(DB.IPAM_ADDRESSES, updAddrList);
 
     logAction_(auth.actor, "IMPORT", "IPAM", srcLabel,
-      "Impor IPAM (" + srcLabel + "): +" + toInsertSubnets.length + " subnet baru (" + updatedSubnets + " update), +" + toInsertAddrs.length + " IP baru (" + updatedAddrs + " update). Matched CIS: " + matchedCount + ", Review: " + reviewCount + ", Unmatched: " + unmatchedCount + ".");
+      "Impor IPAM (" + srcLabel + "): +" + toInsertSubnets.length + " subnet baru (" + updSubList.length + " update), +" + toInsertAddrs.length + " IP baru (" + updAddrList.length + " update). Matched CIS: " + matchedCount + ", Review: " + reviewCount + ", Unmatched: " + unmatchedCount + ".");
 
     return {
       success: true,
       sourceFormat: meta.sourceFormat || "CSV",
       sheetsRead: meta.sheetsRead || [],
+      redactedCredentials: meta.redactedCredentials || 0,
       subnetsInserted: toInsertSubnets.length,
-      subnetsUpdated: updatedSubnets,
+      subnetsUpdated: updSubList.length,
       addressesInserted: toInsertAddrs.length,
-      addressesUpdated: updatedAddrs,
+      addressesUpdated: updAddrList.length,
       matchedCount: matchedCount,
       reviewCount: reviewCount,
       unmatchedCount: unmatchedCount,

@@ -383,18 +383,27 @@ function xlsxColLettersToIdx_(letters) {
 function parseXlsxSheetXmlToGrid_(sheetXml, sst) {
   var grid = [];
   if (!sheetXml) return grid;
-  var rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  var rowMap = {};
+  var rowNums = [];
+  var fallbackRow = 0;
+  var rowRe = /<row\b([^>]*)>([\s\S]*?)<\/row>/g;
   var rowM;
   while ((rowM = rowRe.exec(sheetXml)) !== null) {
-    var rowArr = [];
+    var rAttrM = /\br="(\d+)"/.exec(rowM[1] || "");
+    var rowNum = rAttrM ? parseInt(rAttrM[1], 10) : (fallbackRow + 1);
+    fallbackRow = rowNum;
+    var rowArr = rowMap[rowNum] || [];
     var cellRe = /<c\b([^>]*?)\/>|<c\b([^>]*?)>([\s\S]*?)<\/c>/g;
     var cm;
-    while ((cm = cellRe.exec(rowM[1])) !== null) {
+    while ((cm = cellRe.exec(rowM[2])) !== null) {
       var attrs = cm[1] !== undefined ? cm[1] : cm[2];
       var inner = cm[3] || "";
-      var refM = /\br="([A-Z]+)\d+"/.exec(attrs);
+      var refM = /\br="([A-Z]+)(\d+)"/.exec(attrs);
       if (!refM) continue;
       var colIdx = xlsxColLettersToIdx_(refM[1]);
+      rowNum = parseInt(refM[2], 10);
+      if (!rowMap[rowNum]) rowArr = [];
+      else rowArr = rowMap[rowNum];
       var tM = /\bt="([^"]*)"/.exec(attrs);
       var type = tM ? tM[1] : "";
       var val = "";
@@ -421,9 +430,36 @@ function parseXlsxSheetXmlToGrid_(sheetXml, sst) {
       }
       while (rowArr.length <= colIdx) rowArr.push("");
       rowArr[colIdx] = val;
+      rowMap[rowNum] = rowArr;
     }
-    if (rowArr.some(function(c) { return clean_(c) !== ""; })) {
-      grid.push(rowArr);
+  }
+
+  // Propagate vertically merged cells (e.g. A3:A32 client block owner) into existing non-empty rows
+  var mergeRe = /<mergeCell\b[^>]*ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/g;
+  var mm;
+  while ((mm = mergeRe.exec(sheetXml)) !== null) {
+    var c1 = xlsxColLettersToIdx_(mm[1]);
+    var r1 = parseInt(mm[2], 10);
+    var r2 = parseInt(mm[4], 10);
+    if (r2 <= r1) continue;
+    var topRow = rowMap[r1];
+    var topVal = (topRow && topRow[c1] !== undefined) ? topRow[c1] : "";
+    if (clean_(topVal) === "") continue;
+    for (var mr = r1 + 1; mr <= r2; mr++) {
+      var targetRow = rowMap[mr];
+      if (!targetRow) continue;
+      while (targetRow.length <= c1) targetRow.push("");
+      if (clean_(targetRow[c1]) === "") {
+        targetRow[c1] = topVal;
+      }
+    }
+  }
+
+  rowNums = Object.keys(rowMap).map(function(k) { return parseInt(k, 10); }).sort(function(a, b) { return a - b; });
+  for (var ri = 0; ri < rowNums.length; ri++) {
+    var arr = rowMap[rowNums[ri]];
+    if (arr && arr.some(function(c) { return clean_(c) !== ""; })) {
+      grid.push(arr);
     }
   }
   return grid;

@@ -2801,7 +2801,7 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
       if (m && ((Number(m.errDelta) || 0) > 0 || (Number(m.inErr) || 0) + (Number(m.outErr) || 0) > 0)) {
         const totErr = (Number(m.inErr) || 0) + (Number(m.outErr) || 0);
         const errCls = (Number(m.errDelta) || 0) > 0 || totErr >= 100 ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold' : 'bg-amber-50 border-amber-200 text-amber-700';
-        telBits.push(`<span class="px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${errCls}">⚠ ${totErr} err${Number(m.errDelta) > 0 ? ` (+${m.errDelta})` : ''}</span>`);
+        telBits.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${errCls}">${typeof uiIcon === 'function' ? uiIcon('alert-triangle', 'ui-ico-xs') : ''}${totErr} err${Number(m.errDelta) > 0 ? ` (+${m.errDelta})` : ''}</span>`);
       }
       if (m && m.lldpNeighbor) {
         telBits.push(`<span class="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 font-mono text-[9.5px]" title="LLDP/CDP Neighbor">⇄ ${escapeHtml(m.lldpNeighbor)}</span>`);
@@ -4088,7 +4088,8 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
               const issueBannerCls = (snmpState === 'disconnected' || snmpState === 'auth_error')
                 ? 'border-rose-200 bg-rose-50 text-rose-700'
                 : 'border-amber-200 bg-amber-50 text-amber-700';
-              const issueIcon = (snmpState === 'disconnected' || snmpState === 'auth_error') ? '✕' : '⚠';
+              const safeIco = (n, c) => (typeof uiIcon === 'function' ? uiIcon(n, c) : '');
+              const issueIcon = (snmpState === 'disconnected' || snmpState === 'auth_error') ? safeIco('x-circle', 'ui-ico-xs') : safeIco('alert-triangle', 'ui-ico-xs');
 
               const swTel = sw.SNMP_TELEMETRY || null;
               const swTelChips = [];
@@ -4098,7 +4099,7 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                 const hrs = Math.floor((sec % 86400) / 3600);
                 const mins = Math.floor((sec % 3600) / 60);
                 const upLbl = days > 0 ? `${days}d ${hrs}h` : (hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`);
-                swTelChips.push(`<span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[9.5px]">⏱ Up ${upLbl}</span>`);
+                swTelChips.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[9.5px]">${safeIco('clock', 'ui-ico-xs')}Up ${upLbl}</span>`);
               }
               if (swTel && swTel.cpuPct !== null && swTel.cpuPct !== undefined) {
                 const cCls = swTel.cpuPct >= 85 ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold' : (swTel.cpuPct >= 65 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-slate-100 border-slate-200 text-slate-600');
@@ -4109,16 +4110,16 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
               }
               if (swTel && swTel.tempC !== null && swTel.tempC !== undefined) {
                 const tCls = swTel.tempC >= 68 ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold' : (swTel.tempC >= 55 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-slate-100 border-slate-200 text-slate-600');
-                swTelChips.push(`<span class="px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${tCls}">🌡 ${swTel.tempC}°C</span>`);
+                swTelChips.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${tCls}">${safeIco('thermometer', 'ui-ico-xs')}${swTel.tempC}°C</span>`);
               }
               if (swTel && Number(swTel.lldpCount) > 0) {
-                swTelChips.push(`<span class="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 font-mono text-[9.5px]">⇄ ${swTel.lldpCount} LLDP</span>`);
+                swTelChips.push(`<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 font-mono text-[9.5px]">${safeIco('repeat', 'ui-ico-xs')}${swTel.lldpCount} LLDP</span>`);
               }
               if (swTel && Number(swTel.opticAlertCount) > 0) {
-                swTelChips.push(`<button type="button" onclick="openSnmpAuditCenter()" class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono text-[9.5px] font-bold hover:bg-amber-100">🟠 ${swTel.opticAlertCount} Optik Lemah</button>`);
+                swTelChips.push(`<button type="button" onclick="openSnmpAuditCenter()" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono text-[9.5px] font-bold hover:bg-amber-100"><span class="status-dot amber"></span>${swTel.opticAlertCount} Optik Lemah</button>`);
               }
               if (swTel && Number(swTel.errorPortCount) > 0) {
-                swTelChips.push(`<button type="button" onclick="openSnmpAuditCenter()" class="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-mono text-[9.5px] font-bold hover:bg-rose-100">⚠ ${swTel.errorPortCount} Port Error</button>`);
+                swTelChips.push(`<button type="button" onclick="openSnmpAuditCenter()" class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-mono text-[9.5px] font-bold hover:bg-rose-100">${safeIco('alert-triangle', 'ui-ico-xs')}${swTel.errorPortCount} Port Error</button>`);
               }
 
               return `
@@ -4716,13 +4717,13 @@ async function loadSnmpAuditPanel() {
 
     const evBadge = ev => {
       const t = String(ev.TRAP_TYPE || '');
-      if (t === 'linkDown') return '<span class="badge badge-red">🔴 Port Mati</span>';
-      if (t === 'snmpDown') return '<span class="badge badge-red">🔴 SNMP Putus</span>';
-      if (t === 'linkUp') return '<span class="badge badge-green">🟢 Port Pulih</span>';
-      if (t === 'snmpUp') return '<span class="badge badge-green">🟢 SNMP Pulih</span>';
-      if (t === 'switchReboot') return '<span class="badge badge-yellow">⚠ Reboot</span>';
-      if (t === 'opticWarn') return '<span class="badge badge-yellow">🟠 Optik Lemah</span>';
-      if (t === 'portErrors') return '<span class="badge badge-yellow">🟠 CRC / Error</span>';
+      if (t === 'linkDown') return '<span class="badge badge-red"><span class="status-dot red"></span>Port Mati</span>';
+      if (t === 'snmpDown') return '<span class="badge badge-red"><span class="status-dot red"></span>SNMP Putus</span>';
+      if (t === 'linkUp') return '<span class="badge badge-green"><span class="status-dot green"></span>Port Pulih</span>';
+      if (t === 'snmpUp') return '<span class="badge badge-green"><span class="status-dot green"></span>SNMP Pulih</span>';
+      if (t === 'switchReboot') return `<span class="badge badge-yellow">${uiIcon('alert-triangle', 'ui-ico-xs')}Reboot</span>`;
+      if (t === 'opticWarn') return '<span class="badge badge-yellow"><span class="status-dot amber"></span>Optik Lemah</span>';
+      if (t === 'portErrors') return '<span class="badge badge-yellow"><span class="status-dot amber"></span>CRC / Error</span>';
       return `<span class="badge badge-gray">${escapeHtml(t || 'Event')}</span>`;
     };
 
@@ -4746,24 +4747,24 @@ async function loadSnmpAuditPanel() {
       <div class="card overflow-hidden mb-4">
         <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <div class="font-display font-bold text-[13px]">📜 Log Event SNMP &amp; Port (${sum.recentEvents || 0})</div>
+            <div class="font-display font-bold text-[13px] flex items-center gap-1.5">${uiIcon('activity', 'ui-ico-sm')}<span>Log Event SNMP &amp; Port (${sum.recentEvents || 0})</span></div>
             <div class="text-[10.5px] text-slate-400">Riwayat otomatis setiap port mati/pulih, SNMP putus/pulih, switch reboot, optik lemah &amp; lonjakan CRC.</div>
           </div>
           <div class="flex flex-wrap items-center gap-2">
             <input type="search" value="${escapeHtml(qVal)}" placeholder="Cari switch, port, pelanggan..." class="field !w-48 !py-1 !text-[11px]" oninput="state.snmpLogQuery = this.value" onkeydown="if(event.key==='Enter')loadSnmpAuditPanel()">
-            <button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="loadSnmpAuditPanel()">↻ Refresh</button>
+            <button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="loadSnmpAuditPanel()">${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Refresh</span></button>
             ${canManage && events.length ? '<button type="button" class="btn-ghost !text-rose-600 !text-[11px]" onclick="clearSnmpEventLogsAction()">Bersihkan Log</button>' : ''}
           </div>
         </div>
         <div class="px-5 py-2 border-b border-slate-100 bg-slate-50/70 flex flex-wrap gap-1.5">
           ${[
             ['all', 'Semua'],
-            ['port_down', '🔴 Port Mati'],
-            ['snmp_down', '🔴 SNMP Putus'],
-            ['recovery', '🟢 Pulih'],
-            ['optic_error', '🟠 Optik & Error'],
-            ['reboot', '⚠ Reboot']
-          ].map(([k, lbl]) => `<button type="button" class="sw-filter-pill ${cat === k ? 'active' : ''}" onclick="setSnmpEventCategory('${k}')">${lbl}</button>`).join('')}
+            ['port_down', '<span class="status-dot red"></span>Port Mati'],
+            ['snmp_down', '<span class="status-dot red"></span>SNMP Putus'],
+            ['recovery', '<span class="status-dot green"></span>Pulih'],
+            ['optic_error', '<span class="status-dot amber"></span>Optik &amp; Error'],
+            ['reboot', `${uiIcon('alert-triangle', 'ui-ico-xs')}Reboot`]
+          ].map(([k, lbl]) => `<button type="button" class="sw-filter-pill inline-flex items-center gap-1.5 ${cat === k ? 'active' : ''}" onclick="setSnmpEventCategory('${k}')">${lbl}</button>`).join('')}
         </div>
         <div class="table-wrap max-h-[360px] overflow-y-auto">
           ${events.length ? `
@@ -4790,7 +4791,7 @@ async function loadSnmpAuditPanel() {
       <!-- AUDIT ANOMALI INVENTORI -->
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="card overflow-hidden">
-          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-rose-700">🔴 Switch SNMP Offline (${offlineRows.length})</div>
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-rose-700 flex items-center gap-2"><span class="status-dot red"></span><span>Switch SNMP Offline (${offlineRows.length})</span></div>
           <div class="table-wrap max-h-[260px] overflow-y-auto">
             ${offlineRows.length ? `
               <table><thead><tr><th>Switch</th><th>Status</th><th>Kendala</th><th class="text-right">Aksi</th></tr></thead><tbody>
@@ -4806,7 +4807,7 @@ async function loadSnmpAuditPanel() {
         </div>
 
         <div class="card overflow-hidden">
-          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-rose-700">⚠ Client Active Tapi Port Fisik Down (${downClientRows.length})</div>
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-rose-700 flex items-center gap-2">${uiIcon('alert-triangle', 'ui-ico-sm')}<span>Client Active Tapi Port Fisik Down (${downClientRows.length})</span></div>
           <div class="table-wrap max-h-[260px] overflow-y-auto">
             ${downClientRows.length ? `
               <table><thead><tr><th>Switch / Port</th><th>Pelanggan</th><th class="text-right">Aksi</th></tr></thead><tbody>
@@ -4821,7 +4822,7 @@ async function loadSnmpAuditPanel() {
         </div>
 
         <div class="card overflow-hidden">
-          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-amber-700">🟡 Port Up di Switch Tapi Kosong di CIS (${unbilledRows.length})</div>
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-amber-700 flex items-center gap-2"><span class="status-dot amber"></span><span>Port Up di Switch Tapi Kosong di CIS (${unbilledRows.length})</span></div>
           <div class="table-wrap max-h-[280px] overflow-y-auto">
             ${unbilledRows.length ? `
               <table><thead><tr><th>Switch / Port</th><th>Traffic / MAC / Deskripsi</th><th class="text-right">Aksi</th></tr></thead><tbody>
@@ -4842,7 +4843,7 @@ async function loadSnmpAuditPanel() {
         </div>
 
         <div class="card overflow-hidden">
-          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-amber-700">🟠 Optik Lemah &amp; Port Error/CRC (${opticRows.length + errRows.length})</div>
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-amber-700 flex items-center gap-2">${uiIcon('activity', 'ui-ico-sm')}<span>Optik Lemah &amp; Port Error/CRC (${opticRows.length + errRows.length})</span></div>
           <div class="table-wrap max-h-[280px] overflow-y-auto">
             ${(opticRows.length || errRows.length) ? `
               <table><thead><tr><th>Switch / Port</th><th>Indikator</th><th>Pelanggan / Uplink</th></tr></thead><tbody>
@@ -7759,7 +7760,7 @@ function renderIpamOverview(data) {
             }).join('')}
           </tbody>
         </table>`
-      : '<div class="empty-state !py-10"><div class="font-display font-bold text-ink">Belum ada subnet terdaftar</div><div class="text-xs text-slate-400 mt-1">Klik <b>＋ Tambah Subnet</b>, <b>↻ Tarik IP dari CIS &amp; Switch</b>, atau buka tab <b>⇅ Import Database IP</b> untuk mengunggah database IP Anda.</div></div>';
+      : '<div class="empty-state !py-10"><div class="font-display font-bold text-ink">Belum ada subnet terdaftar</div><div class="text-xs text-slate-400 mt-1">Klik <b>Tambah Subnet</b>, <b>Tarik CIS &amp; Switch</b>, atau buka tab <b>Import Database IP</b> untuk mengunggah database IP Anda.</div></div>';
   }
 
   // 2. Addresses Table
@@ -7829,8 +7830,8 @@ function renderIpamOverview(data) {
                 <div class="flex flex-wrap items-center gap-1.5 pt-1">
                   <span class="text-[10px] font-bold uppercase text-slate-400">Kandidat CIS:</span>
                   ${item.candidates.map(c => `
-                    <button type="button" class="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100" onclick="quickLinkIpamCandidate('${escapeHtml(item.recordType)}','${escapeHtml(item.recordId)}','${escapeHtml(c.customerId)}')">
-                      ✓ Tautkan ke ${escapeHtml(c.customerName)} (${c.score}%)
+                    <button type="button" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100" onclick="quickLinkIpamCandidate('${escapeHtml(item.recordType)}','${escapeHtml(item.recordId)}','${escapeHtml(c.customerId)}')">
+                      ${uiIcon('check', 'ui-ico-xs')}<span>Tautkan ke ${escapeHtml(c.customerName)} (${c.score}%)</span>
                     </button>`).join('')}
                 </div>` : ''}
             </div>
@@ -7838,7 +7839,7 @@ function renderIpamOverview(data) {
               ${canManage ? `<button type="button" class="btn-primary !py-1.5 !text-[11px]" onclick="openIpamLinkModal('${escapeHtml(item.recordType)}','${escapeHtml(item.recordId)}')">Pilih Pelanggan CIS…</button>` : ''}
             </div>
           </div>`).join('')
-      : '<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-[12px] text-emerald-700 font-semibold">✓ Semua nama client pada database IP sudah tertaut ke Master Pelanggan CIS atau berstatus Infrastruktur/Free.</div>';
+      : `<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-[12px] text-emerald-700 font-semibold flex items-center gap-2">${uiIcon('check-circle', 'ui-ico-sm')}<span>Semua nama client pada database IP sudah tertaut ke Master Pelanggan CIS atau berstatus Infrastruktur/Free.</span></div>`;
   }
 
   // 4. Audit & Zombie IP
@@ -7864,7 +7865,7 @@ function renderIpamOverview(data) {
               </tr>`).join('')}
           </tbody>
         </table>`
-      : '<div class="p-4 text-[12px] text-emerald-700">✓ Tidak ada Zombie IP yang terikat ke pelanggan Churn/Terminate/Inactive.</div>';
+      : `<div class="p-4 text-[12px] text-emerald-700 flex items-center gap-2">${uiIcon('check-circle', 'ui-ico-sm')}<span>Tidak ada Zombie IP yang terikat ke pelanggan Churn/Terminate/Inactive.</span></div>`;
   }
 
   const confEl = document.getElementById('ipamAuditConflicts');
@@ -7876,7 +7877,7 @@ function renderIpamOverview(data) {
             <div class="font-mono font-bold text-rose-700">${escapeHtml(c.ipOrCidr)} <span class="text-slate-500 font-normal">(${escapeHtml(c.vrf)})</span></div>
             <div class="text-slate-700">${escapeHtml(c.label || '—')} · ${escapeHtml(c.reason)}</div>
           </div>`).join('')}</div>`
-      : '<div class="text-[12px] text-emerald-700">✓ Tidak ada konflik atau duplikat IP terdeteksi.</div>';
+      : `<div class="text-[12px] text-emerald-700 flex items-center gap-2">${uiIcon('check-circle', 'ui-ico-sm')}<span>Tidak ada konflik atau duplikat IP terdeteksi.</span></div>`;
   }
 
   const huEl = document.getElementById('ipamAuditHighUtil');
@@ -7891,7 +7892,7 @@ function renderIpamOverview(data) {
             </div>
             <button type="button" class="btn-ghost !text-[11px] font-bold text-brand" onclick="switchIpamTab('subnets'); inspectIpamSubnet('${escapeHtml(h.subnetId)}')">Buka Grid →</button>
           </div>`).join('')}</div>`
-      : '<div class="text-[12px] text-emerald-700">✓ Semua subnet masih di bawah ambang utilisasi 80%.</div>';
+      : `<div class="text-[12px] text-emerald-700 flex items-center gap-2">${uiIcon('check-circle', 'ui-ico-sm')}<span>Semua subnet masih di bawah ambang utilisasi 80%.</span></div>`;
   }
 
   const liveEl = document.getElementById('ipamAuditLive');
@@ -7907,7 +7908,7 @@ function renderIpamOverview(data) {
             </div>
             ${canManage ? `<button type="button" class="btn-secondary !py-1 !text-[10.5px]" onclick="openIpamLinkModal('ADDRESS','${escapeHtml(l.recordId)}')">Tautkan ke Pelanggan</button>` : ''}
           </div>`).join('')}</div>`
-      : '<div class="text-[12px] text-slate-500">Belum ada temuan IP tak tercatat dari Ping/SNMP ARP scan. Buka detail subnet lalu klik <b>📡 Scan Live</b> untuk memeriksa jaringan on-premise.</div>';
+      : '<div class="text-[12px] text-slate-500">Belum ada temuan IP tak tercatat dari Ping/SNMP ARP scan. Buka detail subnet lalu klik <b>Scan Live (Ping &amp; ARP)</b> untuk memeriksa jaringan on-premise.</div>';
   }
 }
 
@@ -7964,12 +7965,12 @@ function renderIpamSubnetInspector(detail) {
     if (keys.length && canManage) {
       fbEl.innerHTML = `
         <div class="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-2">
-          <div class="text-[11px] font-bold text-emerald-700">⚡ Cari &amp; Alokasikan Blok Kosong Berikutnya (Auto-Carve CIDR)</div>
+          <div class="text-[11px] font-bold text-emerald-700 flex items-center gap-1.5">${uiIcon('sparkles', 'ui-ico-xs')}<span>Cari &amp; Alokasikan Blok Kosong Berikutnya (Auto-Carve CIDR)</span></div>
           <div class="flex flex-wrap gap-2">
             ${keys.map(k => {
               const first = fb[k][0];
-              return `<button type="button" class="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-[11px] font-mono font-bold text-emerald-700 hover:bg-emerald-100" onclick="openCarveFreeSubnetModal('${escapeHtml(first.cidr)}', '${escapeHtml(sub.SUBNET_ID)}')" title="Sisa ${fb[k].length}+ blok ${k} kosong">
-                ＋ ${escapeHtml(first.cidr)} <span class="font-sans font-normal text-slate-500">(${k} kosong)</span>
+              return `<button type="button" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-[11px] font-mono font-bold text-emerald-700 hover:bg-emerald-100" onclick="openCarveFreeSubnetModal('${escapeHtml(first.cidr)}', '${escapeHtml(sub.SUBNET_ID)}')" title="Sisa ${fb[k].length}+ blok ${k} kosong">
+                ${uiIcon('plus', 'ui-ico-xs')}<span>${escapeHtml(first.cidr)}</span> <span class="font-sans font-normal text-slate-500">(${k} kosong)</span>
               </button>`;
             }).join('')}
           </div>
@@ -8315,7 +8316,7 @@ async function submitIpamLink(e) {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnSaveIpamLink', false, 'Tautkan ✓');
+    setBtnLoading('btnSaveIpamLink', false, 'Tautkan');
   }
 }
 
@@ -8340,7 +8341,7 @@ async function ipamCreateCustomerAndLinkAction() {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnIpamCreateAndLink', false, '＋ Buat Pelanggan Baru');
+    setBtnLoading('btnIpamCreateAndLink', false, 'Buat Pelanggan Baru');
   }
 }
 
@@ -8388,7 +8389,7 @@ async function reconcileIpamClientsAction() {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnIpamAutoReconcile', false, '⚡ Auto-Cocokkan Ulang dengan CIS');
+    setBtnLoading('btnIpamAutoReconcile', false, 'Auto-Cocokkan Ulang dengan CIS');
   }
 }
 
@@ -8401,7 +8402,7 @@ async function syncIpamFromCisAction() {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnIpamSyncCis', false, '↻ Tarik IP dari CIS & Switch');
+    setBtnLoading('btnIpamSyncCis', false, 'Tarik CIS & Switch');
   }
 }
 
@@ -8417,7 +8418,7 @@ async function triggerIpamSubnetScanAction() {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnIpamScanSubnet', false, '📡 Scan Live (Ping & ARP)');
+    setBtnLoading('btnIpamScanSubnet', false, 'Scan Live (Ping & ARP)');
   }
 }
 
@@ -8481,7 +8482,7 @@ async function runIpamLookup() {
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnIpamLookup', false, '🔍 Lookup IP');
+    setBtnLoading('btnIpamLookup', false, 'Lookup IP');
   }
 }
 
@@ -8568,7 +8569,8 @@ async function previewIpamImportAction() {
           <div class="rounded-lg bg-rose-50 border border-rose-200 p-2.5"><div class="text-rose-700">Belum di CIS</div><div class="font-bold text-[15px] text-rose-700">${res.unmatchedCount}</div></div>
           <div class="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div class="text-slate-500">Infra / Invalid</div><div class="font-bold text-[15px]">${res.infraCount} / ${res.invalidCount}</div></div>
         </div>
-        ${res.sheetsRead && res.sheetsRead.length ? `<div class="text-[11px] text-slate-500">Sheet terbaca: <b>${escapeHtml(res.sheetsRead.join(', '))}</b></div>` : ''}
+        ${res.sheetsRead && res.sheetsRead.length ? `<div class="text-[11px] text-slate-500">Sheet terbaca (${res.sheetsRead.length}): <b>${escapeHtml(res.sheetsRead.join(', '))}</b></div>` : ''}
+        ${res.redactedCredentials > 0 ? `<div class="rounded-lg bg-emerald-50 border border-emerald-200 px-3 py-2 text-[11px] text-emerald-700 font-semibold flex items-center gap-1.5">${uiIcon('shield-check', 'ui-ico-sm')}<span>Keamanan: ${res.redactedCredentials} catatan password lama pada file otomatis disanitasi menjadi <code>[CREDENTIAL REDACTED]</code>.</span></div>` : ''}
         <div class="table-wrap border border-slate-200 rounded-xl max-h-[340px] overflow-y-auto">
           <table>
             <thead><tr><th>#</th><th>Tipe</th><th>IP / CIDR</th><th>Nama di DB IP</th><th>Status Cocok CIS</th><th>Pelanggan CIS</th><th>Keterangan</th></tr></thead>
@@ -8623,10 +8625,71 @@ async function commitIpamImportAction() {
 
 const EXCEL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block;flex-shrink:0"><path d="M4 1.5h5.25L13.5 5.75V13a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V3A1.5 1.5 0 0 1 4 1.5z"/><path d="M9.25 1.5v4.25h4.25"/><path d="M2.5 8.5h11M2.5 11.5h11M6.5 8.5v6"/></svg>';
 
+var UI_ICON_PATHS = {
+  'layout-dashboard': '<rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/>',
+  'users': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  'user-plus': '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" y1="8" x2="19" y2="14"/><line x1="22" y1="11" x2="16" y2="11"/>',
+  'repeat': '<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>',
+  'layers': '<polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/>',
+  'archive': '<rect x="2" y="4" width="20" height="5" rx="1"/><path d="M4 9v9a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9"/><path d="M10 13h4"/>',
+  'git-branch': '<line x1="6" y1="3" x2="6" y2="15"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  'server': '<rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><line x1="6" y1="6" x2="6.01" y2="6"/><line x1="6" y1="18" x2="6.01" y2="18"/>',
+  'network': '<rect x="16" y="16" width="6" height="6" rx="1"/><rect x="2" y="16" width="6" height="6" rx="1"/><rect x="9" y="2" width="6" height="6" rx="1"/><path d="M5 16v-3a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v3"/><path d="M12 12V8"/>',
+  'alert-circle': '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+  'x-circle': '<circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/>',
+  'flag': '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><line x1="4" y1="22" x2="4" y2="15"/>',
+  'bar-chart': '<line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/>',
+  'share-2': '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/>',
+  'shield-check': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+  'shield-alert': '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
+  'upload': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
+  'download': '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
+  'user-cog': '<circle cx="9" cy="7" r="4"/><path d="M3 21v-2a4 4 0 0 1 4-4h4"/><circle cx="18" cy="18" r="2.5"/><path d="M18 14v1.5M18 20.5V22M14 18h1.5M20.5 18H22"/>',
+  'database': '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"/>',
+  'check-square': '<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  'file-text': '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>',
+  'sliders': '<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>',
+  'bell': '<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>',
+  'key': '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6"/><path d="m15.5 7.5 3 3L22 7l-3-3"/>',
+  'menu': '<line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>',
+  'search': '<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
+  'plus': '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+  'x': '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+  'check': '<polyline points="20 6 9 17 4 12"/>',
+  'check-circle': '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
+  'refresh-cw': '<polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>',
+  'grid': '<rect x="3" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="3" width="7" height="7" rx="1.2"/><rect x="14" y="14" width="7" height="7" rx="1.2"/><rect x="3" y="14" width="7" height="7" rx="1.2"/>',
+  'list': '<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>',
+  'link': '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  'git-compare': '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><path d="M11 18H8a2 2 0 0 1-2-2V9"/>',
+  'hash': '<line x1="4" y1="9" x2="20" y2="9"/><line x1="4" y1="15" x2="20" y2="15"/><line x1="10" y1="3" x2="8" y2="21"/><line x1="16" y1="3" x2="14" y2="21"/>',
+  'radar': '<path d="M19.07 4.93A10 10 0 0 0 6.99 3.34"/><path d="M4 6h.01"/><path d="M2.29 9.62A10 10 0 1 0 21.31 8.35"/><path d="M16.24 7.76A6 6 0 1 0 8.23 16.67"/><path d="M12 18h.01"/><path d="M17.99 11.66A6 6 0 0 1 15.77 16.67"/><circle cx="12" cy="12" r="2"/><path d="m13.41 10.59 5.66-5.66"/>',
+  'sparkles': '<path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/>',
+  'alert-triangle': '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3Z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>',
+  'activity': '<polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/>',
+  'clock': '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  'thermometer': '<path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0z"/>'
+};
+
+function uiIconSvg(name) {
+  const inner = UI_ICON_PATHS[name] || UI_ICON_PATHS['network'];
+  return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${inner}</svg>`;
+}
+
+function uiIcon(name, extraCls) {
+  return `<span class="ui-ico${extraCls ? ' ' + extraCls : ''}">${uiIconSvg(name)}</span>`;
+}
+
 function applyVectorIcons() {
   document.querySelectorAll('.icon-excel').forEach(el => {
     if (!el.firstElementChild) {
       el.innerHTML = EXCEL_ICON_SVG;
+    }
+  });
+  document.querySelectorAll('[data-ui-icon]').forEach(el => {
+    const name = el.getAttribute('data-ui-icon');
+    if (name && !el.firstElementChild) {
+      el.innerHTML = uiIconSvg(name);
     }
   });
 }
