@@ -103,6 +103,13 @@ function ensureDatabaseInitialized_() {
         needsSetup = true;
       }
     }
+    var setSheet = ss.getSheetByName(DB.SETTINGS);
+    var refSheet = ss.getSheetByName(DB.REFERENCES);
+    var ruleSheet = ss.getSheetByName(DB.VALIDATION_RULES);
+    if (!needsSetup && setSheet && refSheet && ruleSheet &&
+        setSheet.getLastRow() <= 1 && refSheet.getLastRow() <= 1 && ruleSheet.getLastRow() <= 1) {
+      needsSetup = true;
+    }
   }
 
   if (needsSetup) {

@@ -4,6 +4,7 @@ const express = require('express');
 const mysql = require('mysql2/promise');
 const { WizeHubRuntime } = require('./lib/gasRuntime');
 const { buildStandaloneHtml } = require('./lib/htmlRenderer');
+const { SnmpTrapReceiver } = require('./lib/snmpTrapReceiver');
 
 function mapErrorStatus(err) {
   if (err && err.statusCode) return err.statusCode;
@@ -16,6 +17,7 @@ function mapErrorStatus(err) {
 
 function createApp(runtime, pool, opts = {}) {
   const rootDir = opts.rootDir || path.resolve(__dirname);
+  const snmpReceiver = opts.snmpReceiver || null;
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '25mb' }));
@@ -47,7 +49,8 @@ function createApp(runtime, pool, opts = {}) {
         app: 'WizeHub CIS Standalone',
         version: '1.3.0',
         database: 'mysql',
-        tables: runtime.store.tableNames.length
+        tables: runtime.store.tableNames.length,
+        snmpListener: snmpReceiver ? snmpReceiver.getStatus() : { listening: false }
       });
     } catch (err) {
       res.status(503).json({ ok: false, error: err.message });
@@ -57,6 +60,28 @@ function createApp(runtime, pool, opts = {}) {
   app.use('/assets', express.static(path.join(rootDir, 'assets'), {
     maxAge: '7d'
   }));
+
+  app.post('/api/snmp/trap', async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const headerSecret = String(req.headers['x-snmp-secret'] || body.secret || '').trim();
+      const envSecret = String(process.env.SNMP_TRAP_WEBHOOK_SECRET || '').trim();
+      if (envSecret && headerSecret !== envSecret) {
+        return res.status(403).json({ ok: false, error: 'Akses ditolak: SNMP webhook secret tidak valid.' });
+      }
+      if (!body.sourceIp && req.ip) {
+        body.sourceIp = String(req.ip).replace(/^::ffff:/, '');
+      }
+      const result = await runtime.callRpc('apiReceiveSnmpTrapWebhook_', [body, headerSecret]);
+      res.json({ ok: true, result });
+    } catch (err) {
+      const status = mapErrorStatus(err);
+      res.status(status).json({
+        ok: false,
+        error: String((err && err.message) || err || 'SNMP Trap ingestion error').replace(/^Error:\s*/i, '')
+      });
+    }
+  });
 
   app.post('/api/rpc', async (req, res) => {
     const fn = req.body && req.body.fn;
@@ -100,7 +125,20 @@ async function startServer() {
     includeLocalFiles: process.env.ALLOW_LOCAL_SEEDS === 'true'
   });
 
-  const app = createApp(runtime, pool);
+  let snmpReceiver = null;
+  if (process.env.SNMP_TRAP_ENABLED !== 'false') {
+    const snmpHost = process.env.SNMP_TRAP_HOST || '0.0.0.0';
+    const snmpPort = Number(process.env.SNMP_TRAP_PORT || 1162);
+    snmpReceiver = new SnmpTrapReceiver(runtime, { host: snmpHost, port: snmpPort });
+    try {
+      const bound = await snmpReceiver.start();
+      console.log(`[WizeHub SNMP] UDP Trap Listener active on ${bound.host}:${bound.port}`);
+    } catch (snmpErr) {
+      console.warn(`[WizeHub SNMP] Unable to bind UDP ${snmpHost}:${snmpPort} (${snmpErr.message}). HTTP webhook /api/snmp/trap remains active.`);
+    }
+  }
+
+  const app = createApp(runtime, pool, { snmpReceiver });
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
 
@@ -108,8 +146,11 @@ async function startServer() {
     console.log(`[WizeHub CIS] Node.js + MySQL server listening on http://${host}:${port}`);
   });
 
-  const shutdown = signal => {
+  const shutdown = async signal => {
     console.log(`[WizeHub CIS] ${signal} received, shutting down gracefully...`);
+    if (snmpReceiver) {
+      try { await snmpReceiver.stop(); } catch (e) {}
+    }
     server.close(async () => {
       try { await pool.end(); } catch (e) {}
       process.exit(0);

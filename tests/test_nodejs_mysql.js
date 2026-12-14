@@ -1,9 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const dgram = require('dgram');
 const assert = require('assert');
 const { WizeHubRuntime, loadConfigHeaders } = require('../lib/gasRuntime');
 const { buildStandaloneHtml } = require('../lib/htmlRenderer');
+const { SnmpTrapReceiver } = require('../lib/snmpTrapReceiver');
+const { encodeSnmpV2TrapPacket } = require('../lib/snmpTrapCodec');
 const { createApp } = require('../server');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -159,10 +162,11 @@ async function run() {
   assert.ok(compiledHtml.includes('id="authScreen"') && compiledHtml.includes('pixel-cabinet'), 'Compiled HTML must preserve 8-bit login portal');
   assert.ok(compiledHtml.includes('/api/rpc') && compiledHtml.includes('/assets/wizehub-logo-orange.png'), 'Compiled HTML must enable REST RPC bridge and static orange favicon');
 
-  console.log('2. Testing MySQL Schema Coverage against Config.js HEADERS (16 tables + KV_STORE)...');
+  console.log('2. Testing MySQL Schema Coverage against Config.js HEADERS (17 tables + KV_STORE)...');
   const headersMap = loadConfigHeaders(ROOT);
   const schemaSql = fs.readFileSync(path.join(ROOT, 'sql', 'schema.sql'), 'utf8');
   assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `KV_STORE`'));
+  assert.strictEqual(Object.keys(headersMap).length, 17);
   Object.keys(headersMap).forEach(tName => {
     assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `' + tName + '`'), 'Missing table in sql/schema.sql: ' + tName);
     headersMap[tName].forEach(col => {
@@ -223,8 +227,10 @@ async function run() {
   const postRestartCustomers = await runtime2.callRpc('apiGetCustomers', [token, { page: 1, pageSize: 50 }]);
   assert.ok(postRestartCustomers.items.some(c => c.CUSTOMER_NAME === 'PT MySQL Standalone Client'), 'Customer record must persist in MySQL across restart');
 
-  console.log('4. Testing Express Server (/health, /, /assets/*, /api/rpc whitelist & Auth)...');
-  const app = createApp(runtime2, pool, { rootDir: ROOT });
+  console.log('4. Testing Express Server (/health, /, /assets/*, /api/rpc, /api/snmp/trap) & Real UDP Binary SNMP Trap...');
+  const snmpReceiver = new SnmpTrapReceiver(runtime2, { host: '127.0.0.1', port: 0 });
+  const udpBound = await snmpReceiver.start();
+  const app = createApp(runtime2, pool, { rootDir: ROOT, snmpReceiver });
   const srv = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -236,7 +242,8 @@ async function run() {
     const healthJson = JSON.parse(healthRes.body);
     assert.strictEqual(healthJson.ok, true);
     assert.strictEqual(healthJson.database, 'mysql');
-    assert.strictEqual(healthJson.tables, 16);
+    assert.strictEqual(healthJson.tables, 17);
+    assert.strictEqual(healthJson.snmpListener.listening, true);
 
     const rootRes = await httpRequest(`${baseUrl}/`);
     assert.strictEqual(rootRes.status, 200);
@@ -254,7 +261,75 @@ async function run() {
     const rpcForbidden = await httpRequest(`${baseUrl}/api/rpc`, 'POST', { fn: 'requireAuth_', args: [] });
     assert.strictEqual(rpcForbidden.status, 400);
     assert.strictEqual(JSON.parse(rpcForbidden.body).ok, false);
+
+    // 4a. Create Switch with IP 127.0.0.1 + 8 ports, then fire a REAL binary ASN.1/BER UDP SNMPv2c linkDown packet over UDP!
+    const rackUdp = await runtime2.callRpc('apiSaveRack', [token, { dcId: 'DC-ALPHA', rackName: 'RACK-UDP-01', status: 'Active' }]);
+    const swUdp = await runtime2.callRpc('apiSaveSwitch', [token, {
+      dcId: 'DC-ALPHA',
+      rackId: rackUdp.rackId,
+      hostname: 'SW-UDP-REAL-01',
+      vendor: 'Arista',
+      model: 'DCS-7050S-52-R',
+      managementIp: '127.0.0.1',
+      snmpEnabled: true,
+      snmpVersion: 'v2c',
+      snmpCommunity: 'TrapSecretComm',
+      initialPortCount: 8,
+      portPrefix: 'Ethernet1/',
+      status: 'Active'
+    }]);
+    assert.strictEqual(swUdp.success, true);
+
+    const binaryTrap = encodeSnmpV2TrapPacket({
+      community: 'TrapSecretComm',
+      trapOid: '1.3.6.1.6.3.1.1.5.3', // linkDown
+      varbinds: [
+        { oid: '1.3.6.1.2.1.2.2.1.1.3', type: 'int', value: 3 },
+        { oid: '1.3.6.1.2.1.2.2.1.2.3', type: 'octet', value: 'Et1/3' },
+        { oid: '1.3.6.1.2.1.31.1.1.1.18.3', type: 'octet', value: 'CUSTOMER-LINK-A' }
+      ]
+    });
+
+    await new Promise((resolve, reject) => {
+      const sender = dgram.createSocket('udp4');
+      sender.send(binaryTrap, udpBound.port, '127.0.0.1', err => {
+        sender.close();
+        if (err) reject(err);
+        else resolve();
+      });
+    });
+
+    // Wait briefly for UDP message + MySQL transaction flush
+    let udpTrapProcessed = false;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      const portsNow = await runtime2.callRpc('apiGetPortsBySwitch', [token, swUdp.switchId, true]);
+      const p3 = portsNow.find(p => p.PORT_NAME === 'Ethernet1/3');
+      if (p3 && p3.OPERATIONAL_STATUS === 'Down') {
+        udpTrapProcessed = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 35));
+    }
+    assert.strictEqual(udpTrapProcessed, true, 'Real UDP binary SNMPv2c linkDown packet must auto-flip Ethernet1/3 to Down in MySQL');
+    assert.strictEqual(snmpReceiver.getStatus().packetsProcessed, 1);
+
+    // 4b. Send linkUp recovery via POST /api/snmp/trap HTTP webhook
+    const webhookRes = await httpRequest(`${baseUrl}/api/snmp/trap`, 'POST', {
+      sourceIp: '127.0.0.1',
+      community: 'TrapSecretComm',
+      trapOid: '1.3.6.1.6.3.1.1.5.4',
+      ifIndex: '3'
+    });
+    assert.strictEqual(webhookRes.status, 200);
+    const webhookJson = JSON.parse(webhookRes.body);
+    assert.strictEqual(webhookJson.ok, true);
+    assert.strictEqual(webhookJson.result.autoUpdated, true);
+    assert.strictEqual(webhookJson.result.newStatus, 'Up');
+
+    const postRestartPorts = await runtime2.callRpc('apiGetPortsBySwitch', [token, swUdp.switchId, true]);
+    assert.strictEqual(postRestartPorts.find(p => p.PORT_NAME === 'Ethernet1/3').OPERATIONAL_STATUS, 'Up');
   } finally {
+    await snmpReceiver.stop();
     await new Promise(resolve => srv.close(resolve));
   }
 

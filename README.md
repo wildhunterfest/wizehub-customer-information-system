@@ -310,13 +310,22 @@ cp .env.example .env
 # Edit .env: sesuaikan DB_HOST, DB_PORT, DB_NAME, DB_USER, DB_PASSWORD, PORT
 npm install --omit=dev
 
-# 3. Buat 16 tabel MySQL + KV_STORE & seed referensi awal
+# 3. Buat 17 tabel MySQL + KV_STORE & seed referensi awal
 npm run db:migrate
 
 # 4. Atur permission & jalankan via Supervisor / systemd
 chown -R www-data:www-data /var/www/wizehub-cis
 # Contoh unit tersedia di deploy/supervisor-customer-app.conf.example & deploy/nginx-customer-app.conf.example
 ```
+
+### SNMP Trap Listener (Otomatis Update Status Port Switch)
+
+Pada mode Node.js + MySQL, server otomatis mendengarkan **SNMPv1 & SNMPv2c Trap via UDP** (default port `1162`, bisa diubah lewat `SNMP_TRAP_PORT` di `.env`) serta endpoint webhook `POST /api/snmp/trap`:
+- Jika ingin switch mengarah ke port standar UDP `162` saat proses berjalan sebagai `www-data` (non-root), aktifkan redirect firewall sekali saja di server:
+  ```bash
+  iptables -t nat -A PREROUTING -p udp --dport 162 -j REDIRECT --to-port 1162
+  ```
+- Saat switch mengirim `linkDown` / `linkUp` (berisi `ifIndex` / `ifDescr` / `ifName`), status port di `Data Center Inventory` langsung berubah **`Down`/`Up`** secara otomatis dan tersimpan di MySQL `SNMP_TRAPS`.
 
 ### Pengujian Lengkap (GAS Simulator + Node.js/MySQL Suite)
 
