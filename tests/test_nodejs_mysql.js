@@ -440,6 +440,9 @@ async function run() {
 
       const swVlans = invPoll.vlans.filter(v => v.SWITCH_ID === swPollRes.switchId);
       assert.ok(swVlans.some(v => String(v.VLAN_ID) === '3010' && v.VLAN_NAME === 'VLAN-CUST-3010'));
+      const polledSwObj = invPoll.switches.find(s => s.SWITCH_ID === swPollRes.switchId);
+      assert.strictEqual(polledSwObj.SNMP_HEALTH.state, 'connected');
+      assert.strictEqual(polledSwObj.SNMP_HEALTH.label, 'SNMP Connected');
 
       // Now simulate port coming back Up on the live switch + background pollAllSwitches()!
       const op1 = mockMib.find(m => m.oid === '1.3.6.1.2.1.2.2.1.8.1');
@@ -447,8 +450,18 @@ async function run() {
       await snmpPoller.pollAllSwitches();
       const portsAfterPoll2 = await runtime2.callRpc('apiGetPortsBySwitch', [token, swPollRes.switchId, true]);
       assert.strictEqual(portsAfterPoll2.find(p => p.PORT_NAME === 'Ethernet1/1').OPERATIONAL_STATUS, 'Up');
-    } finally {
+
+      // Close mock UDP switch agent -> pollAllSwitches() & manual sync must mark Switch as Disconnected cleanly!
       await new Promise(resolve => mockAgent.close(resolve));
+      snmpPoller.timeoutMs = 500;
+      await snmpPoller.pollAllSwitches();
+      const invDisconnected = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+      const discSw = invDisconnected.switches.find(s => s.SWITCH_ID === swPollRes.switchId);
+      assert.strictEqual(discSw.SNMP_HEALTH.state, 'disconnected');
+      assert.strictEqual(discSw.SNMP_HEALTH.label, 'SNMP Disconnected');
+      assert.ok(discSw.SNMP_HEALTH.reason.includes('SNMP timeout'));
+    } finally {
+      try { await new Promise(resolve => mockAgent.close(resolve)); } catch (_e) {}
     }
   } finally {
     snmpPoller.stop();
