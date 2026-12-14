@@ -120,8 +120,10 @@ async function main() {
 
   try {
     console.log(`[ipam:seed] Menghubungkan ke MySQL database "${dbName}"...`);
+    const tInit = Date.now();
     const runtime = new WizeHubRuntime(pool);
     await runtime.init({ migrate: true });
+    console.log(`[ipam:seed] Database dimuat (${Date.now() - tInit} ms). Memproses & mencocokkan ke Master Pelanggan CIS...`);
 
     const t0 = Date.now();
     const out = await seedIpamWithRuntime(runtime, opts);
