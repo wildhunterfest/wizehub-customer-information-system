@@ -380,7 +380,56 @@ function xlsxColLettersToIdx_(letters) {
   return idx - 1;
 }
 
-function parseXlsxBase64ToGrid_(base64Content) {
+function parseXlsxSheetXmlToGrid_(sheetXml, sst) {
+  var grid = [];
+  if (!sheetXml) return grid;
+  var rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
+  var rowM;
+  while ((rowM = rowRe.exec(sheetXml)) !== null) {
+    var rowArr = [];
+    var cellRe = /<c\b([^>]*?)\/>|<c\b([^>]*?)>([\s\S]*?)<\/c>/g;
+    var cm;
+    while ((cm = cellRe.exec(rowM[1])) !== null) {
+      var attrs = cm[1] !== undefined ? cm[1] : cm[2];
+      var inner = cm[3] || "";
+      var refM = /\br="([A-Z]+)\d+"/.exec(attrs);
+      if (!refM) continue;
+      var colIdx = xlsxColLettersToIdx_(refM[1]);
+      var tM = /\bt="([^"]*)"/.exec(attrs);
+      var type = tM ? tM[1] : "";
+      var val = "";
+      if (type === "s") {
+        var vM = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        if (vM) {
+          var sIdx = parseInt(vM[1], 10);
+          val = (sIdx >= 0 && sIdx < sst.length) ? sst[sIdx] : "";
+        }
+      } else if (type === "inlineStr") {
+        var itRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
+        var iParts = [];
+        var itm;
+        while ((itm = itRe.exec(inner)) !== null) iParts.push(decodeXmlEntitiesForXlsx_(itm[1]));
+        val = iParts.join("");
+      } else {
+        var nvM = /<v>([\s\S]*?)<\/v>/.exec(inner);
+        if (nvM) {
+          val = decodeXmlEntitiesForXlsx_(nvM[1]);
+          if ((type === "" || type === "n") && /^-?\d+\.0+$/.test(val)) {
+            val = val.replace(/\.0+$/, "");
+          }
+        }
+      }
+      while (rowArr.length <= colIdx) rowArr.push("");
+      rowArr[colIdx] = val;
+    }
+    if (rowArr.some(function(c) { return clean_(c) !== ""; })) {
+      grid.push(rowArr);
+    }
+  }
+  return grid;
+}
+
+function parseXlsxBase64AllSheets_(base64Content) {
   var rawB64 = String(base64Content || "").replace(/^data:[^;]+;base64,/, "").trim();
   if (!rawB64) throw new Error("File Excel (.xlsx) kosong.");
 
@@ -433,64 +482,25 @@ function parseXlsxBase64ToGrid_(base64Content) {
     var nM = /name="([^"]+)"/.exec(shm[1]);
     var rM = /r:id="([^"]+)"/.exec(shm[1]);
     if (nM && rM && rels[rM[1]]) {
-      sheets.push({ name: decodeXmlEntitiesForXlsx_(nM[1]), target: rels[rM[1]] });
+      var target = rels[rM[1]];
+      sheets.push({
+        name: decodeXmlEntitiesForXlsx_(nM[1]),
+        grid: parseXlsxSheetXmlToGrid_(fileMap[target] || "", sst)
+      });
     }
   }
   if (!sheets.length) throw new Error("Tidak ada worksheet ditemukan di dalam file .xlsx.");
+  return sheets;
+}
 
-  var chosen = sheets.find(function(s) { return /form\s*import|pelanggan|customer|local\s*loop|data\s*center|inventaris/i.test(s.name); }) ||
+function parseXlsxBase64ToGrid_(base64Content) {
+  var sheets = parseXlsxBase64AllSheets_(base64Content);
+  var chosen = sheets.find(function(s) { return /form\s*import|pelanggan|customer|local\s*loop|data\s*center|inventaris|ipam|subnet|prefix/i.test(s.name); }) ||
     sheets.find(function(s) { return !/panduan|guide|referensi|reference|petunjuk/i.test(s.name); }) ||
     sheets[0];
 
-  var sheetXml = fileMap[chosen.target] || "";
-  if (!sheetXml) throw new Error("Worksheet '" + chosen.name + "' tidak dapat dibaca.");
-
-  var grid = [];
-  var rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g;
-  var rowM;
-  while ((rowM = rowRe.exec(sheetXml)) !== null) {
-    var rowArr = [];
-    var cellRe = /<c\b([^>]*?)\/>|<c\b([^>]*?)>([\s\S]*?)<\/c>/g;
-    var cm;
-    while ((cm = cellRe.exec(rowM[1])) !== null) {
-      var attrs = cm[1] !== undefined ? cm[1] : cm[2];
-      var inner = cm[3] || "";
-      var refM = /\br="([A-Z]+)\d+"/.exec(attrs);
-      if (!refM) continue;
-      var colIdx = xlsxColLettersToIdx_(refM[1]);
-      var tM = /\bt="([^"]*)"/.exec(attrs);
-      var type = tM ? tM[1] : "";
-      var val = "";
-      if (type === "s") {
-        var vM = /<v>([\s\S]*?)<\/v>/.exec(inner);
-        if (vM) {
-          var sIdx = parseInt(vM[1], 10);
-          val = (sIdx >= 0 && sIdx < sst.length) ? sst[sIdx] : "";
-        }
-      } else if (type === "inlineStr") {
-        var itRe = /<t\b[^>]*>([\s\S]*?)<\/t>/g;
-        var iParts = [];
-        var itm;
-        while ((itm = itRe.exec(inner)) !== null) iParts.push(decodeXmlEntitiesForXlsx_(itm[1]));
-        val = iParts.join("");
-      } else {
-        var nvM = /<v>([\s\S]*?)<\/v>/.exec(inner);
-        if (nvM) {
-          val = decodeXmlEntitiesForXlsx_(nvM[1]);
-          if ((type === "" || type === "n") && /^-?\d+\.0+$/.test(val)) {
-            val = val.replace(/\.0+$/, "");
-          }
-        }
-      }
-      while (rowArr.length <= colIdx) rowArr.push("");
-      rowArr[colIdx] = val;
-    }
-    if (rowArr.some(function(c) { return clean_(c) !== ""; })) {
-      grid.push(rowArr);
-    }
-  }
-
-  return { grid: grid, sheetName: chosen.name };
+  if (!chosen || !chosen.grid) throw new Error("Worksheet tidak dapat dibaca.");
+  return { grid: chosen.grid, sheetName: chosen.name };
 }
 
 function isTemplateLegendOrSampleRow_(rowVals, mappedHeaders) {

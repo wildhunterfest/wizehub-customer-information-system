@@ -244,6 +244,9 @@ function apiGetCustomerDetail(sessionToken, customerId) {
     return !isTrue_(s.IS_DELETED) && clean_(s.CUSTOMER_ID) === clean_(customerId);
   }).map(formatSiteForClient_);
   var siteStatsMap = buildSiteStatsMap_(customerSites);
+  var ipamAllocations = typeof getCustomerIpamAllocations_ === "function"
+    ? getCustomerIpamAllocations_(customerId)
+    : { subnets: [], addresses: [], totalCount: 0 };
 
   return {
     customer: custObj,
@@ -253,6 +256,7 @@ function apiGetCustomerDetail(sessionToken, customerId) {
     interconnections: connections,
     sites: customerSites,
     siteStats: siteStatsMap[clean_(customerId)] || emptySiteStats_(),
+    ipamAllocations: ipamAllocations,
     issues: issues,
     interactions: interactions,
     logs: logs
@@ -330,14 +334,17 @@ function apiAddCustomer(sessionToken, data) {
       };
     }
 
-    var saveAsDraft = isTrue_(data.saveAsDraft) || clean_(data.status).toLowerCase() === "draft";
-    var customerStatus = saveAsDraft ? "Draft" : (clean_(data.status) || "Active");
+    var saveAsDraft = isTrue_(data.saveAsDraft) || clean_(data.status || data.customerStatus).toLowerCase() === "draft";
+    var customerStatus = saveAsDraft ? "Draft" : (clean_(data.status || data.customerStatus) || "Active");
     var targetSourceSheet = clean_(data.sourceSheet).toUpperCase();
     if (CONFIG.SOURCE_SHEETS.indexOf(targetSourceSheet) === -1) targetSourceSheet = "";
 
     var incomingExt = data.extendedFields && typeof data.extendedFields === "object"
       ? Object.assign({}, data.extendedFields)
       : {};
+    if (clean_(data.ipAddress) && !clean_(incomingExt.IP_ADDRESS)) {
+      incomingExt.IP_ADDRESS = clean_(data.ipAddress);
+    }
 
     var candidate = {
       CUSTOMER_TYPE: clean_(data.customerType),

@@ -25,6 +25,8 @@ var DB = {
   PORT: "MASTER_PORT",
   VLAN: "MASTER_VLAN",
   SNMP_TRAPS: "SNMP_TRAPS",
+  IPAM_SUBNETS: "IPAM_SUBNETS",
+  IPAM_ADDRESSES: "IPAM_ADDRESSES",
   ISSUES: "DATA_ISSUES",
   NOTIFICATIONS: "NOTIFICATIONS",
   VALIDATION_RULES: "VALIDATION_RULES",
@@ -114,6 +116,25 @@ var HEADERS = {
     "SUMMARY", "VARBINDS_JSON", "RECEIVED_AT"
   ],
 
+  IPAM_SUBNETS: [
+    "SUBNET_ID", "PARENT_SUBNET_ID", "CIDR", "IP_VERSION",
+    "NETWORK_INT", "BROADCAST_INT", "PREFIX_LEN", "SUBNET_NAME",
+    "VRF", "ROLE", "STATUS", "DC_ID", "VLAN_ID", "GATEWAY",
+    "CUSTOMER_ID", "RAW_CLIENT_NAME", "MATCH_STATUS", "MATCH_SCORE",
+    "MATCH_NOTE", "SOURCE_LABEL", "NOTES",
+    "CREATED_AT", "CREATED_BY", "UPDATED_AT", "UPDATED_BY", "IS_DELETED"
+  ],
+
+  IPAM_ADDRESSES: [
+    "IP_RECORD_ID", "SUBNET_ID", "IP_ADDRESS", "IP_INT", "IP_VERSION",
+    "PREFIX_LEN", "VRF", "STATUS", "ASSIGNMENT_TYPE", "HOSTNAME",
+    "CUSTOMER_ID", "SITE_RECORD_ID", "INTERCONNECTION_ID", "SWITCH_ID",
+    "DC_ID", "VLAN_ID", "RAW_CLIENT_NAME", "MATCH_STATUS", "MATCH_SCORE",
+    "MATCH_NOTE", "MAC_ADDRESS", "LIVE_STATUS", "LAST_SEEN_AT",
+    "SOURCE_LABEL", "DESCRIPTION", "NOTES",
+    "CREATED_AT", "CREATED_BY", "UPDATED_AT", "UPDATED_BY", "IS_DELETED"
+  ],
+
   DATA_ISSUES: [
     "ISSUE_ID", "CUSTOMER_ID", "INTERCONNECTION_ID",
     "ISSUE_TYPE", "FIELD_NAME", "ISSUE_DESCRIPTION",
@@ -179,6 +200,8 @@ var ROLE_PERMISSIONS = {
     "customer:permanent_delete": true,
     "interconnection:view": true,
     "interconnection:manage": true,
+    "ipam:view": true,
+    "ipam:manage": true,
     "master:view": true,
     "master:manage": true,
     "issue:view": true,
@@ -200,6 +223,8 @@ var ROLE_PERMISSIONS = {
     "customer:permanent_delete": false,
     "interconnection:view": true,
     "interconnection:manage": true,
+    "ipam:view": true,
+    "ipam:manage": true,
     "master:view": true,
     "master:manage": true,
     "issue:view": true,
@@ -221,6 +246,8 @@ var ROLE_PERMISSIONS = {
     "customer:permanent_delete": false,
     "interconnection:view": true,
     "interconnection:manage": true,
+    "ipam:view": true,
+    "ipam:manage": true,
     "master:view": true,
     "master:manage": false,
     "issue:view": true,
@@ -242,6 +269,8 @@ var ROLE_PERMISSIONS = {
     "customer:permanent_delete": false,
     "interconnection:view": true,
     "interconnection:manage": false,
+    "ipam:view": true,
+    "ipam:manage": false,
     "master:view": true,
     "master:manage": false,
     "issue:view": false,

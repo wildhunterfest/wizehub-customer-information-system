@@ -2329,11 +2329,113 @@ function buildDataCenterTemplateReferencesSheet_() {
   };
 }
 
+var IPAM_IMPORT_TEMPLATE_COLUMNS_ = [
+  { key: "IP_OR_CIDR", group: "WAJIB", label: "IP / CIDR / Subnet *", desc: "Prefix CIDR (contoh: 203.0.113.0/29) atau IP host tunggal (203.0.113.10) atau range (203.0.113.10-14).", sample: "203.0.113.8/29", width: 22 },
+  { key: "RAW_CLIENT_NAME", group: "WAJIB", label: "Nama Client / Pemilik *", desc: "Nama pelanggan sesuai database IP (akan dicocokkan otomatis ke Master Pelanggan CIS) atau label infrastruktur (Gateway/PTP/Free).", sample: "[CONTOH] PT Demo Nusantara", width: 32 },
+  { key: "VRF", group: "OPSIONAL", label: "VRF / Scope", desc: "Global Public, Customer DIA, Backbone PTP, Management / OOB, CGNAT / PPPoE Pool, atau Private / Internal.", sample: "Global Public", width: 22 },
+  { key: "ROLE", group: "OPSIONAL", label: "Role / Fungsi", desc: "Aggregate, POP Pool, Customer Static, PTP Link, Loopback, Management, Dynamic Pool, atau Reserved.", sample: "Customer Static", width: 18 },
+  { key: "STATUS", group: "OPSIONAL", label: "Status", desc: "Active, Reserved, Available, DHCP/Dynamic, atau Deprecated (default Active).", sample: "Active", width: 14 },
+  { key: "DC_NAME", group: "OPSIONAL", label: "Data Center / POP", desc: "Kode atau nama Data Center / POP (contoh: DC-ALPHA).", sample: "DC-ALPHA", width: 18 },
+  { key: "VLAN_ID", group: "OPSIONAL", label: "VLAN ID", desc: "Nomor VLAN terkait (contoh: 210).", sample: "210", width: 12 },
+  { key: "GATEWAY", group: "OPSIONAL", label: "Gateway", desc: "IP Gateway subnet (khusus baris subnet CIDR).", sample: "203.0.113.9", width: 18 },
+  { key: "HOSTNAME", group: "OPSIONAL", label: "Hostname / Perangkat", desc: "Hostname router/switch/perangkat ujung.", sample: "RT-EDGE-01", width: 22 },
+  { key: "MAC_ADDRESS", group: "OPSIONAL", label: "MAC Address", desc: "MAC address perangkat (opsional).", sample: "", width: 20 },
+  { key: "NOTES", group: "OPSIONAL", label: "Catatan / Keterangan", desc: "Nomor FB, tiket, keterangan layanan, atau site cabang.", sample: "Alokasi IP Public DIA", width: 32 }
+];
+
+function buildIpamTemplateGuideSheet_() {
+  var rows = [
+    [{ v: "PANDUAN IMPORT DATABASE IPAM — WIZEHUB CIS", s: EXCEL_STYLES.TITLE }],
+    [{ v: "Header Merah = WAJIB diisi | Header Abu = OPSIONAL | Kolom Nama Client otomatis dicocokkan dengan Master Pelanggan CIS.", s: EXCEL_STYLES.SUBTITLE }],
+    [],
+    [
+      { v: "Kolom", s: EXCEL_STYLES.TH },
+      { v: "Prioritas", s: EXCEL_STYLES.TH },
+      { v: "Keterangan & Aturan", s: EXCEL_STYLES.TH },
+      { v: "Contoh Pengisian", s: EXCEL_STYLES.TH }
+    ]
+  ];
+  IPAM_IMPORT_TEMPLATE_COLUMNS_.forEach(function(col, idx) {
+    var td = idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD;
+    rows.push([
+      { v: col.key, s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: col.group, s: col.group === "WAJIB" ? EXCEL_STYLES.BADGE_RED : EXCEL_STYLES.BADGE_BLUE },
+      { v: col.desc, s: td },
+      { v: col.sample, s: td }
+    ]);
+  });
+  return {
+    name: "Panduan Pengisian",
+    rows: rows,
+    colCount: 4,
+    colWidths: [22, 14, 58, 28],
+    fixedColWidths: [true, true, true, true],
+    freezeRows: 4
+  };
+}
+
+function buildIpamTemplateFormSheet_() {
+  var headerRow = IPAM_IMPORT_TEMPLATE_COLUMNS_.map(function(col) {
+    return { v: col.key, s: col.group === "WAJIB" ? EXCEL_STYLES.TH_REQUIRED : EXCEL_STYLES.TH_OPTIONAL };
+  });
+  var legendRow = IPAM_IMPORT_TEMPLATE_COLUMNS_.map(function(col) {
+    return { v: col.group, s: col.group === "WAJIB" ? EXCEL_STYLES.BADGE_RED : EXCEL_STYLES.BADGE_BLUE };
+  });
+  var sampleRow = IPAM_IMPORT_TEMPLATE_COLUMNS_.map(function(col) {
+    return { v: col.sample, s: EXCEL_STYLES.TD_ALT };
+  });
+  return {
+    name: "Form Import IPAM",
+    rows: [headerRow, legendRow, sampleRow],
+    colCount: IPAM_IMPORT_TEMPLATE_COLUMNS_.length,
+    colWidths: IPAM_IMPORT_TEMPLATE_COLUMNS_.map(function(c) { return c.width; }),
+    fixedColWidths: IPAM_IMPORT_TEMPLATE_COLUMNS_.map(function() { return true; }),
+    freezeRows: 2
+  };
+}
+
+function buildIpamTemplateReferencesSheet_() {
+  var rows = [[
+    { v: "KATEGORI", s: EXCEL_STYLES.TH },
+    { v: "NILAI VALID", s: EXCEL_STYLES.TH },
+    { v: "KETERANGAN", s: EXCEL_STYLES.TH }
+  ]];
+  IPAM_DEFAULT_VRFS.forEach(function(v, idx) {
+    rows.push([
+      { v: "VRF", s: EXCEL_STYLES.BADGE_BLUE },
+      { v: v, s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: "Scope / Routing domain IPAM", s: idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD }
+    ]);
+  });
+  IPAM_DEFAULT_ROLES.forEach(function(r, idx) {
+    rows.push([
+      { v: "ROLE", s: EXCEL_STYLES.BADGE_GREEN },
+      { v: r, s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: "Fungsi blok subnet / alokasi", s: idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD }
+    ]);
+  });
+  readObjects_(DB.DC).forEach(function(d, idx) {
+    rows.push([
+      { v: "DC_CODE", s: EXCEL_STYLES.BADGE_BLUE },
+      { v: clean_(d.DC_CODE), s: EXCEL_STYLES.TOTAL_LABEL },
+      { v: clean_(d.DC_NAME), s: idx % 2 === 1 ? EXCEL_STYLES.TD_ALT : EXCEL_STYLES.TD }
+    ]);
+  });
+  return {
+    name: "Referensi IPAM",
+    rows: rows,
+    colCount: 3,
+    colWidths: [18, 28, 42],
+    fixedColWidths: [true, true, true],
+    freezeRows: 1
+  };
+}
+
 function apiDownloadImportTemplate(sessionToken, templateType) {
   var auth = requireAuth_(sessionToken, "");
   var kind = clean_(templateType).toLowerCase() || "customers";
-  if (kind !== "customers" && kind !== "localloop" && kind !== "datacenter") {
-    throw new Error("Jenis form import tidak dikenali: " + kind + " (gunakan customers, localloop, atau datacenter).");
+  if (kind !== "customers" && kind !== "localloop" && kind !== "datacenter" && kind !== "ipam") {
+    throw new Error("Jenis form import tidak dikenali: " + kind + " (gunakan customers, localloop, datacenter, atau ipam).");
   }
 
   if (kind === "customers" && !auth.permissions["report:import"] && !auth.permissions["customer:create"]) {
@@ -2344,6 +2446,9 @@ function apiDownloadImportTemplate(sessionToken, templateType) {
   }
   if (kind === "datacenter" && !auth.permissions["report:import"] && !auth.permissions["master:manage"]) {
     throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import Data Center.");
+  }
+  if (kind === "ipam" && !auth.permissions["report:import"] && !auth.permissions["ipam:manage"]) {
+    throw new Error("Akses ditolak: role Anda (" + auth.role + ") tidak memiliki izin mengunduh form import IPAM.");
   }
 
   var today = formatDateIsoLocal_(new Date()) || "template";
@@ -2370,6 +2475,15 @@ function apiDownloadImportTemplate(sessionToken, templateType) {
     ];
     filename = "WizeHub-Form-Import-DataCenter-" + today + ".xlsx";
     label = "Inventaris Data Center";
+  } else if (kind === "ipam") {
+    cols = IPAM_IMPORT_TEMPLATE_COLUMNS_;
+    sheetsSpec = [
+      buildIpamTemplateGuideSheet_(),
+      buildIpamTemplateFormSheet_(),
+      buildIpamTemplateReferencesSheet_()
+    ];
+    filename = "WizeHub-Form-Import-IPAM-" + today + ".xlsx";
+    label = "IP Address Management (IPAM)";
   } else {
     cols = CUSTOMER_IMPORT_TEMPLATE_COLUMNS_;
     sheetsSpec = [
@@ -2405,7 +2519,7 @@ function apiDownloadCustomerImportTemplate(sessionToken) {
 function apiExportFocusedExcel(sessionToken, exportType) {
   var auth = requireAuth_(sessionToken, "report:export");
   var kind = clean_(exportType).toLowerCase() || "datacenter";
-  if (kind !== "datacenter" && kind !== "localloop" && kind !== "customers") {
+  if (kind !== "datacenter" && kind !== "localloop" && kind !== "customers" && kind !== "ipam") {
     throw new Error("Jenis export Excel tidak dikenali: " + kind);
   }
 
@@ -2414,7 +2528,63 @@ function apiExportFocusedExcel(sessionToken, exportType) {
   var filename = "";
   var rowCount = 0;
 
-  if (kind === "datacenter" || kind === "localloop") {
+  if (kind === "ipam") {
+    var ipamOv = apiGetIpamOverview(sessionToken, {});
+    var subRows = (ipamOv.subnets || []).map(function(s) {
+      return {
+        SUBNET_ID: s.SUBNET_ID,
+        CIDR: s.CIDR,
+        SUBNET_NAME: s.SUBNET_NAME,
+        VRF: s.VRF,
+        ROLE: s.ROLE,
+        STATUS: s.STATUS,
+        UTIL_PCT: (s.UTIL ? s.UTIL.utilizationPct : 0) + "%",
+        DC_LABEL: s.DC_LABEL,
+        VLAN_ID: s.VLAN_ID,
+        GATEWAY: s.GATEWAY,
+        CUSTOMER_ID: s.CUSTOMER_ID,
+        CUSTOMER_NAME: s.CUSTOMER_NAME,
+        CUSTOMER_STATUS: s.CUSTOMER_STATUS,
+        RAW_CLIENT_NAME: s.RAW_CLIENT_NAME,
+        MATCH_STATUS: s.MATCH_STATUS,
+        NOTES: s.NOTES
+      };
+    });
+    var addrRows = (ipamOv.addresses || []).map(function(a) {
+      return {
+        IP_RECORD_ID: a.IP_RECORD_ID,
+        IP_ADDRESS: a.IP_ADDRESS,
+        SUBNET_CIDR: a.SUBNET_CIDR,
+        VRF: a.VRF,
+        STATUS: a.STATUS,
+        ASSIGNMENT_TYPE: a.ASSIGNMENT_TYPE,
+        HOSTNAME: a.HOSTNAME,
+        CUSTOMER_ID: a.CUSTOMER_ID,
+        CUSTOMER_NAME: a.CUSTOMER_NAME,
+        CUSTOMER_STATUS: a.CUSTOMER_STATUS,
+        RAW_CLIENT_NAME: a.RAW_CLIENT_NAME,
+        MATCH_STATUS: a.MATCH_STATUS,
+        DC_LABEL: a.DC_LABEL,
+        VLAN_ID: a.VLAN_ID,
+        MAC_ADDRESS: a.MAC_ADDRESS,
+        LIVE_STATUS: a.LIVE_STATUS,
+        NOTES: a.NOTES
+      };
+    });
+    var auditRows = []
+      .concat((ipamOv.audit.zombies || []).map(function(z) {
+        return { KATEGORI: "ZOMBIE IP", IP_OR_CIDR: z.ipOrCidr, VRF: z.vrf, PELANGGAN_CIS: z.customerName, NAMA_DB_IP: z.rawClientName, KETERANGAN: z.reason };
+      }))
+      .concat((ipamOv.reconciliationQueue || []).map(function(r) {
+        return { KATEGORI: "REKONSILIASI (" + r.matchStatus + ")", IP_OR_CIDR: r.ipOrCidr, VRF: r.vrf, PELANGGAN_CIS: r.candidates && r.candidates[0] ? r.candidates[0].customerName : "", NAMA_DB_IP: r.rawClientName, KETERANGAN: r.matchNote };
+      }));
+    var subSheet = buildGenericDataSheet_("IPAM Subnets", ["SUBNET_ID", "CIDR", "SUBNET_NAME", "VRF", "ROLE", "STATUS", "UTIL_PCT", "DC_LABEL", "VLAN_ID", "GATEWAY", "CUSTOMER_ID", "CUSTOMER_NAME", "CUSTOMER_STATUS", "RAW_CLIENT_NAME", "MATCH_STATUS", "NOTES"], subRows, { STATUS: true, MATCH_STATUS: true, CUSTOMER_STATUS: true }, {}, true);
+    var addrSheet = buildGenericDataSheet_("IPAM Addresses", ["IP_RECORD_ID", "IP_ADDRESS", "SUBNET_CIDR", "VRF", "STATUS", "ASSIGNMENT_TYPE", "HOSTNAME", "CUSTOMER_ID", "CUSTOMER_NAME", "CUSTOMER_STATUS", "RAW_CLIENT_NAME", "MATCH_STATUS", "DC_LABEL", "VLAN_ID", "MAC_ADDRESS", "LIVE_STATUS", "NOTES"], addrRows, { STATUS: true, MATCH_STATUS: true, LIVE_STATUS: true }, {}, true);
+    var audSheet = buildGenericDataSheet_("Audit & Rekonsiliasi", ["KATEGORI", "IP_OR_CIDR", "VRF", "PELANGGAN_CIS", "NAMA_DB_IP", "KETERANGAN"], auditRows, { KATEGORI: true }, {}, true);
+    sheetsSpec = [subSheet.sheetModel, addrSheet.sheetModel, audSheet.sheetModel];
+    filename = "WizeHub-IPAM-Export-" + today + ".xlsx";
+    rowCount = subRows.length + addrRows.length;
+  } else if (kind === "datacenter" || kind === "localloop") {
     var inventory = apiGetInventoryOverview(sessionToken);
     var connections = apiGetInterconnections(sessionToken, {});
     var invSheet = buildDcInventorySheet_(inventory);

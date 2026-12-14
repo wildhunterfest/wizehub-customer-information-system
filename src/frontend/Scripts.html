@@ -70,7 +70,13 @@ const state = {
   cliSeedSecondaryAutoTriggered: false,
   masterPortMode: 'bulk',
   activeConnectionTab: 'list',
-  dcInvRefreshTimer: null
+  dcInvRefreshTimer: null,
+  ipamTab: 'subnets',
+  ipamData: null,
+  ipamSelectedSubnetId: '',
+  ipamSelectedDetail: null,
+  ipamFilterTimer: null,
+  pendingIpamXlsx: null
 };
 
 function renderExpandableTextHtml(text, maxLen = 58) {
@@ -185,6 +191,7 @@ const VIEW_META = {
   'customer-detail': ['Customers / Profile', 'Customer Profile'],
   bundling: ['Customers / Bundling & Rekonsiliasi', 'Bundling Multi-Site & Rekonsiliasi'],
   connections: ['Interconnection / Local Loop', 'Interconnections'],
+  ipam: ['Interconnection / IPAM', 'IP Address Management (IPAM)'],
   quality: ['Data Quality / Issues', 'Data Quality Center'],
   reports: ['Reports / Analytics', 'Reports, Export & Import'],
   settings: ['Administration', 'System & Master Data']
@@ -541,6 +548,7 @@ function applyRoleVisibility() {
     'permission-customer-edit': !!p['customer:edit'],
     'permission-customer-archive': !!p['customer:archive'],
     'permission-conn-manage': !!p['interconnection:manage'],
+    'permission-ipam-manage': !!p['ipam:manage'],
     'permission-master-manage': !!p['master:manage'],
     'permission-issue-manage': !!p['issue:manage'],
     'permission-report-export': !!p['report:export'],
@@ -642,6 +650,7 @@ function switchView(view) {
   if (view === 'bundling') loadBundlingView();
   if (view === 'connections') loadConnectionsView();
   else stopDcInventoryAutoRefresh();
+  if (view === 'ipam') loadIpamView();
   if (view === 'quality') loadQuality();
   if (view === 'reports') loadReportsView();
   if (view === 'settings') loadSettingsView();
@@ -1325,6 +1334,38 @@ function renderCustomerDetail(data) {
         </tbody>
       </table>`
     : '<div class="empty-state !py-7"><div class="text-xs">Belum ada record interkoneksi.</div></div>';
+
+  const ipamAlloc = data.ipamAllocations || { subnets: [], addresses: [], totalCount: 0 };
+  const ipamCountEl = document.getElementById('detIpamTotalBadge');
+  if (ipamCountEl) ipamCountEl.textContent = `${ipamAlloc.totalCount || 0} Alokasi`;
+  const ipamTableEl = document.getElementById('detIpamTable');
+  if (ipamTableEl) {
+    const ipRows = [
+      ...(ipamAlloc.subnets || []).map(s => ({
+        kind: 'SUBNET', id: s.SUBNET_ID, ip: s.CIDR, vrf: s.VRF, role: s.ROLE, dc: s.DC_LABEL, vlan: s.VLAN_ID, status: s.STATUS, live: '', note: s.NOTES || s.SUBNET_NAME
+      })),
+      ...(ipamAlloc.addresses || []).map(a => ({
+        kind: 'HOST', id: a.IP_RECORD_ID, subnetId: a.SUBNET_ID, ip: a.IP_ADDRESS, vrf: a.VRF, role: a.ASSIGNMENT_TYPE, dc: a.DC_LABEL, vlan: a.VLAN_ID, status: a.STATUS, live: a.LIVE_STATUS, note: a.DESCRIPTION || a.HOSTNAME || a.NOTES
+      }))
+    ];
+    ipamTableEl.innerHTML = ipRows.length
+      ? `<table>
+          <thead><tr><th>Tipe</th><th>IP / Prefix</th><th>VRF</th><th>POP / VLAN</th><th>Status &amp; Live</th><th>Catatan</th><th class="text-right">Aksi</th></tr></thead>
+          <tbody>
+            ${ipRows.map(r => `
+              <tr>
+                <td><span class="badge ${r.kind === 'SUBNET' ? 'badge-blue' : 'badge-gray'}">${r.kind}</span></td>
+                <td class="font-mono font-bold text-ink">${escapeHtml(r.ip)}</td>
+                <td class="text-[11px]">${escapeHtml(r.vrf || '—')}</td>
+                <td class="text-[11px]">${escapeHtml(r.dc || '—')}${r.vlan ? ` · VLAN ${escapeHtml(r.vlan)}` : ''}</td>
+                <td>${serviceStatusBadge(r.status)} ${r.live === 'Online' ? '<span class="badge badge-green ml-1">Online</span>' : r.live === 'Offline' ? '<span class="badge badge-red ml-1">Offline</span>' : ''}</td>
+                <td class="text-[11px] text-slate-600">${escapeHtml(r.note || '—')}</td>
+                <td class="text-right"><button type="button" class="btn-ghost !text-[11px]" onclick="jumpToIpamLookup('${escapeHtml(r.ip)}')">Buka di IPAM →</button></td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`
+      : '<div class="empty-state !py-6"><div class="text-xs">Belum ada alokasi IP / Subnet di IPAM untuk pelanggan ini.</div></div>';
+  }
 
   const interactions = data.interactions || [];
   document.getElementById('detInteractionsList').innerHTML = interactions.length
@@ -7495,6 +7536,1090 @@ document.addEventListener('click', ev => {
     panel.classList.add('hidden');
   }
 });
+
+/**************** IPAM (IP ADDRESS MANAGEMENT) ****************/
+
+function ipamMatchBadgeHtml(status, score) {
+  const s = String(status || '').trim();
+  if (s === 'Matched') return `<span class="badge badge-green">Matched${score ? ' · ' + score + '%' : ''}</span>`;
+  if (s === 'Manual') return '<span class="badge badge-blue">Tertaut Manual</span>';
+  if (s === 'Review') return `<span class="badge badge-yellow">Review${score ? ' · ' + score + '%' : ''}</span>`;
+  if (s === 'Unmatched') return '<span class="badge badge-red">Belum di CIS</span>';
+  if (s === 'Infrastructure') return '<span class="badge badge-gray">Infrastruktur</span>';
+  if (s === 'Free') return '<span class="badge badge-gray">Free</span>';
+  return `<span class="badge badge-gray">${escapeHtml(s || '—')}</span>`;
+}
+
+function ipamLiveBadgeHtml(liveStatus, mac) {
+  const ls = String(liveStatus || '').trim();
+  const macTxt = mac ? `<div class="font-mono text-[9.5px] text-slate-400 mt-0.5">${escapeHtml(mac)}</div>` : '';
+  if (ls === 'Online') return `<span class="badge badge-green">● Online</span>${macTxt}`;
+  if (ls === 'Offline') return `<span class="badge badge-red">● Offline</span>${macTxt}`;
+  return `<span class="text-[10.5px] text-slate-400">—</span>${macTxt}`;
+}
+
+function switchIpamTab(tab) {
+  state.ipamTab = tab || 'subnets';
+  ['subnets', 'addresses', 'reconcile', 'audit', 'import'].forEach(t => {
+    const btn = document.getElementById('ipamTab-' + t);
+    const panel = document.getElementById('ipamPanel-' + t);
+    if (btn) btn.classList.toggle('active', t === state.ipamTab);
+    if (panel) panel.classList.toggle('hidden', t !== state.ipamTab);
+  });
+  const filterBar = document.getElementById('ipamFilterBar');
+  if (filterBar) filterBar.classList.toggle('hidden', state.ipamTab !== 'subnets' && state.ipamTab !== 'addresses');
+}
+
+function scheduleIpamFilter() {
+  clearTimeout(state.ipamFilterTimer);
+  state.ipamFilterTimer = setTimeout(() => loadIpamView(), 240);
+}
+
+function resetIpamFilters() {
+  const s = document.getElementById('ipamSearchInput');
+  if (s) s.value = '';
+  ['ipamVrfFilter', 'ipamRoleFilter', 'ipamDcFilter', 'ipamMatchFilter'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  loadIpamView();
+}
+
+function jumpToIpamLookup(ipOrCidr) {
+  switchView('ipam');
+  const inp = document.getElementById('ipamLookupInput');
+  if (inp) inp.value = ipOrCidr || '';
+  if (ipOrCidr) setTimeout(() => runIpamLookup(), 150);
+}
+
+async function loadIpamView() {
+  try {
+    const filters = {
+      search: valueOf('ipamSearchInput'),
+      vrf: valueOf('ipamVrfFilter'),
+      role: valueOf('ipamRoleFilter'),
+      dcId: valueOf('ipamDcFilter'),
+      matchStatus: valueOf('ipamMatchFilter')
+    };
+    const data = await apiCall('apiGetIpamOverview', filters);
+    state.ipamData = data;
+    populateIpamFiltersAndDropdowns(data);
+    renderIpamOverview(data);
+    if (state.ipamSelectedSubnetId) {
+      const stillExists = (data.subnets || []).some(s => s.SUBNET_ID === state.ipamSelectedSubnetId);
+      if (stillExists) {
+        inspectIpamSubnet(state.ipamSelectedSubnetId, true);
+      } else {
+        closeIpamInspector();
+      }
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function populateIpamFiltersAndDropdowns(data) {
+  const vrfSel = document.getElementById('ipamVrfFilter');
+  const curVrf = vrfSel ? vrfSel.value : '';
+  if (vrfSel) {
+    vrfSel.innerHTML = '<option value="">Semua VRF / Scope</option>' +
+      (data.vrfs || []).map(v => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+    vrfSel.value = curVrf;
+  }
+
+  const roleSel = document.getElementById('ipamRoleFilter');
+  const curRole = roleSel ? roleSel.value : '';
+  if (roleSel) {
+    roleSel.innerHTML = '<option value="">Semua Role</option>' +
+      (data.roles || []).map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('');
+    roleSel.value = curRole;
+  }
+
+  const dcs = state.masterBundle?.dataCenters || [];
+  const dcOpts = dcs.map(d => `<option value="${escapeHtml(d.DC_ID)}">${escapeHtml(d.DC_CODE || d.DC_NAME)} — ${escapeHtml(d.DC_NAME)}</option>`).join('');
+  const dcFilter = document.getElementById('ipamDcFilter');
+  if (dcFilter) {
+    const curDc = dcFilter.value;
+    dcFilter.innerHTML = '<option value="">Semua Data Center / POP</option>' + dcOpts;
+    dcFilter.value = curDc;
+  }
+  ['ipSubDc', 'ipAddrDc'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = '<option value="">— Opsional —</option>' + dcOpts;
+      el.value = prev;
+    }
+  });
+
+  const custOpts = (data.customerOptions || []).map(c =>
+    `<option value="${escapeHtml(c.CUSTOMER_ID)}">${escapeHtml(c.CUSTOMER_NAME)} [${escapeHtml(c.CUSTOMER_STATUS || 'Active')}] (${escapeHtml(c.CUSTOMER_ID)})</option>`
+  ).join('');
+  ['ipSubCustomerId', 'ipAddrCustomerId', 'ipLinkCustomerId'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      const prev = el.value;
+      el.innerHTML = (id === 'ipLinkCustomerId' ? '<option value="">— Pilih Pelanggan CIS —</option>' : '<option value="">— Tidak tertaut / Infrastruktur —</option>') + custOpts;
+      el.value = prev;
+    }
+  });
+
+  const subOpts = (data.subnets || []).map(s =>
+    `<option value="${escapeHtml(s.SUBNET_ID)}">${escapeHtml(s.CIDR)} — ${escapeHtml(s.SUBNET_NAME || s.VRF)}</option>`
+  ).join('');
+  const addrSubEl = document.getElementById('ipAddrSubnetId');
+  if (addrSubEl) {
+    const prev = addrSubEl.value;
+    addrSubEl.innerHTML = '<option value="">Auto-deteksi dari IP</option>' + subOpts;
+    addrSubEl.value = prev;
+  }
+}
+
+function renderIpamOverview(data) {
+  const s = data.summary || {};
+  const setTxt = (id, val) => { const el = document.getElementById(id); if (el) el.textContent = val; };
+  setTxt('ipamKpiSubnets', s.totalSubnets || 0);
+  setTxt('ipamKpiAddrs', s.totalAddresses || 0);
+  setTxt('ipamKpiMatched', s.matchedToCis || 0);
+  setTxt('ipamKpiReconcile', s.needsReconciliation || 0);
+  setTxt('ipamKpiZombies', s.zombieCount || 0);
+  const alertsTotal = (s.conflictCount || 0) + (s.highUtilCount || 0) + (s.liveAuditCount || 0);
+  setTxt('ipamKpiAlerts', alertsTotal);
+
+  const recBadge = document.getElementById('ipamTabReconcileBadge');
+  if (recBadge) {
+    recBadge.textContent = s.needsReconciliation || 0;
+    recBadge.classList.toggle('hidden', !(s.needsReconciliation > 0));
+  }
+  const audBadge = document.getElementById('ipamTabAuditBadge');
+  const audTotal = (s.zombieCount || 0) + alertsTotal;
+  if (audBadge) {
+    audBadge.textContent = audTotal;
+    audBadge.classList.toggle('hidden', !(audTotal > 0));
+  }
+  const sideBadge = document.getElementById('sidebarIpamBadge');
+  if (sideBadge) sideBadge.textContent = s.totalSubnets ? String(s.totalSubnets) : '';
+
+  const canManage = !!state.permissions['ipam:manage'];
+
+  // 1. Subnets Table
+  const subnets = data.subnets || [];
+  const subEl = document.getElementById('ipamSubnetsTable');
+  if (subEl) {
+    subEl.innerHTML = subnets.length
+      ? `<table>
+          <thead><tr><th>Prefix / CIDR</th><th>VRF &amp; Role</th><th>Utilisasi</th><th>POP / VLAN</th><th>Pelanggan CIS / Client DB IP</th><th>Status</th><th class="text-right">Aksi</th></tr></thead>
+          <tbody>
+            ${subnets.map(sub => {
+              const util = sub.UTIL || { utilizationPct: 0, usedCount: 0, usableHosts: 0 };
+              const pct = util.utilizationPct || 0;
+              const barColor = pct >= 85 ? '#E11D48' : pct >= 65 ? '#F59E0B' : '#10B981';
+              const indentPx = Math.min(sub.DEPTH || 0, 4) * 16;
+              const treePrefix = sub.DEPTH > 0 ? '<span class="text-slate-300 mr-1">└─</span>' : '';
+              const ownerCell = sub.CUSTOMER_ID
+                ? `<button type="button" class="font-bold text-brand hover:underline text-left" onclick="event.stopPropagation(); viewCustomerDetail('${escapeHtml(sub.CUSTOMER_ID)}')">${escapeHtml(sub.CUSTOMER_NAME || sub.CUSTOMER_ID)}</button>
+                   <div class="text-[10px] mt-0.5 flex flex-wrap items-center gap-1">${serviceStatusBadge(sub.CUSTOMER_STATUS)} ${sub.IS_ZOMBIE ? '<span class="badge badge-red">Zombie</span>' : ''}</div>`
+                : (sub.RAW_CLIENT_NAME
+                    ? `<div class="font-semibold text-slate-700">${escapeHtml(sub.RAW_CLIENT_NAME)}</div><div class="mt-0.5">${ipamMatchBadgeHtml(sub.MATCH_STATUS, sub.MATCH_SCORE)}</div>`
+                    : `<span class="text-[11px] text-slate-400">${escapeHtml(sub.MATCH_STATUS || 'Pool / Infra')}</span>`);
+              return `
+                <tr class="cursor-pointer hover:bg-slate-50/80 ${state.ipamSelectedSubnetId === sub.SUBNET_ID ? 'bg-indigo-50/40' : ''}" onclick="inspectIpamSubnet('${escapeHtml(sub.SUBNET_ID)}')">
+                  <td>
+                    <div style="padding-left:${indentPx}px" class="flex items-center gap-1.5">
+                      ${treePrefix}
+                      <div>
+                        <div class="font-mono font-extrabold text-[12.5px] text-ink">${escapeHtml(sub.CIDR)}</div>
+                        <div class="text-[10.5px] text-slate-500">${escapeHtml(sub.SUBNET_NAME || '')}</div>
+                      </div>
+                    </div>
+                  </td>
+                  <td>
+                    <div class="text-[11px] font-semibold text-slate-700">${escapeHtml(sub.VRF)}</div>
+                    <span class="badge badge-gray !text-[9.5px] mt-0.5">${escapeHtml(sub.ROLE)}</span>
+                  </td>
+                  <td class="min-w-[125px]">
+                    <div class="flex items-center justify-between text-[10.5px] font-mono mb-1">
+                      <span class="font-bold">${pct}%</span>
+                      <span class="text-slate-400">${util.usedCount}${util.usableHosts ? '/' + util.usableHosts : ''}</span>
+                    </div>
+                    <div class="ipam-util-track"><div class="ipam-util-fill" style="width:${pct}%;background:${barColor}"></div></div>
+                  </td>
+                  <td class="text-[11px]">
+                    <div>${escapeHtml(sub.DC_LABEL || '—')}</div>
+                    ${sub.VLAN_ID ? `<div class="font-mono text-[10px] text-slate-500">VLAN ${escapeHtml(sub.VLAN_ID)}</div>` : ''}
+                  </td>
+                  <td>${ownerCell}</td>
+                  <td>${serviceStatusBadge(sub.STATUS)}</td>
+                  <td class="text-right whitespace-nowrap" onclick="event.stopPropagation()">
+                    <button type="button" class="btn-ghost !text-[11px] text-brand font-bold" onclick="inspectIpamSubnet('${escapeHtml(sub.SUBNET_ID)}')">Grid</button>
+                    ${canManage && !sub.CUSTOMER_ID && sub.RAW_CLIENT_NAME ? `<button type="button" class="btn-ghost !text-[11px] text-amber-700 font-bold" onclick="openIpamLinkModal('SUBNET','${escapeHtml(sub.SUBNET_ID)}')">Tautkan</button>` : ''}
+                    ${canManage ? `<button type="button" class="btn-ghost !text-[11px]" onclick="editIpamSubnet('${escapeHtml(sub.SUBNET_ID)}')">Edit</button><button type="button" class="btn-ghost !text-[11px] text-rose-600" onclick="deleteIpamSubnetAction('${escapeHtml(sub.SUBNET_ID)}','${escapeHtml(sub.CIDR)}')">Hapus</button>` : ''}
+                  </td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`
+      : '<div class="empty-state !py-10"><div class="font-display font-bold text-ink">Belum ada subnet terdaftar</div><div class="text-xs text-slate-400 mt-1">Klik <b>＋ Tambah Subnet</b>, <b>↻ Tarik IP dari CIS &amp; Switch</b>, atau buka tab <b>⇅ Import Database IP</b> untuk mengunggah database IP Anda.</div></div>';
+  }
+
+  // 2. Addresses Table
+  const addrs = data.addresses || [];
+  setTxt('ipamAddressesCount', `Menampilkan ${addrs.length} dari ${data.totalFilteredAddresses || addrs.length} alamat IP`);
+  const addrEl = document.getElementById('ipamAddressesTable');
+  if (addrEl) {
+    addrEl.innerHTML = addrs.length
+      ? `<table>
+          <thead><tr><th>Alamat IP</th><th>Subnet / VRF</th><th>Nama di DB IP</th><th>Pelanggan CIS / Perangkat</th><th>POP / VLAN</th><th>Status &amp; Live</th><th class="text-right">Aksi</th></tr></thead>
+          <tbody>
+            ${addrs.map(a => {
+              const cisCell = a.CUSTOMER_ID
+                ? `<button type="button" class="font-bold text-brand hover:underline text-left" onclick="viewCustomerDetail('${escapeHtml(a.CUSTOMER_ID)}')">${escapeHtml(a.CUSTOMER_NAME || a.CUSTOMER_ID)}</button>
+                   <div class="mt-0.5 flex flex-wrap items-center gap-1">${serviceStatusBadge(a.CUSTOMER_STATUS)} ${a.IS_ZOMBIE ? '<span class="badge badge-red">Zombie</span>' : ''}</div>`
+                : (a.SWITCH_HOSTNAME
+                    ? `<span class="badge badge-purple">Switch</span> <b class="text-[11.5px]">${escapeHtml(a.SWITCH_HOSTNAME)}</b>`
+                    : `${ipamMatchBadgeHtml(a.MATCH_STATUS, a.MATCH_SCORE)}`);
+              return `
+                <tr>
+                  <td>
+                    <div class="font-mono font-extrabold text-[12px] text-ink">${a.IP_ADDRESS_MASKED ? '<span class="text-slate-400">Restricted</span>' : escapeHtml(a.IP_ADDRESS)}</div>
+                    <div class="text-[10px] text-slate-400">${escapeHtml(a.ASSIGNMENT_TYPE)}${a.HOSTNAME ? ' · ' + escapeHtml(a.HOSTNAME) : ''}</div>
+                  </td>
+                  <td class="text-[11px]">
+                    <div class="font-mono">${escapeHtml(a.SUBNET_CIDR || '—')}</div>
+                    <div class="text-[10px] text-slate-400">${escapeHtml(a.VRF)}</div>
+                  </td>
+                  <td class="text-[11.5px]">
+                    <div class="font-semibold text-slate-700">${escapeHtml(a.RAW_CLIENT_NAME || '—')}</div>
+                    ${a.DESCRIPTION ? `<div class="text-[10px] text-slate-400">${escapeHtml(a.DESCRIPTION)}</div>` : ''}
+                  </td>
+                  <td>${cisCell}</td>
+                  <td class="text-[11px]">${escapeHtml(a.DC_LABEL || '—')}${a.VLAN_ID ? `<div class="font-mono text-[10px] text-slate-500">VLAN ${escapeHtml(a.VLAN_ID)}</div>` : ''}</td>
+                  <td>
+                    <div>${serviceStatusBadge(a.STATUS)}</div>
+                    <div class="mt-0.5">${ipamLiveBadgeHtml(a.LIVE_STATUS, a.MAC_ADDRESS)}</div>
+                  </td>
+                  <td class="text-right whitespace-nowrap">
+                    ${canManage && !a.CUSTOMER_ID && a.ASSIGNMENT_TYPE !== 'Switch Mgmt' ? `<button type="button" class="btn-ghost !text-[11px] text-amber-700 font-bold" onclick="openIpamLinkModal('ADDRESS','${escapeHtml(a.IP_RECORD_ID)}')">Tautkan</button>` : ''}
+                    ${canManage ? `<button type="button" class="btn-ghost !text-[11px]" onclick="editIpamAddress('${escapeHtml(a.IP_RECORD_ID)}')">Edit</button><button type="button" class="btn-ghost !text-[11px] text-rose-600" onclick="deleteIpamAddressAction('${escapeHtml(a.IP_RECORD_ID)}','${escapeHtml(a.IP_ADDRESS)}')">Hapus</button>` : ''}
+                  </td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`
+      : '<div class="empty-state !py-8 text-xs">Belum ada alokasi IP yang sesuai filter.</div>';
+  }
+
+  // 3. Reconciliation Queue (Client DB IP <-> CIS)
+  const queue = data.reconciliationQueue || [];
+  const recEl = document.getElementById('ipamReconcileList');
+  if (recEl) {
+    recEl.innerHTML = queue.length
+      ? queue.map(item => `
+          <div class="rounded-xl border border-slate-200 p-3.5 bg-slate-50/50 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="badge ${item.recordType === 'SUBNET' ? 'badge-blue' : 'badge-gray'}">${item.recordType}</span>
+                <span class="font-mono font-extrabold text-[13px] text-ink">${escapeHtml(item.ipOrCidr)}</span>
+                <span class="text-[10.5px] text-slate-400">${escapeHtml(item.vrf)}${item.dcLabel ? ' · ' + escapeHtml(item.dcLabel) : ''}${item.vlanId ? ' · VLAN ' + escapeHtml(item.vlanId) : ''}</span>
+                ${ipamMatchBadgeHtml(item.matchStatus, item.matchScore)}
+              </div>
+              <div class="text-[12px]">Nama di Database IP: <b class="text-ink">${escapeHtml(item.rawClientName)}</b></div>
+              <div class="text-[11px] text-slate-500">${escapeHtml(item.matchNote || '')}</div>
+              ${item.candidates && item.candidates.length ? `
+                <div class="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span class="text-[10px] font-bold uppercase text-slate-400">Kandidat CIS:</span>
+                  ${item.candidates.map(c => `
+                    <button type="button" class="px-2 py-0.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100" onclick="quickLinkIpamCandidate('${escapeHtml(item.recordType)}','${escapeHtml(item.recordId)}','${escapeHtml(c.customerId)}')">
+                      ✓ Tautkan ke ${escapeHtml(c.customerName)} (${c.score}%)
+                    </button>`).join('')}
+                </div>` : ''}
+            </div>
+            <div class="flex flex-wrap gap-1.5 shrink-0">
+              ${canManage ? `<button type="button" class="btn-primary !py-1.5 !text-[11px]" onclick="openIpamLinkModal('${escapeHtml(item.recordType)}','${escapeHtml(item.recordId)}')">Pilih Pelanggan CIS…</button>` : ''}
+            </div>
+          </div>`).join('')
+      : '<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-4 text-[12px] text-emerald-700 font-semibold">✓ Semua nama client pada database IP sudah tertaut ke Master Pelanggan CIS atau berstatus Infrastruktur/Free.</div>';
+  }
+
+  // 4. Audit & Zombie IP
+  const audit = data.audit || {};
+  const zEl = document.getElementById('ipamAuditZombies');
+  if (zEl) {
+    const zombies = audit.zombies || [];
+    zEl.innerHTML = zombies.length
+      ? `<table>
+          <thead><tr><th>Tipe</th><th>IP / CIDR</th><th>VRF</th><th>Pelanggan CIS</th><th>Status CIS</th><th>Keterangan</th><th class="text-right">Aksi</th></tr></thead>
+          <tbody>
+            ${zombies.map(z => `
+              <tr>
+                <td><span class="badge ${z.recordType === 'SUBNET' ? 'badge-blue' : 'badge-gray'}">${z.recordType}</span></td>
+                <td class="font-mono font-bold text-rose-700">${escapeHtml(z.ipOrCidr)}</td>
+                <td class="text-[11px]">${escapeHtml(z.vrf)}</td>
+                <td><button type="button" class="font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(z.customerId)}')">${escapeHtml(z.customerName)}</button></td>
+                <td>${serviceStatusBadge(z.customerStatus)}</td>
+                <td class="text-[11px] text-slate-600">${escapeHtml(z.reason)}</td>
+                <td class="text-right whitespace-nowrap">
+                  ${canManage ? `<button type="button" class="btn-danger !py-1 !px-2.5 !text-[10.5px]" onclick="reclaimZombieIpamAction('${escapeHtml(z.recordType)}','${escapeHtml(z.recordId)}','${escapeHtml(z.ipOrCidr)}')">Lepas / Reclaim</button>` : '—'}
+                </td>
+              </tr>`).join('')}
+          </tbody>
+        </table>`
+      : '<div class="p-4 text-[12px] text-emerald-700">✓ Tidak ada Zombie IP yang terikat ke pelanggan Churn/Terminate/Inactive.</div>';
+  }
+
+  const confEl = document.getElementById('ipamAuditConflicts');
+  if (confEl) {
+    const conflicts = audit.conflicts || [];
+    confEl.innerHTML = conflicts.length
+      ? `<div class="space-y-2">${conflicts.map(c => `
+          <div class="rounded-lg border border-rose-200 bg-rose-50/70 p-2.5 text-[11.5px]">
+            <div class="font-mono font-bold text-rose-700">${escapeHtml(c.ipOrCidr)} <span class="text-slate-500 font-normal">(${escapeHtml(c.vrf)})</span></div>
+            <div class="text-slate-700">${escapeHtml(c.label || '—')} · ${escapeHtml(c.reason)}</div>
+          </div>`).join('')}</div>`
+      : '<div class="text-[12px] text-emerald-700">✓ Tidak ada konflik atau duplikat IP terdeteksi.</div>';
+  }
+
+  const huEl = document.getElementById('ipamAuditHighUtil');
+  if (huEl) {
+    const hu = audit.highUtilSubnets || [];
+    huEl.innerHTML = hu.length
+      ? `<div class="space-y-2">${hu.map(h => `
+          <div class="rounded-lg border border-amber-200 bg-amber-50/70 p-2.5 flex items-center justify-between gap-2 text-[11.5px]">
+            <div>
+              <div class="font-mono font-bold text-ink">${escapeHtml(h.cidr)} <span class="badge badge-yellow ml-1">${h.utilizationPct}%</span></div>
+              <div class="text-slate-600 text-[10.5px]">${escapeHtml(h.subnetName || h.vrf)} · Sisa ${h.freeCount} alamat</div>
+            </div>
+            <button type="button" class="btn-ghost !text-[11px] font-bold text-brand" onclick="switchIpamTab('subnets'); inspectIpamSubnet('${escapeHtml(h.subnetId)}')">Buka Grid →</button>
+          </div>`).join('')}</div>`
+      : '<div class="text-[12px] text-emerald-700">✓ Semua subnet masih di bawah ambang utilisasi 80%.</div>';
+  }
+
+  const liveEl = document.getElementById('ipamAuditLive');
+  if (liveEl) {
+    const liveItems = audit.liveAudit || [];
+    liveEl.innerHTML = liveItems.length
+      ? `<div class="space-y-2">${liveItems.map(l => `
+          <div class="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+            <div>
+              <span class="font-mono font-bold text-ink">${escapeHtml(l.ipAddress)}</span>
+              ${l.macAddress ? `<span class="font-mono text-[10.5px] text-slate-500 ml-1.5">MAC ${escapeHtml(l.macAddress)}</span>` : ''}
+              <div class="text-[10.5px] text-slate-600">${escapeHtml(l.reason)}</div>
+            </div>
+            ${canManage ? `<button type="button" class="btn-secondary !py-1 !text-[10.5px]" onclick="openIpamLinkModal('ADDRESS','${escapeHtml(l.recordId)}')">Tautkan ke Pelanggan</button>` : ''}
+          </div>`).join('')}</div>`
+      : '<div class="text-[12px] text-slate-500">Belum ada temuan IP tak tercatat dari Ping/SNMP ARP scan. Buka detail subnet lalu klik <b>📡 Scan Live</b> untuk memeriksa jaringan on-premise.</div>';
+  }
+}
+
+async function inspectIpamSubnet(subnetId, silent = false) {
+  if (!subnetId) return;
+  state.ipamSelectedSubnetId = subnetId;
+  try {
+    const detail = await apiCall('apiGetIpamSubnetDetail', subnetId);
+    state.ipamSelectedDetail = detail;
+    renderIpamSubnetInspector(detail);
+    const box = document.getElementById('ipamSubnetInspector');
+    if (box) {
+      box.classList.remove('hidden');
+      if (!silent) box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function closeIpamInspector() {
+  state.ipamSelectedSubnetId = '';
+  state.ipamSelectedDetail = null;
+  const box = document.getElementById('ipamSubnetInspector');
+  if (box) box.classList.add('hidden');
+}
+
+function renderIpamSubnetInspector(detail) {
+  const sub = detail.subnet || {};
+  const parsed = sub.PARSED || {};
+  const util = sub.UTIL || {};
+  const canManage = !!state.permissions['ipam:manage'];
+
+  const titleEl = document.getElementById('ipamInspectorTitle');
+  if (titleEl) titleEl.textContent = `${sub.CIDR} — ${sub.SUBNET_NAME || sub.VRF}`;
+  const metaEl = document.getElementById('ipamInspectorMeta');
+  if (metaEl) {
+    metaEl.innerHTML = [
+      `<b>VRF:</b> ${escapeHtml(sub.VRF)}`,
+      `<b>Role:</b> ${escapeHtml(sub.ROLE)}`,
+      parsed.firstUsable ? `<b>Usable:</b> <span class="font-mono">${escapeHtml(parsed.firstUsable)} – ${escapeHtml(parsed.lastUsable)}</span> (${util.usableHosts || 0} host)` : '',
+      sub.GATEWAY ? `<b>GW:</b> <span class="font-mono">${escapeHtml(sub.GATEWAY)}</span>` : '',
+      sub.DC_LABEL ? `<b>POP:</b> ${escapeHtml(sub.DC_LABEL)}` : '',
+      sub.VLAN_ID ? `<b>VLAN:</b> ${escapeHtml(sub.VLAN_ID)}` : '',
+      `<b>Utilisasi:</b> ${util.utilizationPct || 0}%`
+    ].filter(Boolean).join(' · ');
+  }
+
+  // Free block carve chips
+  const fbEl = document.getElementById('ipamInspectorFreeBlocks');
+  if (fbEl) {
+    const fb = detail.freeBlocks || {};
+    const keys = Object.keys(fb).filter(k => (fb[k] || []).length > 0);
+    if (keys.length && canManage) {
+      fbEl.innerHTML = `
+        <div class="rounded-xl bg-emerald-50/70 border border-emerald-200 p-3 space-y-2">
+          <div class="text-[11px] font-bold text-emerald-700">⚡ Cari &amp; Alokasikan Blok Kosong Berikutnya (Auto-Carve CIDR)</div>
+          <div class="flex flex-wrap gap-2">
+            ${keys.map(k => {
+              const first = fb[k][0];
+              return `<button type="button" class="px-2.5 py-1 rounded-lg bg-white border border-emerald-300 text-[11px] font-mono font-bold text-emerald-700 hover:bg-emerald-100" onclick="openCarveFreeSubnetModal('${escapeHtml(first.cidr)}', '${escapeHtml(sub.SUBNET_ID)}')" title="Sisa ${fb[k].length}+ blok ${k} kosong">
+                ＋ ${escapeHtml(first.cidr)} <span class="font-sans font-normal text-slate-500">(${k} kosong)</span>
+              </button>`;
+            }).join('')}
+          </div>
+        </div>`;
+    } else {
+      fbEl.innerHTML = '';
+    }
+  }
+
+  // Visual IP Grid
+  const gridEl = document.getElementById('ipamInspectorGrid');
+  if (gridEl) {
+    const cells = detail.gridCells || [];
+    if (cells.length) {
+      gridEl.innerHTML = `<div class="ipam-grid ${detail.gridMode === 'blocks24' ? 'blocks24' : ''}">
+        ${cells.map(c => {
+          const tip = [c.ip, c.label || (c.state === 'free' ? 'Kosong — klik untuk alokasi' : c.state), c.liveStatus ? 'Live: ' + c.liveStatus : '', c.macAddress ? 'MAC: ' + c.macAddress : ''].filter(Boolean).join('\n');
+          const clickAttr = (c.state === 'network' || c.state === 'broadcast')
+            ? ''
+            : (detail.gridMode === 'blocks24'
+                ? (c.childSubnetId ? `onclick="inspectIpamSubnet('${escapeHtml(c.childSubnetId)}')"` : `onclick="openCarveFreeSubnetModal('${escapeHtml(c.ip)}', '${escapeHtml(sub.SUBNET_ID)}')"`)
+                : `onclick="onIpamGridCellClick('${escapeHtml(c.ip)}','${escapeHtml(c.recordId || '')}','${escapeHtml(c.childSubnetId || '')}')"`);
+          const liveDot = c.liveStatus === 'Online' ? '<span style="position:absolute;top:2px;right:3px;width:5px;height:5px;border-radius:99px;background:#10B981"></span>' : '';
+          return `<div class="ipam-cell ${escapeHtml(c.state)}" title="${escapeHtml(tip)}" ${clickAttr}>${liveDot}${escapeHtml(c.shortLabel)}</div>`;
+        }).join('')}
+      </div>`;
+    } else {
+      gridEl.innerHTML = '<div class="text-[11.5px] text-slate-500 rounded-lg bg-slate-50 p-3">Prefix terlalu besar untuk grid per-host atau bertipe IPv6. Gunakan daftar Sub-Blok atau tombol <b>Auto-Carve</b> di atas untuk memecah ke subnet <code>/24</code>–<code>/30</code>.</div>';
+    }
+  }
+
+  // Child Subnets list
+  const chEl = document.getElementById('ipamInspectorChildren');
+  if (chEl) {
+    const children = detail.children || [];
+    chEl.innerHTML = children.length
+      ? `<div class="font-display font-bold text-[12.5px] mt-2">Sub-Blok Anak (${children.length})</div>
+         <div class="flex flex-wrap gap-2">${children.map(ch => `
+           <button type="button" class="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:border-brand text-left text-[11px]" onclick="inspectIpamSubnet('${escapeHtml(ch.SUBNET_ID)}')">
+             <span class="font-mono font-bold text-ink">${escapeHtml(ch.CIDR)}</span>
+             <span class="text-slate-500 ml-1">${escapeHtml(ch.CUSTOMER_NAME || ch.RAW_CLIENT_NAME || ch.SUBNET_NAME || '')}</span>
+           </button>`).join('')}</div>`
+      : '';
+  }
+
+  // Host addresses inside this subnet
+  const adEl = document.getElementById('ipamInspectorAddrs');
+  if (adEl) {
+    const addrs = detail.addresses || [];
+    adEl.innerHTML = addrs.length
+      ? `<div class="font-display font-bold text-[12.5px] mt-2">Alokasi IP di Dalam ${escapeHtml(sub.CIDR)} (${addrs.length})</div>
+         <div class="table-wrap border border-slate-200 rounded-xl">
+           <table>
+             <thead><tr><th>IP</th><th>Pelanggan CIS / Client DB</th><th>Tipe &amp; Hostname</th><th>Status &amp; Live</th><th class="text-right">Aksi</th></tr></thead>
+             <tbody>
+               ${addrs.map(a => `
+                 <tr>
+                   <td class="font-mono font-bold">${escapeHtml(a.IP_ADDRESS)}</td>
+                   <td class="text-[11.5px]">${a.CUSTOMER_ID ? `<button type="button" class="font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(a.CUSTOMER_ID)}')">${escapeHtml(a.CUSTOMER_NAME)}</button>` : escapeHtml(a.RAW_CLIENT_NAME || '—')}</td>
+                   <td class="text-[11px]">${escapeHtml(a.ASSIGNMENT_TYPE)}${a.HOSTNAME ? ' · ' + escapeHtml(a.HOSTNAME) : ''}</td>
+                   <td>${serviceStatusBadge(a.STATUS)} ${ipamLiveBadgeHtml(a.LIVE_STATUS, a.MAC_ADDRESS)}</td>
+                   <td class="text-right">${canManage ? `<button type="button" class="btn-ghost !text-[11px]" onclick="editIpamAddress('${escapeHtml(a.IP_RECORD_ID)}')">Edit</button>` : '—'}</td>
+                 </tr>`).join('')}
+             </tbody>
+           </table>
+         </div>`
+      : '';
+  }
+}
+
+function onIpamGridCellClick(ipStr, recordId, childSubnetId) {
+  if (childSubnetId) {
+    inspectIpamSubnet(childSubnetId);
+    return;
+  }
+  if (recordId) {
+    if (state.permissions['ipam:manage']) editIpamAddress(recordId);
+    return;
+  }
+  if (!state.permissions['ipam:manage']) return;
+  const sub = state.ipamSelectedDetail?.subnet || {};
+  openIpamAddressModal({
+    ipAddress: ipStr,
+    subnetId: sub.SUBNET_ID || '',
+    vrf: sub.VRF || 'Global Public',
+    dcId: sub.DC_ID || '',
+    vlanId: sub.VLAN_ID || ''
+  });
+}
+
+function openCarveFreeSubnetModal(cidr, parentSubnetId) {
+  const parent = (state.ipamData?.subnets || []).find(s => s.SUBNET_ID === parentSubnetId) || state.ipamSelectedDetail?.subnet || {};
+  openIpamSubnetModal({
+    cidr,
+    vrf: parent.VRF || 'Global Public',
+    role: 'Customer Static',
+    dcId: parent.DC_ID || '',
+    vlanId: parent.VLAN_ID || ''
+  });
+}
+
+function openIpamAddressForSelectedSubnet() {
+  const sub = state.ipamSelectedDetail?.subnet || {};
+  openIpamAddressModal({
+    subnetId: sub.SUBNET_ID || '',
+    vrf: sub.VRF || 'Global Public',
+    dcId: sub.DC_ID || '',
+    vlanId: sub.VLAN_ID || ''
+  });
+}
+
+function openIpamAddressModalForDetail() {
+  const cust = state.detailData?.customer;
+  if (!cust) return;
+  const openWithCust = () => {
+    openIpamAddressModal({
+      customerId: cust.CUSTOMER_ID,
+      rawClientName: cust.CUSTOMER_NAME
+    });
+  };
+  if (!state.ipamData) {
+    apiCall('apiGetIpamOverview', {}).then(d => {
+      state.ipamData = d;
+      populateIpamFiltersAndDropdowns(d);
+      openWithCust();
+    }).catch(err => showToast(err.message, 'error'));
+  } else {
+    openWithCust();
+  }
+}
+
+function openIpamSubnetModal(prefill = null) {
+  const p = prefill || {};
+  document.getElementById('ipSubId').value = p.SUBNET_ID || '';
+  document.getElementById('ipSubTitle').textContent = p.SUBNET_ID ? `Edit Subnet ${p.CIDR}` : (p.cidr ? `Alokasi Sub-Blok ${p.cidr}` : 'Tambah Subnet Baru');
+  document.getElementById('ipSubCidr').value = p.CIDR || p.cidr || '';
+  document.getElementById('ipSubName').value = p.SUBNET_NAME || '';
+  document.getElementById('ipSubVrf').value = p.VRF || p.vrf || 'Global Public';
+  document.getElementById('ipSubRole').value = p.ROLE || p.role || 'POP Pool';
+  document.getElementById('ipSubStatus').value = p.STATUS || 'Active';
+  document.getElementById('ipSubDc').value = p.DC_ID || p.dcId || '';
+  document.getElementById('ipSubVlan').value = p.VLAN_ID || p.vlanId || '';
+  document.getElementById('ipSubGateway').value = p.GATEWAY || '';
+  document.getElementById('ipSubCustomerId').value = p.CUSTOMER_ID || p.customerId || '';
+  document.getElementById('ipSubRawClient').value = p.RAW_CLIENT_NAME || p.rawClientName || '';
+  document.getElementById('ipSubNotes').value = p.NOTES || '';
+  openModal('ipamSubnetModal');
+}
+
+function editIpamSubnet(subnetId) {
+  const sub = (state.ipamData?.subnets || []).find(s => s.SUBNET_ID === subnetId);
+  if (sub) openIpamSubnetModal(sub);
+}
+
+async function submitIpamSubnet(e) {
+  e.preventDefault();
+  setBtnLoading('btnSaveIpamSubnet', true, 'Menyimpan...');
+  try {
+    const res = await apiCall('apiSaveIpamSubnet', {
+      subnetId: valueOf('ipSubId'),
+      cidr: valueOf('ipSubCidr'),
+      subnetName: valueOf('ipSubName'),
+      vrf: valueOf('ipSubVrf'),
+      role: valueOf('ipSubRole'),
+      status: valueOf('ipSubStatus'),
+      dcId: valueOf('ipSubDc'),
+      vlanId: valueOf('ipSubVlan'),
+      gateway: valueOf('ipSubGateway'),
+      customerId: valueOf('ipSubCustomerId'),
+      rawClientName: valueOf('ipSubRawClient'),
+      notes: valueOf('ipSubNotes')
+    });
+    closeModal('ipamSubnetModal');
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveIpamSubnet', false, 'Simpan Subnet');
+  }
+}
+
+async function deleteIpamSubnetAction(subnetId, cidrLabel) {
+  const ok = await showConfirm({
+    title: `Hapus Subnet ${cidrLabel}?`,
+    message: 'Subnet akan dihapus dari daftar aktif. Sub-blok anak atau alamat IP di dalamnya akan tetap tersimpan dan dilepas ke parent di atasnya.',
+    confirmText: 'Hapus Subnet',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiDeleteIpamSubnet', subnetId);
+    showToast(res.message);
+    if (state.ipamSelectedSubnetId === subnetId) closeIpamInspector();
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function openIpamAddressModal(prefill = null) {
+  const p = prefill || {};
+  document.getElementById('ipAddrId').value = p.IP_RECORD_ID || '';
+  document.getElementById('ipAddrTitle').textContent = p.IP_RECORD_ID ? `Edit Alokasi ${p.IP_ADDRESS}` : 'Alokasi Alamat IP';
+  document.getElementById('ipAddrIp').value = p.IP_ADDRESS || p.ipAddress || '';
+  document.getElementById('ipAddrSubnetId').value = p.SUBNET_ID || p.subnetId || '';
+  document.getElementById('ipAddrVrf').value = p.VRF || p.vrf || 'Global Public';
+  document.getElementById('ipAddrType').value = p.ASSIGNMENT_TYPE || 'Customer';
+  document.getElementById('ipAddrStatus').value = p.STATUS || 'Active';
+  document.getElementById('ipAddrHostname').value = p.HOSTNAME || '';
+  document.getElementById('ipAddrCustomerId').value = p.CUSTOMER_ID || p.customerId || '';
+  document.getElementById('ipAddrRawClient').value = p.RAW_CLIENT_NAME || p.rawClientName || '';
+  document.getElementById('ipAddrDc').value = p.DC_ID || p.dcId || '';
+  document.getElementById('ipAddrVlan').value = p.VLAN_ID || p.vlanId || '';
+  document.getElementById('ipAddrMac').value = p.MAC_ADDRESS || '';
+  document.getElementById('ipAddrDesc').value = p.DESCRIPTION || '';
+  document.getElementById('ipAddrNotes').value = p.NOTES || '';
+  openModal('ipamAddressModal');
+}
+
+function editIpamAddress(ipRecordId) {
+  const addr = (state.ipamData?.addresses || []).find(a => a.IP_RECORD_ID === ipRecordId) ||
+    (state.ipamSelectedDetail?.addresses || []).find(a => a.IP_RECORD_ID === ipRecordId);
+  if (addr) openIpamAddressModal(addr);
+}
+
+async function submitIpamAddress(e) {
+  e.preventDefault();
+  setBtnLoading('btnSaveIpamAddress', true, 'Menyimpan...');
+  try {
+    const res = await apiCall('apiSaveIpamAddress', {
+      ipRecordId: valueOf('ipAddrId'),
+      ipAddress: valueOf('ipAddrIp'),
+      subnetId: valueOf('ipAddrSubnetId'),
+      vrf: valueOf('ipAddrVrf'),
+      assignmentType: valueOf('ipAddrType'),
+      status: valueOf('ipAddrStatus'),
+      hostname: valueOf('ipAddrHostname'),
+      customerId: valueOf('ipAddrCustomerId'),
+      rawClientName: valueOf('ipAddrRawClient'),
+      dcId: valueOf('ipAddrDc'),
+      vlanId: valueOf('ipAddrVlan'),
+      macAddress: valueOf('ipAddrMac'),
+      description: valueOf('ipAddrDesc'),
+      notes: valueOf('ipAddrNotes')
+    });
+    closeModal('ipamAddressModal');
+    showToast(res.message);
+    if (state.currentView === 'customer-detail' && state.detailData?.customer) {
+      viewCustomerDetail(state.detailData.customer.CUSTOMER_ID);
+    } else {
+      await loadIpamView();
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveIpamAddress', false, 'Simpan Alokasi IP');
+  }
+}
+
+async function deleteIpamAddressAction(ipRecordId, ipLabel) {
+  const ok = await showConfirm({
+    title: `Hapus Alokasi IP ${ipLabel}?`,
+    message: 'Alamat IP ini akan dilepas dan ditandai terhapus dari tabel IPAM.',
+    confirmText: 'Hapus IP',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiDeleteIpamAddress', ipRecordId);
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function openIpamLinkModal(recordType, recordId) {
+  const qItem = (state.ipamData?.reconciliationQueue || []).find(x => x.recordType === recordType && x.recordId === recordId);
+  const rawObj = recordType === 'SUBNET'
+    ? (state.ipamData?.subnets || []).find(s => s.SUBNET_ID === recordId)
+    : (state.ipamData?.addresses || []).find(a => a.IP_RECORD_ID === recordId);
+
+  const ipLabel = qItem ? qItem.ipOrCidr : (rawObj ? (rawObj.CIDR || rawObj.IP_ADDRESS) : recordId);
+  const rawName = qItem ? qItem.rawClientName : (rawObj ? rawObj.RAW_CLIENT_NAME : '');
+  const matchNote = qItem ? qItem.matchNote : (rawObj ? rawObj.MATCH_NOTE : '');
+  const candidates = qItem ? (qItem.candidates || []) : [];
+
+  document.getElementById('ipLinkRecType').value = recordType;
+  document.getElementById('ipLinkRecId').value = recordId;
+  document.getElementById('ipLinkHeaderLabel').textContent = `Tautkan ${ipLabel} ke Pelanggan CIS`;
+  document.getElementById('ipLinkRawClient').textContent = rawName || '(Tanpa nama client)';
+  document.getElementById('ipLinkMatchInfo').textContent = matchNote || 'Pilih pelanggan CIS yang sesuai atau buat pelanggan baru.';
+  document.getElementById('ipLinkCustomerId').value = (candidates[0] && candidates[0].customerId) || '';
+  document.getElementById('ipLinkApplySameRaw').checked = true;
+  document.getElementById('ipLinkSyncToCustomer').checked = true;
+
+  const candBox = document.getElementById('ipLinkCandidatesBox');
+  if (candBox) {
+    candBox.innerHTML = candidates.length
+      ? `<div class="text-[10.5px] font-bold text-slate-500">Saran Otomatis Terdekat:</div>
+         <div class="flex flex-wrap gap-1.5">${candidates.map(c => `
+           <button type="button" class="px-2 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-[11px] font-bold hover:bg-emerald-100" onclick="document.getElementById('ipLinkCustomerId').value='${escapeHtml(c.customerId)}'">
+             ${escapeHtml(c.customerName)} (${c.score}%)
+           </button>`).join('')}</div>`
+      : '';
+  }
+  openModal('ipamLinkModal');
+}
+
+async function quickLinkIpamCandidate(recordType, recordId, customerId) {
+  try {
+    const res = await apiCall('apiLinkIpamToCustomer', {
+      recordType, recordId, customerId, action: 'link', applyToSameRawName: true, syncToCustomer: true
+    });
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function submitIpamLink(e) {
+  e.preventDefault();
+  const customerId = valueOf('ipLinkCustomerId');
+  if (!customerId) {
+    showToast('Pilih pelanggan CIS terlebih dahulu.', 'error');
+    return;
+  }
+  setBtnLoading('btnSaveIpamLink', true, 'Menautkan...');
+  try {
+    const res = await apiCall('apiLinkIpamToCustomer', {
+      recordType: valueOf('ipLinkRecType'),
+      recordId: valueOf('ipLinkRecId'),
+      customerId,
+      action: 'link',
+      applyToSameRawName: !!document.getElementById('ipLinkApplySameRaw')?.checked,
+      syncToCustomer: !!document.getElementById('ipLinkSyncToCustomer')?.checked
+    });
+    closeModal('ipamLinkModal');
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveIpamLink', false, 'Tautkan ✓');
+  }
+}
+
+async function ipamCreateCustomerAndLinkAction() {
+  const rawName = (document.getElementById('ipLinkRawClient')?.textContent || '').trim();
+  if (!rawName || rawName === '(Tanpa nama client)') {
+    showToast('Nama client kosong, tidak bisa membuat pelanggan otomatis.', 'error');
+    return;
+  }
+  setBtnLoading('btnIpamCreateAndLink', true, 'Membuat...');
+  try {
+    const res = await apiCall('apiLinkIpamToCustomer', {
+      recordType: valueOf('ipLinkRecType'),
+      recordId: valueOf('ipLinkRecId'),
+      action: 'create_and_link',
+      customerName: rawName,
+      applyToSameRawName: !!document.getElementById('ipLinkApplySameRaw')?.checked
+    });
+    closeModal('ipamLinkModal');
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpamCreateAndLink', false, '＋ Buat Pelanggan Baru');
+  }
+}
+
+async function ipamMarkInfraAction() {
+  setBtnLoading('btnIpamMarkInfra', true, 'Menyimpan...');
+  try {
+    const res = await apiCall('apiLinkIpamToCustomer', {
+      recordType: valueOf('ipLinkRecType'),
+      recordId: valueOf('ipLinkRecId'),
+      action: 'mark_infra'
+    });
+    closeModal('ipamLinkModal');
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpamMarkInfra', false, 'Tandai Infrastruktur');
+  }
+}
+
+async function reclaimZombieIpamAction(recordType, recordId, ipLabel) {
+  const ok = await showConfirm({
+    title: `Reclaim / Lepas ${ipLabel}?`,
+    message: 'Tautan pelanggan non-aktif akan dilepas agar blok IP ini bisa dialokasikan kembali ke pelanggan baru.',
+    confirmText: 'Lepas Tautan',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiLinkIpamToCustomer', { recordType, recordId, action: 'unlink' });
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function reconcileIpamClientsAction() {
+  setBtnLoading('btnIpamAutoReconcile', true, 'Mencocokkan...');
+  try {
+    const res = await apiCall('apiReconcileIpamClients');
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpamAutoReconcile', false, '⚡ Auto-Cocokkan Ulang dengan CIS');
+  }
+}
+
+async function syncIpamFromCisAction() {
+  setBtnLoading('btnIpamSyncCis', true, 'Menarik IP...');
+  try {
+    const res = await apiCall('apiSyncIpamFromCis');
+    showToast(res.message);
+    await loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpamSyncCis', false, '↻ Tarik IP dari CIS & Switch');
+  }
+}
+
+async function triggerIpamSubnetScanAction() {
+  if (!state.ipamSelectedSubnetId) return;
+  setBtnLoading('btnIpamScanSubnet', true, 'Memindai Ping & ARP...');
+  try {
+    const res = await apiCall('apiTriggerIpamSubnetScan', state.ipamSelectedSubnetId, 'both');
+    showToast(res.message, res.success ? 'success' : 'warning');
+    if (res.success) {
+      await loadIpamView();
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpamScanSubnet', false, '📡 Scan Live (Ping & ARP)');
+  }
+}
+
+async function runIpamLookup() {
+  const q = valueOf('ipamLookupInput');
+  const box = document.getElementById('ipamLookupResult');
+  if (!q) {
+    clearIpamLookup();
+    return;
+  }
+  setBtnLoading('btnIpamLookup', true, 'Mencari...');
+  try {
+    const res = await apiCall('apiLookupIpam', q);
+    const total = (res.exactAddresses || []).length + (res.containingSubnets || []).length + (res.matchedSubnets || []).length;
+    if (!box) return;
+    box.classList.remove('hidden');
+    if (!total) {
+      box.innerHTML = `<div class="text-[12px] text-slate-500">Tidak ditemukan subnet atau alokasi IP yang cocok untuk <code>${escapeHtml(q)}</code>.</div>`;
+      return;
+    }
+    const renderCustCtx = ctx => {
+      if (!ctx) return '<span class="text-slate-400">Belum tertaut ke pelanggan CIS</span>';
+      const connBadges = (ctx.connections || []).map(c =>
+        `<span class="badge badge-gray !text-[9.5px] font-mono">${escapeHtml(c.dcCode)} · ${escapeHtml(c.switchHostname)}:${escapeHtml(c.portName)} (VLAN ${escapeHtml(c.vlanId || '-')})</span>`
+      ).join(' ');
+      return `
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button type="button" class="font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(ctx.customerId)}')">${escapeHtml(ctx.customerName)}</button>
+          ${serviceStatusBadge(ctx.customerStatus)}
+          <span class="text-[10.5px] text-slate-500">${escapeHtml(ctx.customerType || '')} ${ctx.city ? '· ' + escapeHtml(ctx.city) : ''}</span>
+        </div>
+        ${connBadges ? `<div class="flex flex-wrap gap-1 mt-1">${connBadges}</div>` : ''}`;
+    };
+
+    const parts = [];
+    if (res.exactAddresses.length) {
+      parts.push(`<div class="space-y-1.5"><div class="text-[10.5px] font-bold uppercase text-slate-400">Host IP Cocok (${res.exactAddresses.length})</div>
+        ${res.exactAddresses.map(a => `
+          <div class="rounded-lg bg-white border border-slate-200 p-2.5 flex flex-wrap items-start justify-between gap-2 text-[11.5px]">
+            <div>
+              <div class="font-mono font-extrabold text-ink">${escapeHtml(a.IP_ADDRESS)} <span class="badge badge-gray ml-1">${escapeHtml(a.VRF)}</span> ${serviceStatusBadge(a.STATUS)}</div>
+              <div class="mt-1">${renderCustCtx(a.CUSTOMER_CONTEXT)}</div>
+              ${a.RAW_CLIENT_NAME && !a.CUSTOMER_CONTEXT ? `<div class="text-[11px] text-slate-600 mt-0.5">Nama DB IP: <b>${escapeHtml(a.RAW_CLIENT_NAME)}</b></div>` : ''}
+            </div>
+            ${a.SUBNET_ID ? `<button type="button" class="btn-ghost !text-[11px] text-brand font-bold" onclick="switchIpamTab('subnets'); inspectIpamSubnet('${escapeHtml(a.SUBNET_ID)}')">Buka Grid →</button>` : ''}
+          </div>`).join('')}</div>`);
+    }
+    const subMatches = [...(res.containingSubnets || []), ...(res.matchedSubnets || [])];
+    if (subMatches.length) {
+      parts.push(`<div class="space-y-1.5"><div class="text-[10.5px] font-bold uppercase text-slate-400">Subnet Menaungi / Cocok (${subMatches.length})</div>
+        ${subMatches.map(s => `
+          <div class="rounded-lg bg-white border border-slate-200 p-2.5 flex flex-wrap items-start justify-between gap-2 text-[11.5px]">
+            <div>
+              <div class="font-mono font-extrabold text-ink">${escapeHtml(s.CIDR)} <span class="text-slate-500 font-sans font-normal">— ${escapeHtml(s.SUBNET_NAME || '')}</span> <span class="badge badge-blue ml-1">${escapeHtml(s.VRF)}</span></div>
+              <div class="mt-1">${renderCustCtx(s.CUSTOMER_CONTEXT)}</div>
+            </div>
+            <button type="button" class="btn-ghost !text-[11px] text-brand font-bold" onclick="switchIpamTab('subnets'); inspectIpamSubnet('${escapeHtml(s.SUBNET_ID)}')">Buka Grid →</button>
+          </div>`).join('')}</div>`);
+    }
+    box.innerHTML = `<div class="space-y-3">${parts.join('')}</div>`;
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpamLookup', false, '🔍 Lookup IP');
+  }
+}
+
+function clearIpamLookup() {
+  const inp = document.getElementById('ipamLookupInput');
+  if (inp) inp.value = '';
+  const box = document.getElementById('ipamLookupResult');
+  if (box) { box.innerHTML = ''; box.classList.add('hidden'); }
+}
+
+function downloadIpamTemplateAction() {
+  downloadImportTemplateXlsx('btnDownloadIpamTemplate', 'ipam');
+}
+
+function exportIpamExcelAction() {
+  exportFocusedExcel('ipam', 'btnIpamExportXlsx');
+}
+
+function handleIpamFileUpload(ev) {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  const nameLower = String(file.name || '').toLowerCase();
+  if (nameLower.endsWith('.xlsx')) {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = String(reader.result || '');
+      const b64 = dataUrl.includes(',') ? dataUrl.split(',')[1] : dataUrl;
+      state.pendingIpamXlsx = { filename: file.name, base64: b64 };
+      const chip = document.getElementById('ipamXlsxChip');
+      const fn = document.getElementById('ipamXlsxFileName');
+      if (fn) fn.textContent = file.name;
+      if (chip) chip.classList.remove('hidden');
+      showToast(`File Excel '${file.name}' siap dipreview.`);
+    };
+    reader.readAsDataURL(file);
+  } else {
+    state.pendingIpamXlsx = null;
+    const chip = document.getElementById('ipamXlsxChip');
+    if (chip) chip.classList.add('hidden');
+    const reader = new FileReader();
+    reader.onload = () => {
+      const paste = document.getElementById('ipamImportPaste');
+      if (paste) paste.value = String(reader.result || '');
+      showToast(`File CSV '${file.name}' dimuat ke area preview.`);
+    };
+    reader.readAsText(file);
+  }
+}
+
+function clearIpamImportFile() {
+  state.pendingIpamXlsx = null;
+  const inp = document.getElementById('ipamFileInput');
+  if (inp) inp.value = '';
+  const chip = document.getElementById('ipamXlsxChip');
+  if (chip) chip.classList.add('hidden');
+  const commitBtn = document.getElementById('btnCommitIpamImport');
+  if (commitBtn) commitBtn.classList.add('hidden');
+}
+
+function buildIpamImportPayload() {
+  if (state.pendingIpamXlsx && state.pendingIpamXlsx.base64) {
+    return { xlsxBase64: state.pendingIpamXlsx.base64, filename: state.pendingIpamXlsx.filename };
+  }
+  const csvText = valueOf('ipamImportPaste');
+  if (!csvText) throw new Error('Unggah file Excel (.xlsx) / CSV atau tempel isi CSV terlebih dahulu.');
+  return { csvText };
+}
+
+async function previewIpamImportAction() {
+  setBtnLoading('btnPreviewIpamImport', true, 'Menganalisis & Cocokkan CIS...');
+  try {
+    const payload = buildIpamImportPayload();
+    const res = await apiCall('apiPreviewIpamImport', payload);
+    const box = document.getElementById('ipamImportPreviewBox');
+    const commitBtn = document.getElementById('btnCommitIpamImport');
+    if (box) {
+      box.classList.remove('hidden');
+      box.innerHTML = `
+        <div class="grid grid-cols-2 sm:grid-cols-6 gap-2 text-[11px]">
+          <div class="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div class="text-slate-400">Total Baris</div><div class="font-bold text-[15px] text-ink">${res.totalRows}</div></div>
+          <div class="rounded-lg bg-indigo-50 border border-indigo-200 p-2.5"><div class="text-indigo-700">Subnet / Host</div><div class="font-bold text-[15px] text-indigo-700">${res.subnetRows} / ${res.addressRows}</div></div>
+          <div class="rounded-lg bg-emerald-50 border border-emerald-200 p-2.5"><div class="text-emerald-700">Auto-Match CIS</div><div class="font-bold text-[15px] text-emerald-700">${res.matchedCount}</div></div>
+          <div class="rounded-lg bg-amber-50 border border-amber-200 p-2.5"><div class="text-amber-700">Perlu Konfirmasi</div><div class="font-bold text-[15px] text-amber-700">${res.reviewCount}</div></div>
+          <div class="rounded-lg bg-rose-50 border border-rose-200 p-2.5"><div class="text-rose-700">Belum di CIS</div><div class="font-bold text-[15px] text-rose-700">${res.unmatchedCount}</div></div>
+          <div class="rounded-lg bg-slate-50 border border-slate-200 p-2.5"><div class="text-slate-500">Infra / Invalid</div><div class="font-bold text-[15px]">${res.infraCount} / ${res.invalidCount}</div></div>
+        </div>
+        ${res.sheetsRead && res.sheetsRead.length ? `<div class="text-[11px] text-slate-500">Sheet terbaca: <b>${escapeHtml(res.sheetsRead.join(', '))}</b></div>` : ''}
+        <div class="table-wrap border border-slate-200 rounded-xl max-h-[340px] overflow-y-auto">
+          <table>
+            <thead><tr><th>#</th><th>Tipe</th><th>IP / CIDR</th><th>Nama di DB IP</th><th>Status Cocok CIS</th><th>Pelanggan CIS</th><th>Keterangan</th></tr></thead>
+            <tbody>
+              ${(res.rows || []).map(r => `
+                <tr>
+                  <td class="text-[10.5px] text-slate-400">${r.rowNumber}</td>
+                  <td><span class="badge ${r.recordType === 'SUBNET' ? 'badge-blue' : r.recordType === 'INVALID' ? 'badge-red' : 'badge-gray'}">${r.recordType}</span></td>
+                  <td class="font-mono font-bold text-[11.5px]">${escapeHtml(r.ipOrCidr)}</td>
+                  <td class="text-[11.5px]">${escapeHtml(r.rawClientName || '—')}</td>
+                  <td>${ipamMatchBadgeHtml(r.matchStatus, r.matchScore)}</td>
+                  <td class="text-[11.5px] font-semibold text-brand">${escapeHtml(r.customerName || '—')}</td>
+                  <td class="text-[10.5px] text-slate-500">${escapeHtml(r.matchNote || '')}</td>
+                </tr>`).join('')}
+            </tbody>
+          </table>
+        </div>`;
+    }
+    if (commitBtn) commitBtn.classList.toggle('hidden', (res.subnetRows + res.addressRows) === 0);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnPreviewIpamImport', false, '1. Preview & Cek Cocok CIS');
+  }
+}
+
+async function commitIpamImportAction() {
+  setBtnLoading('btnCommitIpamImport', true, 'Mengimpor...');
+  try {
+    const payload = buildIpamImportPayload();
+    const res = await apiCall('apiCommitIpamImport', payload, {
+      autoCreateParentSubnet: !!document.getElementById('ipamImportAutoParent')?.checked
+    });
+    showToast(res.message);
+    clearIpamImportFile();
+    const paste = document.getElementById('ipamImportPaste');
+    if (paste) paste.value = '';
+    const box = document.getElementById('ipamImportPreviewBox');
+    if (box) { box.innerHTML = ''; box.classList.add('hidden'); }
+    await loadIpamView();
+    if ((res.reviewCount || 0) + (res.unmatchedCount || 0) > 0) {
+      switchIpamTab('reconcile');
+    } else {
+      switchIpamTab('subnets');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnCommitIpamImport', false, '2. Import ke Database IPAM');
+  }
+}
 
 const EXCEL_ICON_SVG = '<svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="display:block;flex-shrink:0"><path d="M4 1.5h5.25L13.5 5.75V13a1.5 1.5 0 0 1-1.5 1.5H4A1.5 1.5 0 0 1 2.5 13V3A1.5 1.5 0 0 1 4 1.5z"/><path d="M9.25 1.5v4.25h4.25"/><path d="M2.5 8.5h11M2.5 11.5h11M6.5 8.5v6"/></svg>';
 
