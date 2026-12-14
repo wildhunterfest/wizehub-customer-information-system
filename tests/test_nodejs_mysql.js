@@ -47,16 +47,18 @@ function createMockMysqlPool() {
     if (!tables.has(tName)) tables.set(tName, new Map());
     if (schemaCols.has(tName)) return; // Mirror MySQL CREATE TABLE IF NOT EXISTS keeping legacy schema intact
     const cols = [];
+    const colTypes = {};
     let pk = null;
     for (const line of m[2].split(/\r?\n/)) {
       const pkM = line.match(/PRIMARY KEY\s*\(`([^`]+)`\)/i);
       if (pkM) { pk = pkM[1]; continue; }
-      const colM = line.trim().match(/^`([^`]+)`\s+/);
+      const colM = line.trim().match(/^`([^`]+)`\s+([A-Za-z]+)/);
       if (colM && !/^(?:PRIMARY|KEY|UNIQUE|INDEX|CONSTRAINT)\b/i.test(line.trim())) {
         cols.push(colM[1]);
+        colTypes[colM[1]] = colM[2].toLowerCase();
       }
     }
-    schemaCols.set(tName, { cols, pk: pk || cols[0] });
+    schemaCols.set(tName, { cols, colTypes, pk: pk || cols[0] });
   }
 
   function execQuery(sql, params = []) {
@@ -68,17 +70,22 @@ function createMockMysqlPool() {
       const out = [];
       for (const [tName, meta] of schemaCols.entries()) {
         for (const c of meta.cols) {
-          out.push({ TABLE_NAME: tName, COLUMN_NAME: c });
+          out.push({ TABLE_NAME: tName, COLUMN_NAME: c, DATA_TYPE: (meta.colTypes && meta.colTypes[c]) || 'varchar' });
         }
       }
       return [out, []];
     }
-    const altM = trimmed.match(/^ALTER TABLE\s+`([^`]+)`\s+ADD COLUMN\s+`([^`]+)`\s+/i);
+    const altM = trimmed.match(/^ALTER TABLE\s+`([^`]+)`\s+ADD COLUMN\s+`([^`]+)`\s+([A-Za-z]+)/i);
     if (altM) {
       const tName = altM[1];
       const cName = altM[2];
+      const cType = altM[3].toLowerCase();
       const meta = schemaCols.get(tName);
-      if (meta && !meta.cols.includes(cName)) meta.cols.push(cName);
+      if (meta && !meta.cols.includes(cName)) {
+        meta.cols.push(cName);
+        if (!meta.colTypes) meta.colTypes = {};
+        meta.colTypes[cName] = cType;
+      }
       return [{ affectedRows: 0 }, []];
     }
     if (/^CREATE TABLE/i.test(trimmed)) {
@@ -126,11 +133,22 @@ function createMockMysqlPool() {
       const rowsMap = tables.get(tName) || new Map();
       tables.set(tName, rowsMap);
       const pkCol = (schemaCols.get(tName) && schemaCols.get(tName).pk) || cols[0];
+      const colTypes = (schemaCols.get(tName) && schemaCols.get(tName).colTypes) || {};
       const rowCount = Math.floor(params.length / cols.length);
       for (let r = 0; r < rowCount; r++) {
         const obj = {};
         for (let c = 0; c < cols.length; c++) {
-          obj[cols[c]] = params[r * cols.length + c];
+          const val = params[r * cols.length + c];
+          const dt = colTypes[cols[c]];
+          if ((dt === 'datetime' || dt === 'timestamp') && val !== null && val !== undefined) {
+            if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(val))) {
+              throw new Error(`Incorrect datetime value: '${val}' for column '${tName}.${cols[c]}'`);
+            }
+          }
+          if (dt === 'tinyint' && val !== null && val !== undefined && typeof val !== 'number') {
+            throw new Error(`Incorrect integer value: '${val}' for column '${tName}.${cols[c]}'`);
+          }
+          obj[cols[c]] = val;
         }
         rowsMap.set(String(obj[pkCol]), obj);
       }
@@ -211,9 +229,9 @@ async function run() {
 
   console.log('3. Testing WizeHubRuntime + Mock MySQL Legacy Migration, Transactions, Seed Defaults & Restart Persistence...');
   const pool = createMockMysqlPool();
-  // Simulate an existing legacy database where USERS & MASTER_SWITCH existed BEFORE ROW_SEQ and SNMP_* columns were added
-  await pool.query('CREATE TABLE IF NOT EXISTS `USERS` (\n  `USER_ID` VARCHAR(64) NOT NULL,\n  `EMAIL` VARCHAR(191) NULL,\n  `NAME` VARCHAR(191) NULL,\n  `ROLE` VARCHAR(64) NULL,\n  `STATUS` VARCHAR(32) NULL,\n  PRIMARY KEY (`USER_ID`)\n)');
-  await pool.query('CREATE TABLE IF NOT EXISTS `MASTER_SWITCH` (\n  `SWITCH_ID` VARCHAR(64) NOT NULL,\n  `RACK_ID` VARCHAR(64) NULL,\n  `HOSTNAME` VARCHAR(191) NULL,\n  PRIMARY KEY (`SWITCH_ID`)\n)');
+  // Simulate an existing legacy database where USERS & MASTER_SWITCH had strict DATETIME/TINYINT columns and lacked ROW_SEQ / SNMP_*
+  await pool.query('CREATE TABLE IF NOT EXISTS `USERS` (\n  `USER_ID` VARCHAR(64) NOT NULL,\n  `EMAIL` VARCHAR(191) NULL,\n  `NAME` VARCHAR(191) NULL,\n  `ROLE` VARCHAR(64) NULL,\n  `STATUS` VARCHAR(32) NULL,\n  `LAST_LOGIN_AT` DATETIME NULL,\n  `CREATED_AT` DATETIME NULL,\n  `UPDATED_AT` DATETIME NULL,\n  PRIMARY KEY (`USER_ID`)\n)');
+  await pool.query('CREATE TABLE IF NOT EXISTS `MASTER_SWITCH` (\n  `SWITCH_ID` VARCHAR(64) NOT NULL,\n  `RACK_ID` VARCHAR(64) NULL,\n  `HOSTNAME` VARCHAR(191) NULL,\n  `SUPPORTS_HYBRID` TINYINT NULL,\n  PRIMARY KEY (`SWITCH_ID`)\n)');
   const runtime1 = new WizeHubRuntime(pool, { rootDir: ROOT });
   await runtime1.init({ migrate: true, includeLocalFiles: false });
 
