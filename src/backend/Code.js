@@ -103,6 +103,12 @@ function ensureDatabaseInitialized_() {
         needsSetup = true;
       }
     }
+    var settingsSheet = ss.getSheetByName(DB.SETTINGS);
+    var refSheet = ss.getSheetByName(DB.REF);
+    var valSheet = ss.getSheetByName(DB.VALIDATION_RULES);
+    if (!needsSetup && ((settingsSheet && settingsSheet.getLastRow() <= 1) || (refSheet && refSheet.getLastRow() <= 1) || (valSheet && valSheet.getLastRow() <= 1))) {
+      needsSetup = true;
+    }
   }
 
   if (needsSetup) {
@@ -339,10 +345,14 @@ function doPost(e) {
       return jsonResponse({ ok: false, error: "Payload JSON tidak valid." });
     }
     var action = clean_(body.action || (e && e.parameter && e.parameter.action) || "snmp_trap").toLowerCase();
+    var hdrSecret = clean_(body.secret || (e && e.parameter && e.parameter.secret) || "");
+    if (action === "snmp_poll") {
+      var pollRes = apiIngestSnmpPollSnapshot_(body, hdrSecret);
+      return jsonResponse({ ok: true, result: pollRes });
+    }
     if (action !== "snmp_trap") {
       return jsonResponse({ ok: false, error: "Aksi webhook tidak didukung: " + action });
     }
-    var hdrSecret = clean_(body.secret || (e && e.parameter && e.parameter.secret) || "");
     var result = apiReceiveSnmpTrapWebhook_(body, hdrSecret);
     return jsonResponse({ ok: true, result: result });
   } catch (err) {

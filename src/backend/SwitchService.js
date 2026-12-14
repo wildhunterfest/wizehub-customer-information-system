@@ -176,7 +176,11 @@ function apiSaveSwitch(sessionToken, payload) {
         existing.MANAGEMENT_IP = mgmtIp;
       }
       if (hasSnmpEnabled) existing.SNMP_ENABLED = snmpEnabled;
+      else if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
+        existing.SNMP_ENABLED = !!snmpCommunity;
+      }
       if (hasSnmpVersion) existing.SNMP_VERSION = snmpVersion;
+      else if (!clean_(existing.SNMP_VERSION)) existing.SNMP_VERSION = "v2c";
       if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
         existing.SNMP_COMMUNITY = snmpCommunity;
       }
@@ -230,8 +234,8 @@ function apiSaveSwitch(sessionToken, payload) {
         MANAGEMENT_IP: mgmtIp,
         STATUS: status,
         SUPPORTS_HYBRID: supportsHybrid,
-        SNMP_ENABLED: hasSnmpEnabled ? snmpEnabled : true,
-        SNMP_VERSION: snmpVersion,
+        SNMP_ENABLED: hasSnmpEnabled ? snmpEnabled : !!snmpCommunity,
+        SNMP_VERSION: snmpVersion || "v2c",
         SNMP_COMMUNITY: snmpCommunity,
         LAST_TRAP_AT: "",
         LAST_TRAP_TYPE: "",

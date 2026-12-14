@@ -490,8 +490,290 @@ function apiGetSnmpListenerStatus(sessionToken) {
     trapEnabled: settings.SNMP_TRAP_ENABLED === undefined ? true : isTrue_(settings.SNMP_TRAP_ENABLED),
     autoUpdatePort: settings.SNMP_AUTO_UPDATE_PORT === undefined ? true : isTrue_(settings.SNMP_AUTO_UPDATE_PORT),
     udpPort: clean_(settings.SNMP_TRAP_PORT) || "1162",
+    pollPort: clean_(settings.SNMP_POLL_PORT) || "161",
     totalTraps: traps.length,
     linkDownCount: downAlerts,
     webhookPath: "/api/snmp/trap"
   };
+}
+
+function inferSnmpPortTypeRate_(speedMbps, portName, currentType) {
+  var mbps = Number(speedMbps) || 0;
+  var name = clean_(portName);
+  if (isBondingPortName_(name)) return "LAG / Bonding";
+  if (mbps >= 100000) return "100G QSFP28";
+  if (mbps >= 40000) return "40G QSFP+";
+  if (mbps >= 25000) return "25G SFP28";
+  if (mbps >= 10000) return "10G SFP+";
+  if (mbps >= 1000) {
+    if (clean_(currentType).toLowerCase().indexOf("copper") !== -1) return "1G Copper";
+    return "1G SFP";
+  }
+  if (mbps > 0 && mbps < 1000) return "1G Copper";
+  return clean_(currentType) || "1G SFP";
+}
+
+function normalizeSnmpOperStatus_(raw) {
+  var s = clean_(raw).toLowerCase();
+  if (s === "1" || s === "up") return "Up";
+  if (s === "2" || s === "down") return "Down";
+  return "";
+}
+
+function isManageableSnmpInterfaceName_(rawName) {
+  var s = clean_(rawName);
+  if (!s) return false;
+  if (/^(?:vlan|vl\d|vlanif|irb|bvi|null|lo|loopback|inloop|mgmt|eth0$|meth|console|aux|stack|cpu|vty|tunnel|gre|tun)/i.test(s)) {
+    return false;
+  }
+  return /^(?:Gi|Gig|Gigabit|Te|Ten|XG|TenGig|Fo|Forty|Hu|Hundred|TF|TwentyFive|Fa|Fast|Et|Eth|GE|XGE|10GE|25GE|40GE|100GE|sfp|qsfp|combo|Po\d|Port-?Channel|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag\d|bonding|\d+\/\d+)/i.test(s);
+}
+
+function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
+  var payload = pollSnapshot && typeof pollSnapshot === "object" ? Object.assign({}, pollSnapshot) : {};
+  var settings = getSettingsMap_();
+  var autoUpdateEnabled = settings.SNMP_AUTO_UPDATE_PORT === undefined || isTrue_(settings.SNMP_AUTO_UPDATE_PORT);
+  var allSwitches = readObjects_(DB.SWITCH, true);
+  var sw = matchSwitchForSnmpTrap_(allSwitches, {
+    switchId: payload.switchId,
+    sourceIp: payload.sourceIp || payload.managementIp,
+    hostname: payload.hostname || payload.sysName
+  });
+  if (!sw) {
+    throw new Error("Switch tidak ditemukan untuk SNMP Poll.");
+  }
+
+  if (sw.SNMP_ENABLED !== undefined && clean_(sw.SNMP_ENABLED) !== "" && !isTrue_(sw.SNMP_ENABLED) && !isTrue_(payload.isTest)) {
+    return {
+      success: true,
+      ignored: true,
+      switchId: sw.SWITCH_ID,
+      message: "SNMP dinonaktifkan pada switch " + sw.HOSTNAME + "."
+    };
+  }
+
+  var incomingComm = clean_(payload.community);
+  var expectedComm = clean_(sw.SNMP_COMMUNITY);
+  if (!isTrue_(payload.isTest) && expectedComm && incomingComm && incomingComm !== expectedComm) {
+    throw new Error("SNMP Community tidak cocok untuk switch " + sw.HOSTNAME + ".");
+  }
+
+  var nowIso = new Date().toISOString();
+  var swPorts = readObjects_(DB.PORT, true).filter(function(p) {
+    return clean_(p.SWITCH_ID) === clean_(sw.SWITCH_ID);
+  });
+  var ifMap = parseJsonSafe_(sw.SNMP_IFINDEX_MAP_JSON, {});
+  var polledPorts = Array.isArray(payload.ports) ? payload.ports : [];
+
+  var updatedPorts = 0;
+  var createdPorts = 0;
+  var statusChanges = [];
+  var upCount = 0;
+  var downCount = 0;
+  var newPortsBatch = [];
+  var allPortsForId = null;
+
+  polledPorts.forEach(function(item) {
+    if (!item || typeof item !== "object") return;
+    var pName = clean_(item.portName || item.ifName || item.ifDescr);
+    var ifIdx = clean_(item.ifIndex);
+    var oper = normalizeSnmpOperStatus_(item.operStatus);
+    if (oper === "Up") upCount++;
+    else if (oper === "Down") downCount++;
+
+    var matched = resolvePortForSnmpTrap_(sw, swPorts, {
+      portId: item.portId,
+      ifIndex: ifIdx,
+      portName: pName
+    });
+
+    var speedMbps = Number(item.speedMbps || 0);
+    var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "");
+    var aliasText = clean_(item.ifAlias);
+    var vlanHint = clean_(item.vlanSummary || item.allowedVlans || (item.pvid ? ("VLAN " + item.pvid) : ""));
+
+    if (matched) {
+      var changed = false;
+      var prevOp = clean_(matched.OPERATIONAL_STATUS);
+      if (autoUpdateEnabled && oper && prevOp !== oper) {
+        matched.OPERATIONAL_STATUS = oper;
+        changed = true;
+        statusChanges.push({
+          portId: matched.PORT_ID,
+          portName: matched.PORT_NAME,
+          from: prevOp || "-",
+          to: oper
+        });
+      }
+      if (rateLabel && clean_(matched.PORT_TYPE) !== rateLabel && (speedMbps > 0 || !clean_(matched.PORT_TYPE))) {
+        if (!isBondingPortRow_(matched) || rateLabel === "LAG / Bonding") {
+          matched.PORT_TYPE = rateLabel;
+          changed = true;
+        }
+      }
+      var curNotes = clean_(matched.NOTES);
+      var desiredNote = aliasText;
+      if (vlanHint && (!desiredNote || desiredNote.toLowerCase().indexOf("vlan") === -1)) {
+        desiredNote = desiredNote ? (desiredNote + " · " + vlanHint) : vlanHint;
+      }
+      if (desiredNote && (!curNotes || curNotes.indexOf("[SNMP]") === 0 || curNotes === aliasText)) {
+        if (curNotes !== desiredNote) {
+          matched.NOTES = desiredNote;
+          changed = true;
+        }
+      }
+      if (changed && matched._row) {
+        writeObject_(DB.PORT, matched._row, matched);
+        updatedPorts++;
+      }
+      if (ifIdx) {
+        ifMap[ifIdx] = clean_(matched.PORT_ID);
+      }
+    } else if (pName && isManageableSnmpInterfaceName_(pName)) {
+      if (!allPortsForId) allPortsForId = readObjects_(DB.PORT, true).concat(newPortsBatch);
+      var newPortId = generateSequentialId_("PRT", allPortsForId, "PORT_ID", 5);
+      var isBond = isBondingPortName_(pName);
+      var noteVal = aliasText || "";
+      if (vlanHint && (!noteVal || noteVal.toLowerCase().indexOf("vlan") === -1)) {
+        noteVal = noteVal ? (noteVal + " · " + vlanHint) : vlanHint;
+      }
+      var newPortObj = {
+        PORT_ID: newPortId,
+        SWITCH_ID: clean_(sw.SWITCH_ID),
+        PORT_NAME: pName,
+        PORT_TYPE: rateLabel,
+        PORT_ROLE: /uplink|trunk|core/i.test(aliasText) ? "Uplink" : "Client",
+        UPLINK_TARGET: "",
+        BONDING_GROUP: isBond ? normalizeBondingName_(pName) : "",
+        STATUS: "Active",
+        OPERATIONAL_STATUS: oper || "Up",
+        NOTES: noteVal
+      };
+      newPortsBatch.push(newPortObj);
+      allPortsForId.push(newPortObj);
+      swPorts.push(newPortObj);
+      createdPorts++;
+      if (ifIdx) ifMap[ifIdx] = newPortId;
+    }
+  });
+
+  if (newPortsBatch.length) {
+    appendObjectsBatch_(DB.PORT, newPortsBatch);
+  }
+  if (updatedPorts > 0 || newPortsBatch.length > 0) {
+    invalidateSheetCache_(DB.PORT);
+  }
+
+  var polledVlans = Array.isArray(payload.vlans) ? payload.vlans : [];
+  var allVlans = readObjects_(DB.VLAN, true);
+  var swVlans = allVlans.filter(function(v) { return clean_(v.SWITCH_ID) === clean_(sw.SWITCH_ID); });
+  var newVlansBatch = [];
+  var updatedVlans = 0;
+
+  polledVlans.forEach(function(vItem) {
+    if (!vItem || typeof vItem !== "object") return;
+    var vid = clean_(vItem.vlanId || vItem.id);
+    if (!vid || vid === "1") return;
+    var vName = clean_(vItem.vlanName || vItem.name) || ("VLAN " + vid);
+    var vMode = clean_(vItem.modeAllowed || vItem.mode) || "Trunk";
+    var existingV = swVlans.find(function(x) { return clean_(x.VLAN_ID) === vid; });
+    if (existingV) {
+      var curVName = clean_(existingV.VLAN_NAME);
+      if (vName && (!curVName || curVName === ("VLAN " + vid)) && curVName !== vName && existingV._row) {
+        existingV.VLAN_NAME = vName;
+        writeObject_(DB.VLAN, existingV._row, existingV);
+        updatedVlans++;
+      }
+    } else {
+      var newVRowId = generateSequentialId_("VLN", allVlans.concat(newVlansBatch), "ROW_ID", 5);
+      var newVObj = {
+        ROW_ID: newVRowId,
+        SWITCH_ID: clean_(sw.SWITCH_ID),
+        VLAN_ID: vid,
+        VLAN_NAME: vName,
+        MODE_ALLOWED: vMode,
+        STATUS: clean_(vItem.status) || "Active",
+        NOTES: "Synced via SNMP"
+      };
+      newVlansBatch.push(newVObj);
+      swVlans.push(newVObj);
+    }
+  });
+
+  if (newVlansBatch.length) {
+    appendObjectsBatch_(DB.VLAN, newVlansBatch);
+  }
+  if (updatedVlans > 0 || newVlansBatch.length > 0) {
+    invalidateSheetCache_(DB.VLAN);
+  }
+
+  var totalPolled = polledPorts.length;
+  var summaryText = (totalPolled > 0)
+    ? (upCount + " Up · " + downCount + " Down" + (polledVlans.length ? (" · " + polledVlans.length + " VLAN") : ""))
+    : ("SNMP reachable (" + clean_(payload.sysName || sw.HOSTNAME) + ")");
+
+  if (sw._row) {
+    sw.LAST_TRAP_AT = nowIso;
+    sw.LAST_TRAP_TYPE = "SNMP Poll";
+    sw.LAST_TRAP_SUMMARY = summaryText;
+    sw.SNMP_IFINDEX_MAP_JSON = JSON.stringify(ifMap);
+    writeObject_(DB.SWITCH, sw._row, sw);
+    invalidateSheetCache_(DB.SWITCH);
+  }
+
+  if (statusChanges.length > 0 || createdPorts > 0 || newVlansBatch.length > 0) {
+    logAction_(
+      actor || "SNMP_POLLER",
+      "SNMP_POLL",
+      "MASTER_SWITCH",
+      sw.SWITCH_ID,
+      sw.HOSTNAME + ": " + summaryText + " (" + updatedPorts + " update, " + createdPorts + " port baru, " + newVlansBatch.length + " VLAN baru)"
+    );
+  }
+
+  return {
+    success: true,
+    switchId: sw.SWITCH_ID,
+    hostname: sw.HOSTNAME,
+    polledAt: nowIso,
+    totalPortsPolled: totalPolled,
+    upCount: upCount,
+    downCount: downCount,
+    updatedPorts: updatedPorts,
+    createdPorts: createdPorts,
+    updatedVlans: updatedVlans,
+    createdVlans: newVlansBatch.length,
+    statusChanges: statusChanges,
+    summary: summaryText,
+    message: "SNMP Sync " + sw.HOSTNAME + " selesai: " + summaryText + "."
+  };
+}
+
+function apiIngestSnmpPollSnapshot_(payload, providedSecret) {
+  var settings = getSettingsMap_();
+  var expectedSecret = clean_(settings.SNMP_TRAP_WEBHOOK_SECRET);
+  if (expectedSecret && clean_(providedSecret) !== expectedSecret) {
+    throw new Error("Akses ditolak: SNMP webhook secret tidak valid.");
+  }
+  return withLock_(function() {
+    return ingestSnmpPollSnapshotInternal_("SNMP_POLLER", payload);
+  });
+}
+
+function apiSyncSwitchSnmpNow(sessionToken, switchId) {
+  var auth = requireAuth_(sessionToken, "master:manage");
+  var swId = clean_(switchId);
+  if (!swId) throw new Error("Switch ID wajib diisi.");
+  var sw = findById_(DB.SWITCH, "SWITCH_ID", swId);
+  if (!sw) throw new Error("Switch tidak ditemukan.");
+  if (!clean_(sw.MANAGEMENT_IP)) {
+    throw new Error("Isi Management IP terlebih dahulu pada Switch " + sw.HOSTNAME + ".");
+  }
+  if (!clean_(sw.SNMP_COMMUNITY)) {
+    throw new Error("Isi SNMP Community terlebih dahulu pada Switch " + sw.HOSTNAME + ".");
+  }
+  if (typeof globalThis !== "undefined" && globalThis.__NODE_SNMP_POLLER__ && typeof globalThis.__NODE_SNMP_POLLER__.syncSwitchNow === "function") {
+    return globalThis.__NODE_SNMP_POLLER__.syncSwitchNow(swId, auth.actor);
+  }
+  throw new Error("Polling UDP port 161 langsung ke Switch (" + sw.MANAGEMENT_IP + ") berjalan otomatis pada server Node.js standalone. Pada mode Google Apps Script, jalankan collector lokal ke webhook /api/snmp/poll.");
 }
