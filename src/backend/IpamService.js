@@ -2329,7 +2329,7 @@ function sanitizeIpamCredentialText_(text) {
   var out = raw;
   out = out.replace(/user(?:name)?\s*[:=]\s*[^\s\/|,;]+(?:\s+pass(?:word)?\s*[:=]?\s*[^\s\/|,;]+)?/gi, "[CREDENTIAL REDACTED]");
   out = out.replace(/\b(?:pass|password|passwd|pwd)\s*[:=]?\s*[^\s\/|,;]+/gi, "pass: [REDACTED]");
-  out = out.replace(/\b(?:root|admin|administrator)\s*[:\/]\s*[^\s\/|,;]+/gi, "[CREDENTIAL REDACTED]");
+  out = out.replace(/\b(?:root|admin|administrator)\s*[:\/=-]\s*[^\s\/|,;]+/gi, "[CREDENTIAL REDACTED]");
   out = out.replace(/(\[CREDENTIAL REDACTED\]\s*[\/|,;-]*\s*){2,}/g, "[CREDENTIAL REDACTED] ");
   out = clean_(out);
   return { text: out, redacted: out !== raw };
