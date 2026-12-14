@@ -646,6 +646,124 @@ async function run() {
       } finally {
         try { await new Promise(resolve => v1Agent.close(resolve)); } catch (_e) {}
       }
+
+      console.log('7. Testing Universal Multi-Vendor LAG Discovery (ifStackStatus static/Down + dot3ad + Huawei hwTrunk + mid-walk GetBulk drop)...');
+      // 7a. Arista switch where dot3adAggPortAttachedAggID returns 0 for static Po8 & Down Po3, while ifStackStatus carries all members + simulate 1 mid-walk GetBulk drop!
+      const aristaLagMib = [
+        { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Arista Networks EOS version 4.29 running on DCS-7060CX-32S' },
+        { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.30065.1.3011.7060' },
+        { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-ARISTA-LAG-LIVE' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.1001', type: 'octet', value: 'Ethernet1/1' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.2001', type: 'octet', value: 'Ethernet2/1' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.3001', type: 'octet', value: 'Ethernet3/1' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.1000003', type: 'octet', value: 'Port-Channel3' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.1000008', type: 'octet', value: 'Port-Channel8' },
+        { oid: '1.3.6.1.2.1.2.2.1.3.1001', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.2001', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.3001', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.1000003', type: 'int', value: 161 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.1000008', type: 'int', value: 161 },
+        { oid: '1.3.6.1.2.1.2.2.1.8.1001', type: 'int', value: 1 }, // Up
+        { oid: '1.3.6.1.2.1.2.2.1.8.2001', type: 'int', value: 1 }, // Up
+        { oid: '1.3.6.1.2.1.2.2.1.8.3001', type: 'int', value: 2 }, // Down
+        { oid: '1.3.6.1.2.1.2.2.1.8.1000003', type: 'int', value: 2 }, // Down
+        { oid: '1.3.6.1.2.1.2.2.1.8.1000008', type: 'int', value: 1 }, // Up
+        { oid: '1.3.6.1.2.1.31.1.1.1.15.1001', type: 'gauge', value: 100000 },
+        { oid: '1.3.6.1.2.1.31.1.1.1.15.2001', type: 'gauge', value: 100000 },
+        { oid: '1.3.6.1.2.1.31.1.1.1.15.3001', type: 'gauge', value: 0 },
+        { oid: '1.3.6.1.2.1.31.1.1.1.18.1000008', type: 'octet', value: 'Uplink Peer-Core-08' },
+        // IF-MIB::ifStackStatus carries ALL static + Down LAG members!
+        { oid: '1.3.6.1.2.1.31.1.2.1.3.1000003.3001', type: 'int', value: 1 },
+        { oid: '1.3.6.1.2.1.31.1.2.1.3.1000008.1001', type: 'int', value: 1 },
+        { oid: '1.3.6.1.2.1.31.1.2.1.3.1000008.2001', type: 'int', value: 1 },
+        // dot3adAggPortAttachedAggID returns 0 for static & Down ports (previously caused ifStackStatus to be skipped!)
+        { oid: '1.2.840.10006.300.43.1.2.1.1.13.1001', type: 'int', value: 0 },
+        { oid: '1.2.840.10006.300.43.1.2.1.1.13.2001', type: 'int', value: 0 },
+        { oid: '1.2.840.10006.300.43.1.2.1.1.13.3001', type: 'int', value: 0 }
+      ].sort((a, b) => oidCmp(a.oid, b.oid));
+
+      // 7b. Huawei switch using proprietary HUAWEI-IF-EXT-MIB hwTrunkIfIndex + hwTrunkMemStatus (static Eth-Trunk1)
+      const hwLagMib = [
+        { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Huawei Versatile Routing Platform Software CE6881-48S6CQ' },
+        { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2011.2.239.42' },
+        { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-HW-LAG-LIVE' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.10', type: 'octet', value: '10GE1/0/1' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.11', type: 'octet', value: '10GE1/0/2' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.90', type: 'octet', value: 'Eth-Trunk1' },
+        { oid: '1.3.6.1.2.1.2.2.1.3.10', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.11', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.90', type: 'int', value: 161 },
+        { oid: '1.3.6.1.2.1.2.2.1.8.10', type: 'int', value: 1 },
+        { oid: '1.3.6.1.2.1.2.2.1.8.11', type: 'int', value: 1 },
+        { oid: '1.3.6.1.2.1.2.2.1.8.90', type: 'int', value: 1 },
+        { oid: '1.3.6.1.2.1.31.1.1.1.15.10', type: 'gauge', value: 10000 },
+        { oid: '1.3.6.1.2.1.31.1.1.1.15.11', type: 'gauge', value: 10000 },
+        { oid: '1.3.6.1.4.1.2011.5.25.41.1.3.3.1.4.1', type: 'int', value: 90 }, // hwTrunkIndex 1 -> ifIndex 90 (Eth-Trunk1)
+        { oid: '1.3.6.1.4.1.2011.5.25.41.1.4.1.1.3.1.10', type: 'int', value: 1 }, // member 10GE1/0/1
+        { oid: '1.3.6.1.4.1.2011.5.25.41.1.4.1.1.3.1.11', type: 'int', value: 1 }  // member 10GE1/0/2
+      ].sort((a, b) => oidCmp(a.oid, b.oid));
+
+      const lagAgent = dgram.createSocket('udp4');
+      let droppedMidBulkOnce = false;
+      lagAgent.on('message', (msg, rinfo) => {
+        try {
+          const reqPdu = decodeSnmpPduPacket(msg);
+          const mib = reqPdu.community === 'arista-lag' ? aristaLagMib : (reqPdu.community === 'hw-lag' ? hwLagMib : null);
+          if (!mib) return;
+          const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+          // Simulate a mid-walk GetBulk drop on ifDescr after Ethernet1/1 to verify seamless GetNext recovery!
+          if (reqPdu.community === 'arista-lag' && reqPdu.pduTag === 0xA5 && startOid === '1.3.6.1.2.1.2.2.1.2.1001' && !droppedMidBulkOnce) {
+            droppedMidBulkOnce = true;
+            return;
+          }
+          // Return small chunks (2 rows per bulk) on ifDescr so cursor advances through 1001 mid-walk
+          const maxRep = reqPdu.pduTag === 0xA5 ? (startOid.startsWith('1.3.6.1.2.1.2.2.1.2') ? 1 : 8) : 1;
+          const outVbs = [];
+          let cursor = startOid;
+          for (let i = 0; i < maxRep; i++) {
+            const nextEntry = mib.find(item => oidCmp(item.oid, cursor) > 0);
+            if (!nextEntry) {
+              outVbs.push({ oid: cursor, type: 'endOfMibView' });
+              break;
+            }
+            outVbs.push(nextEntry);
+            cursor = nextEntry.oid;
+          }
+          const respBuf = encodeSnmpResponsePacket({
+            community: reqPdu.community,
+            requestId: reqPdu.requestId,
+            varbinds: outVbs
+          });
+          lagAgent.send(respBuf, rinfo.port, rinfo.address);
+        } catch (_e) {}
+      });
+      await new Promise(resolve => lagAgent.bind(0, '127.0.0.1', resolve));
+      try {
+        snmpPoller.port = lagAgent.address().port;
+        snmpPoller.timeoutMs = 500;
+        const arSw = await runtime2.callRpc('apiSaveSwitch', [token, {
+          dcId: 'DC-ALPHA', rackId: rackUdp.rackId, managementIp: '127.0.0.1', snmpVersion: 'v2c', snmpCommunity: 'arista-lag', status: 'Active'
+        }]);
+        await snmpPoller.syncSwitchNow(arSw.switchId, 'TEST_ARISTA_LAG');
+        const hwSw = await runtime2.callRpc('apiSaveSwitch', [token, {
+          dcId: 'DC-ALPHA', rackId: rackUdp.rackId, managementIp: '127.0.0.1', snmpVersion: 'v2c', snmpCommunity: 'hw-lag', status: 'Active'
+        }]);
+        await snmpPoller.syncSwitchNow(hwSw.switchId, 'TEST_HW_LAG');
+
+        const invLag = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+        const arPorts = invLag.ports.filter(p => p.SWITCH_ID === arSw.switchId);
+        assert.strictEqual(droppedMidBulkOnce, true, 'Mid-walk GetBulk drop test must have triggered');
+        assert.strictEqual(arPorts.length, 5, 'Mid-walk GetBulk->GetNext step-down must recover all 5 Arista interfaces without truncation');
+        assert.strictEqual(arPorts.find(p => p.PORT_NAME === 'Ethernet1/1').BONDING_GROUP, 'Po8', 'Static Po8 member Ethernet1/1 must be discovered via ifStackStatus even when dot3adAttachedAggID=0');
+        assert.strictEqual(arPorts.find(p => p.PORT_NAME === 'Ethernet2/1').BONDING_GROUP, 'Po8', 'Static Po8 member Ethernet2/1 must be discovered via ifStackStatus');
+        assert.strictEqual(arPorts.find(p => p.PORT_NAME === 'Ethernet3/1').BONDING_GROUP, 'Po3', 'Down Po3 member Ethernet3/1 must be discovered via ifStackStatus');
+
+        const hwPorts = invLag.ports.filter(p => p.SWITCH_ID === hwSw.switchId);
+        assert.strictEqual(hwPorts.find(p => p.PORT_NAME === '10GE1/0/1').BONDING_GROUP, 'Eth-Trunk1', 'Huawei Eth-Trunk1 member 10GE1/0/1 must be discovered via hwTrunkMemTable');
+        assert.strictEqual(hwPorts.find(p => p.PORT_NAME === '10GE1/0/2').BONDING_GROUP, 'Eth-Trunk1', 'Huawei Eth-Trunk1 member 10GE1/0/2 must be discovered via hwTrunkMemTable');
+      } finally {
+        try { await new Promise(resolve => lagAgent.close(resolve)); } catch (_e) {}
+      }
     } finally {
       try { await new Promise(resolve => mockAgent.close(resolve)); } catch (_e) {}
     }
