@@ -761,6 +761,101 @@ async function run() {
         const hwPorts = invLag.ports.filter(p => p.SWITCH_ID === hwSw.switchId);
         assert.strictEqual(hwPorts.find(p => p.PORT_NAME === '10GE1/0/1').BONDING_GROUP, 'Eth-Trunk1', 'Huawei Eth-Trunk1 member 10GE1/0/1 must be discovered via hwTrunkMemTable');
         assert.strictEqual(hwPorts.find(p => p.PORT_NAME === '10GE1/0/2').BONDING_GROUP, 'Eth-Trunk1', 'Huawei Eth-Trunk1 member 10GE1/0/2 must be discovered via hwTrunkMemTable');
+
+        console.log('8. Testing Full NOC Telemetry over UDP (Traffic 64-bit bps, CRC delta, LLDP Auto-Uplink, Optical DDM, Health, Tiered Fast Poll & Notification Alerts)...');
+        let nocInOctets = 1000000000;
+        let nocOutOctets = 500000000;
+        let nocInErr = 10;
+        let nocPort1Oper = 1; // Up initially, then flips Down on poll 2!
+        const buildNocMib = () => ([
+          { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Huawei Versatile Routing Platform Software CE6881-48S6CQ' },
+          { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2011.2.239.42' },
+          { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 8640000 }, // 1 day uptime
+          { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-NOC-UDP-01' },
+          { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '10GE1/0/1' },
+          { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: '100GE1/0/1' },
+          { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+          { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+          { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: nocPort1Oper },
+          { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
+          { oid: '1.3.6.1.2.1.2.2.1.9.1', type: 'timeticks', value: 8600000 },
+          { oid: '1.3.6.1.2.1.2.2.1.14.1', type: 'counter32', value: nocInErr },
+          { oid: '1.3.6.1.2.1.31.1.1.1.6.1', type: 'gauge', value: nocInOctets },
+          { oid: '1.3.6.1.2.1.31.1.1.1.10.1', type: 'gauge', value: nocOutOctets },
+          { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 10000 },
+          { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 100000 },
+          { oid: '1.3.6.1.2.1.47.1.1.1.1.7.101', type: 'octet', value: '10GE1/0/1' },
+          { oid: '1.0.8802.1.1.2.1.3.7.1.3.2', type: 'octet', value: '100GE1/0/1' },
+          { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.2.1', type: 'octet', value: '100GE1/0/2' },
+          { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.2.1', type: 'octet', value: 'SW-CORE-BDG.corp' },
+          { oid: '1.3.6.1.2.1.17.7.1.2.2.1.2.100.1.2.3.4.5.6', type: 'int', value: 1 },
+          { oid: '1.3.6.1.2.1.17.7.1.2.2.1.2.100.1.2.3.4.5.7', type: 'int', value: 1 },
+          { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.5.1', type: 'int', value: 31 },
+          { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7.1', type: 'int', value: 52 },
+          { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.11.1', type: 'int', value: 43 },
+          { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.3.1.8.101', type: 'int', value: -2680 }, // -26.8 dBm critical!
+          { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.3.1.9.101', type: 'int', value: -290 }   // -2.9 dBm Tx
+        ]).sort((a, b) => oidCmp(a.oid, b.oid));
+
+        const nocAgent = dgram.createSocket('udp4');
+        nocAgent.on('message', (msg, rinfo) => {
+          try {
+            const reqPdu = decodeSnmpPduPacket(msg);
+            if (reqPdu.community !== 'noc-udp') return;
+            const mib = buildNocMib();
+            const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+            const maxRep = reqPdu.pduTag === 0xA5 ? 10 : 1;
+            const outVbs = [];
+            let cursor = startOid;
+            for (let i = 0; i < maxRep; i++) {
+              const nextEntry = mib.find(item => oidCmp(item.oid, cursor) > 0);
+              if (!nextEntry) { outVbs.push({ oid: cursor, type: 'endOfMibView' }); break; }
+              outVbs.push(nextEntry);
+              cursor = nextEntry.oid;
+            }
+            nocAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+          } catch (_e) {}
+        });
+        await new Promise(resolve => nocAgent.bind(0, '127.0.0.1', resolve));
+        try {
+          snmpPoller.port = nocAgent.address().port;
+          const nocSwRes = await runtime2.callRpc('apiSaveSwitch', [token, {
+            dcId: 'DC-ALPHA', rackId: rackUdp.rackId, managementIp: '127.0.0.1', snmpVersion: 'v2c', snmpCommunity: 'noc-udp', status: 'Active'
+          }]);
+          // Poll 1 (Full Tier): populates LLDP, Optics DDM, Health, MACs, initial counters
+          const p1Res = await snmpPoller.syncSwitchNow(nocSwRes.switchId, 'TEST_NOC_1');
+          assert.strictEqual(p1Res.telemetry.cpuPct, 31);
+          assert.strictEqual(p1Res.telemetry.memPct, 52);
+          assert.strictEqual(p1Res.telemetry.tempC, 43);
+          assert.strictEqual(p1Res.telemetry.lldpCount, 1);
+          assert.strictEqual(p1Res.telemetry.opticAlertCount, 1);
+
+          // Wait 600ms, advance octets + CRC errors, flip 10GE1/0/1 Down -> Poll 2 (Fast Tier via walkSwitch!)
+          await new Promise(r => setTimeout(r, 600));
+          nocInOctets += 12500000;  // +100 Mb in ~0.6s -> >100 Mbps
+          nocOutOctets += 6250000;
+          nocInErr += 75;
+          nocPort1Oper = 2; // Down!
+          const fastSnap = await snmpPoller.walkSwitch(runtime2.getSwitchTarget(nocSwRes.switchId));
+          assert.strictEqual(fastSnap.polledTier, 'fast', 'Second cycle within slowIntervalMs must run lightweight fast tier');
+          await runtime2.ingestSnmpPollSnapshot(fastSnap, 'TEST_NOC_2');
+
+          const invNoc = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+          const p1After = invNoc.ports.find(p => p.SWITCH_ID === nocSwRes.switchId && p.PORT_NAME === '10GE1/0/1');
+          const p2After = invNoc.ports.find(p => p.SWITCH_ID === nocSwRes.switchId && p.PORT_NAME === '100GE1/0/1');
+          assert.ok(p1After.SNMP_METRICS.inBps > 0 && p1After.SNMP_METRICS.outBps > 0, 'Traffic bps must be computed across polls');
+          assert.strictEqual(p1After.SNMP_METRICS.errDelta, 75, 'Error delta must reflect +75 CRC errors');
+          assert.strictEqual(p1After.SNMP_METRICS.rxDbm, -26.8, 'Slow-tier optical Rx dBm must persist across fast-tier poll');
+          assert.strictEqual(p1After.SNMP_METRICS.macCount, 2, 'Slow-tier MAC count must persist across fast-tier poll');
+          assert.strictEqual(p2After.PORT_ROLE, 'Uplink', 'LLDP neighbor must auto-promote 100GE1/0/1 to Uplink');
+          assert.ok(p2After.UPLINK_TARGET.includes('SW-CORE-BDG (100GE1/0/2)'));
+
+          const ntfsUdp = await runtime2.callRpc('apiGetNotifications', [token, false]);
+          assert.ok(ntfsUdp.some(n => n.TITLE.includes('Port Mati: SW-NOC-UDP-01 (10GE1/0/1)')), 'UDP port Down transition must push Notification Center alert');
+          assert.ok(ntfsUdp.some(n => n.TITLE.includes('Optik Kritis: SW-NOC-UDP-01 (10GE1/0/1)')), 'UDP critical optic Rx -26.8 dBm must push Notification Center alert');
+        } finally {
+          try { await new Promise(resolve => nocAgent.close(resolve)); } catch (_e) {}
+        }
       } finally {
         try { await new Promise(resolve => lagAgent.close(resolve)); } catch (_e) {}
       }
