@@ -45,6 +45,7 @@ function createMockMysqlPool() {
     if (!m) return;
     const tName = m[1];
     if (!tables.has(tName)) tables.set(tName, new Map());
+    if (schemaCols.has(tName)) return; // Mirror MySQL CREATE TABLE IF NOT EXISTS keeping legacy schema intact
     const cols = [];
     let pk = null;
     for (const line of m[2].split(/\r?\n/)) {
@@ -63,6 +64,23 @@ function createMockMysqlPool() {
     if (/^SELECT\s+1\b/i.test(trimmed)) {
       return [[{ ok: 1 }], []];
     }
+    if (/FROM\s+INFORMATION_SCHEMA\.COLUMNS\b/i.test(trimmed)) {
+      const out = [];
+      for (const [tName, meta] of schemaCols.entries()) {
+        for (const c of meta.cols) {
+          out.push({ TABLE_NAME: tName, COLUMN_NAME: c });
+        }
+      }
+      return [out, []];
+    }
+    const altM = trimmed.match(/^ALTER TABLE\s+`([^`]+)`\s+ADD COLUMN\s+`([^`]+)`\s+/i);
+    if (altM) {
+      const tName = altM[1];
+      const cName = altM[2];
+      const meta = schemaCols.get(tName);
+      if (meta && !meta.cols.includes(cName)) meta.cols.push(cName);
+      return [{ affectedRows: 0 }, []];
+    }
     if (/^CREATE TABLE/i.test(trimmed)) {
       parseCreateTable(trimmed);
       return [{ affectedRows: 0 }, []];
@@ -71,6 +89,18 @@ function createMockMysqlPool() {
     if (selM) {
       const tName = selM[2];
       const orderCol = selM[3];
+      const meta = schemaCols.get(tName);
+      if (meta) {
+        const reqCols = selM[1].split(',').map(s => s.replace(/`/g, '').trim()).filter(Boolean);
+        for (const rc of reqCols) {
+          if (!meta.cols.includes(rc)) {
+            const err = new Error(`Unknown column '${rc}' in 'SELECT'`);
+            err.code = 'ER_BAD_FIELD_ERROR';
+            err.errno = 1054;
+            throw err;
+          }
+        }
+      }
       const rowsMap = tables.get(tName) || new Map();
       let list = Array.from(rowsMap.values()).map(r => Object.assign({}, r));
       if (orderCol) {
@@ -179,8 +209,11 @@ async function run() {
     });
   });
 
-  console.log('3. Testing WizeHubRuntime + Mock MySQL Transactions, Seed Defaults & Restart Persistence...');
+  console.log('3. Testing WizeHubRuntime + Mock MySQL Legacy Migration, Transactions, Seed Defaults & Restart Persistence...');
   const pool = createMockMysqlPool();
+  // Simulate an existing legacy database where USERS & MASTER_SWITCH existed BEFORE ROW_SEQ and SNMP_* columns were added
+  await pool.query('CREATE TABLE IF NOT EXISTS `USERS` (\n  `USER_ID` VARCHAR(64) NOT NULL,\n  `EMAIL` VARCHAR(191) NULL,\n  `NAME` VARCHAR(191) NULL,\n  `ROLE` VARCHAR(64) NULL,\n  `STATUS` VARCHAR(32) NULL,\n  PRIMARY KEY (`USER_ID`)\n)');
+  await pool.query('CREATE TABLE IF NOT EXISTS `MASTER_SWITCH` (\n  `SWITCH_ID` VARCHAR(64) NOT NULL,\n  `RACK_ID` VARCHAR(64) NULL,\n  `HOSTNAME` VARCHAR(191) NULL,\n  PRIMARY KEY (`SWITCH_ID`)\n)');
   const runtime1 = new WizeHubRuntime(pool, { rootDir: ROOT });
   await runtime1.init({ migrate: true, includeLocalFiles: false });
 
