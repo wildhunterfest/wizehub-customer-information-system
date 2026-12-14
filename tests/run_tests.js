@@ -3564,6 +3564,58 @@ function runTests() {
   const mtPanelHtml = renderPortsPanelFn(mvInv3.switches.find(s => s.SWITCH_ID === mtSw.switchId), mtPorts, { mode: 'inventory' });
   assert.ok(mtPanelHtml.includes('sw-uplink-group') && mtPanelHtml.includes('10G SFP+ (sfp-sfpplus)'), 'MikroTik CRS328 must group sfp-sfpplus1..4 in right uplink bay');
 
+  // 25j. SNMP Version selector (v2c default, v1, auto) & Comprehensive Multi-Vendor Switch Catalog (30+ brands)
+  assert.ok(componentsHtml.includes('id="mSwSnmpVersion"') && componentsHtml.includes('value="v2c" selected') && componentsHtml.includes('value="v1"') && componentsHtml.includes('value="auto"'), 'Switch modal must expose SNMP version selector defaulting to v2c');
+  assert.ok(componentsHtml.includes('id="switchVendorOptionsList"'), 'Switch modal must expose vendor catalog datalist');
+  const verSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, hostname: 'SW-SNMP-VER-TEST', managementIp: '198.51.100.210', snmpCommunity: 'ver-ro', snmpVersion: 'v1', status: 'Active'
+  });
+  let verInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  assert.strictEqual(verInv.switches.find(s => s.SWITCH_ID === verSw.switchId).SNMP_VERSION, 'v1');
+  snmpBox.apiSaveSwitch(snmpTok, {
+    switchId: verSw.switchId, dcId: 'DC-ALPHA', rackId: snmpRack.rackId, hostname: 'SW-SNMP-VER-TEST', managementIp: '198.51.100.210', snmpCommunity: 'ver-ro', snmpVersion: 'auto', status: 'Active'
+  });
+  verInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  assert.strictEqual(verInv.switches.find(s => s.SWITCH_ID === verSw.switchId).SNMP_VERSION, 'auto');
+
+  const catalogSamples = [
+    { oid: '1.3.6.1.4.1.3902.3.100', descr: 'ZXR10 5960-64H ROSNG Switch', vendor: 'ZTE', model: 'ZXR10 5960-64H', portCount: 54 },
+    { oid: '1.3.6.1.4.1.3320.1.5600', descr: 'BDCOM S5600-48T6Q Enterprise Switch', vendor: 'BDCOM', model: 'S5600-48T6Q', portCount: 54 },
+    { oid: '1.3.6.1.4.1.6027.1.5.1', descr: 'Dell EMC Networking OS10 S5248F-ON', vendor: 'Dell', model: 'S5248F-ON', portCount: 54 },
+    { oid: '1.3.6.1.4.1.25506.1.999', descr: 'H3C Comware Platform Software S6850-56HF', vendor: 'H3C', model: 'S6850-56HF', portCount: 56 },
+    { oid: '1.3.6.1.4.1.47196.4.1.1', descr: 'Aruba JL627A Aruba 8325-48Y8C Switch', vendor: 'Aruba', model: 'JL627A', portCount: 56 },
+    { oid: '1.3.6.1.4.1.1916.2.1', descr: 'ExtremeXOS (X670-G2-48x-4q) version 30.7', vendor: 'Extreme Networks', model: 'X670-G2-48x-4q', portCount: 52 },
+    { oid: '1.3.6.1.4.1.1991.1.3.62', descr: 'Brocade ICX7750-48F, IronWare Version 08.0.95', vendor: 'Brocade', model: 'ICX7750-48F', portCount: 54 },
+    { oid: '1.3.6.1.4.1.6527.1.6.2', descr: 'TiMOS-B-21.10.R2 Nokia 7210 SAS-Mxp', vendor: 'Nokia', model: '7210 SAS-Mxp', portCount: 26 },
+    { oid: '1.3.6.1.4.1.6486.801.1.1', descr: 'Alcatel-Lucent Enterprise OS6900-X48C6 8.9.R01', vendor: 'Alcatel-Lucent', model: 'OS6900-X48C6', portCount: 54 },
+    { oid: '1.3.6.1.4.1.11863.5.1', descr: 'TP-Link JetStream 24-Port TL-SG3428X', vendor: 'TP-Link', model: 'TL-SG3428X', portCount: 28 },
+    { oid: '1.3.6.1.4.1.41112.1.6', descr: 'USW-Pro-48 6.5.59.14777', vendor: 'Ubiquiti', model: 'USW-Pro-48', portCount: 52 },
+    { oid: '1.3.6.1.4.1.171.10.153', descr: 'D-Link DGS-3630-52TC Gigabit L3 Stackable Switch', vendor: 'D-Link', model: 'DGS-3630-52TC', portCount: 52 },
+    { oid: '1.3.6.1.4.1.52642.1.1', descr: 'FS.com N8560-48BC Data Center Switch', vendor: 'FS.com', model: 'N8560-48BC', portCount: 56 },
+    { oid: '1.3.6.1.4.1.33049.1.1', descr: 'Mellanox Onyx SN2700 32x100GbE Switch', vendor: 'NVIDIA / Mellanox', model: 'SN2700', portCount: 32 },
+    { oid: '1.3.6.1.4.1.12356.106.1', descr: 'FortiSwitch FS-1048E v7.4.1', vendor: 'Fortinet', model: 'FS-1048E', portCount: 54 },
+    { oid: '1.3.6.1.4.1.207.1.14.1', descr: 'AlliedWare Plus AT-x530-28GTXm', vendor: 'Allied Telesis', model: 'AT-x530-28GTXm', portCount: 28 },
+    { oid: '1.3.6.1.4.1.4526.100.4', descr: 'NETGEAR M4300-52G ProSAFE Managed Switch', vendor: 'Netgear', model: 'M4300-52G', portCount: 52 },
+    { oid: '1.3.6.1.4.1.890.1.15', descr: 'Zyxel XGS2220-54 L3 Access Switch', vendor: 'Zyxel', model: 'XGS2220-54', portCount: 54 },
+    { oid: '1.3.6.1.4.1.259.10.1', descr: 'Edgecore AS7726-32X SONiC', vendor: 'Edgecore', model: 'AS7726-32X', portCount: 32 },
+    { oid: '1.3.6.1.4.1.11408.11.1', descr: 'FiberHome S5800-48X6Q Switch', vendor: 'FiberHome', model: 'S5800-48X6Q', portCount: 54 }
+  ];
+  catalogSamples.forEach(sample => {
+    const det = snmpBox.detectSwitchVendorAndModelFromSnmp_({ sysObjectID: sample.oid, sysDescr: sample.descr });
+    assert.strictEqual(det.vendor, sample.vendor, 'Catalog PEN detection failed for ' + sample.vendor);
+    assert.strictEqual(det.model, sample.model, 'Catalog model extraction failed for ' + sample.vendor + ': got ' + det.model);
+    const hw = snmpBox.detectSwitchPortSpec_(det.vendor, det.model, sample.descr);
+    assert.ok(hw && hw.portCount === sample.portCount, 'Catalog hardware spec portCount mismatch for ' + sample.vendor + ' ' + sample.model + ': got ' + (hw ? hw.portCount : 'null'));
+  });
+  // Verify vendor-specific physical & LAG interfaces (ZTE xgei-/cgei-/smartgroup, Allied Telesis port1.0.1, BDCOM TGigaEthernet)
+  assert.strictEqual(snmpBox.isManageableSnmpInterfaceName_('port1.0.1', 6), true, 'Allied Telesis physical port1.0.1 must NOT be rejected by subinterface filter');
+  assert.strictEqual(snmpBox.isManageableSnmpInterfaceName_('xgei-0/1/0/1', 6), true);
+  assert.strictEqual(snmpBox.isManageableSnmpInterfaceName_('cgei-0/1/0/1', 6), true);
+  assert.strictEqual(snmpBox.isManageableSnmpInterfaceName_('smartgroup1', 161), true);
+  assert.strictEqual(snmpBox.inferSnmpPortTypeRate_(0, 'cgei-0/1/0/1', '', 6, null, 'Down'), '100G QSFP28');
+  assert.strictEqual(snmpBox.inferSnmpPortTypeRate_(0, 'xgei-0/1/0/1', '', 6, null, 'Down'), '10G SFP+');
+  assert.strictEqual(snmpBox.inferSnmpPortTypeRate_(0, 'TGigaEthernet0/1', '', 6, null, 'Down'), '10G SFP+');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

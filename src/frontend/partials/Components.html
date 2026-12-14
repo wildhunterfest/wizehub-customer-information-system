@@ -327,29 +327,185 @@
   </div>
 </div>
 
+<datalist id="switchVendorOptionsList">
+  <option value="Huawei">Huawei (CloudEngine CE / S-Series / NetEngine)</option>
+  <option value="Cisco">Cisco (Catalyst / Nexus / CBS / ASR / NCS)</option>
+  <option value="Arista">Arista Networks (EOS DCS / CCS)</option>
+  <option value="Juniper">Juniper Networks (Junos QFX / EX / MX / ACX)</option>
+  <option value="MikroTik">MikroTik (RouterOS CRS / CCR / CSS / RB)</option>
+  <option value="Ruijie">Ruijie / Reyee (RGOS RG-S / RG-N / RG-NBS)</option>
+  <option value="H3C">H3C (Comware S5xxx / S6xxx / S9xxx)</option>
+  <option value="Aruba">Aruba / HPE (AOS-CX / ProCurve / FlexFabric)</option>
+  <option value="HPE">HPE (ProCurve / OfficeConnect / FlexFabric)</option>
+  <option value="Dell">Dell Technologies / Force10 (OS10 PowerSwitch S / N / Z)</option>
+  <option value="ZTE">ZTE (ZXR10 / M6000)</option>
+  <option value="BDCOM">BDCOM (S25xx / S29xx / S37xx / S39xx / S56xx / OLT)</option>
+  <option value="FiberHome">FiberHome (S5800 / S6800 / S7800 / CiTRANS)</option>
+  <option value="Extreme Networks">Extreme Networks (ExtremeXOS / Summit / 5xxx)</option>
+  <option value="Brocade">Brocade / Ruckus (ICX / VDX / SLX)</option>
+  <option value="Nokia">Nokia (SR OS 7210 SAS / 7250 IXR / 7750 SR)</option>
+  <option value="Alcatel-Lucent">Alcatel-Lucent Enterprise (OmniSwitch OS6xxx)</option>
+  <option value="TP-Link">TP-Link (Omada / JetStream SG / SX)</option>
+  <option value="Ubiquiti">Ubiquiti (UniFi USW / EdgeSwitch ES)</option>
+  <option value="D-Link">D-Link (DGS / DXS)</option>
+  <option value="FS.com">FS.com (S3xxx / S58xx / N85xx)</option>
+  <option value="NVIDIA / Mellanox">NVIDIA / Mellanox (Spectrum SN / Onyx / Cumulus)</option>
+  <option value="Fortinet">Fortinet (FortiSwitch FS)</option>
+  <option value="Allied Telesis">Allied Telesis (AlliedWare x230 / x530 / x950)</option>
+  <option value="Netgear">Netgear (M4250 / M4300 / M4500 / GS / XS)</option>
+  <option value="Zyxel">Zyxel (GS / XGS / XS)</option>
+  <option value="Edgecore">Edgecore / Accton (AS / ECS / SONiC)</option>
+  <option value="Raisecom">Raisecom (ISCOM)</option>
+  <option value="Maipu">Maipu (SM / NSS)</option>
+  <option value="DCN">DCN (CS / S4600 / S5750 / S6200)</option>
+  <option value="Planet">Planet Technology (GS / XGS)</option>
+  <option value="Lenovo">Lenovo (RackSwitch / ThinkSystem NE)</option>
+</datalist>
+
 <datalist id="switchModelOptionsList">
+  <!-- Huawei -->
+  <option value="CE6881-48S6CQ">Huawei 54 Port (48× 10G SFP+ + 6× 100G QSFP28)</option>
+  <option value="CE6865-48S8CQ">Huawei 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="CE6863-48S6CQ">Huawei 54 Port (48× 25G SFP28 + 6× 100G QSFP28)</option>
+  <option value="CE6810-48S4Q-EI">Huawei 52 Port (48× 10G SFP+ + 4× 40G QSFP+)</option>
+  <option value="CE6857-48S6CQ-EI">Huawei 54 Port (48× 10G SFP+ + 6× 100G QSFP28)</option>
+  <option value="CE8850-32CQ-EI">Huawei 32 Port (32× 100G QSFP28)</option>
+  <option value="CE8850-64CQ-EI">Huawei 64 Port (64× 100G QSFP28)</option>
+  <option value="CE9860-4C-EI">Huawei Modular 400G/100G Spine</option>
+  <option value="S6730-H48X6C">Huawei 54 Port (48× 10G SFP+ + 6× 100G QSFP28)</option>
+  <option value="S6730-H24X6C">Huawei 30 Port (24× 10G SFP+ + 6× 100G QSFP28)</option>
+  <option value="S5735-L48T4X">Huawei 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S5735-L24T4X">Huawei 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S5735-S24S4X">Huawei 28 Port (24× 1G SFP + 4× 10G SFP+)</option>
+  <option value="S5720-28X-SI">Huawei 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S5720-52X-SI">Huawei 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="NE40E-X8A">Huawei NetEngine Carrier Router</option>
+  <!-- Arista -->
   <option value="DCS-7050S-52-R">Arista 52 Port (52× 10G SFP+)</option>
+  <option value="DCS-7050S-64">Arista 52 Port (48× 10G SFP+ + 4× 40G QSFP+)</option>
   <option value="DCS-7050SX-64">Arista 52 Port (48× 10G SFP+ + 4× 40G QSFP+)</option>
+  <option value="DCS-7050SX3-48YC8">Arista 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="DCS-7050TX-64">Arista 52 Port (48× 10G Copper + 4× 40G QSFP+)</option>
   <option value="DCS-7060CX-32S">Arista 34 Port (32× 100G QSFP28 + 2× 10G SFP+)</option>
+  <option value="DCS-7060PX4-32">Arista 32 Port (32× 400G OSFP)</option>
+  <option value="DCS-7280SR-48C6">Arista 54 Port (48× 10G SFP+ + 6× 100G QSFP28)</option>
+  <option value="DCS-7280CR3-32P4">Arista 36 Port (32× 100G QSFP28 + 4× 400G QSFP-DD)</option>
+  <option value="DCS-7010T-48">Arista 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="DCS-7020SR-24C2">Arista 26 Port (24× 10G SFP+ + 2× 100G QSFP28)</option>
+  <!-- Cisco -->
+  <option value="N9K-C93180YC-FX">Cisco Nexus 54 Port (48× 25G SFP28 + 6× 100G QSFP28)</option>
+  <option value="N9K-C93108TC-FX">Cisco Nexus 54 Port (48× 10G Copper + 6× 100G QSFP28)</option>
+  <option value="N9K-C9336C-FX2">Cisco Nexus 36 Port (36× 100G QSFP28)</option>
+  <option value="N9K-C93240YC-FX2">Cisco Nexus 60 Port (48× 25G SFP28 + 12× 100G QSFP28)</option>
+  <option value="N3K-C3064PQ">Cisco Nexus 52 Port (48× 10G SFP+ + 4× 40G QSFP+)</option>
+  <option value="N3K-C3172PQ">Cisco Nexus 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="WS-C2960X-24TS-L">Cisco Catalyst 28 Port (24× 1G Copper + 4× 1G SFP)</option>
+  <option value="WS-C2960X-48TD-L">Cisco Catalyst 50 Port (48× 1G Copper + 2× 10G SFP+)</option>
+  <option value="WS-C3850-48T">Cisco Catalyst 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="C9200L-24T-4X">Cisco Catalyst 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="C9200L-48T-4X">Cisco Catalyst 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="C9300-48P-4X">Cisco Catalyst 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="C9500-48Y4C">Cisco Catalyst 52 Port (48× 25G SFP28 + 4× 100G QSFP28)</option>
+  <option value="CBS350-24T-4X">Cisco Business 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="ASR-920-24SZ-M">Cisco Carrier 28 Port (24× 1G SFP + 4× 10G SFP+)</option>
+  <option value="NCS-540-24Z8Q2C">Cisco NCS 34 Port (24× 10G + 8× 25G + 2× 100G)</option>
+  <!-- Juniper -->
+  <option value="QFX5100-48S-6Q">Juniper 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="QFX5110-48S-4C">Juniper 52 Port (48× 10G SFP+ + 4× 100G QSFP28)</option>
+  <option value="QFX5110-32Q">Juniper 32 Port (28× 40G QSFP+ + 4× 100G QSFP28)</option>
+  <option value="QFX5120-48Y">Juniper 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="QFX5120-32C">Juniper 32 Port (32× 100G QSFP28)</option>
+  <option value="QFX5200-32C">Juniper 32 Port (32× 100G QSFP28, et-0/0/0..31)</option>
+  <option value="QFX5220-32CD">Juniper 32 Port (32× 400G QSFP-DD)</option>
+  <option value="EX2300-24T">Juniper 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="EX3400-48T">Juniper 54 Port (48× 1G Copper + 4× 10G SFP+ + 2× 40G)</option>
+  <option value="EX4300-48T">Juniper 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="EX4600-40F">Juniper 28 Port (24× 10G SFP+ + 4× 40G QSFP+)</option>
+  <option value="MX204">Juniper Carrier Router (4× 100G QSFP28 + 8× 10G SFP+)</option>
+  <option value="ACX5448">Juniper Metro 54 Port (48× 10G SFP+ + 6× 100G QSFP28)</option>
+  <!-- MikroTik -->
+  <option value="CRS326-24G-2S+">MikroTik 26 Port (24× 1G Copper + 2× 10G SFP+)</option>
+  <option value="CRS326-24S+2Q+">MikroTik 26 Port (24× 10G SFP+ + 2× 40G QSFP+)</option>
+  <option value="CRS328-24P-4S+">MikroTik 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="CRS354-48G-4S+2Q+">MikroTik 54 Port (48× 1G + 4× 10G + 2× 40G)</option>
+  <option value="CRS317-1G-16S+">MikroTik 16 Port (16× 10G SFP+)</option>
+  <option value="CRS309-1G-8S+">MikroTik 8 Port (8× 10G SFP+)</option>
+  <option value="CRS312-4C+8XG">MikroTik 12 Port (8× 10G Copper + 4× 10G SFP+)</option>
+  <option value="CRS518-16XS-2XQ">MikroTik 18 Port (16× 25G SFP28 + 2× 100G QSFP28)</option>
+  <option value="CRS504-4XQ">MikroTik 4 Port (4× 100G QSFP28)</option>
+  <option value="CRS520-4XS-16XQ">MikroTik 20 Port (16× 100G QSFP28 + 4× 25G SFP28)</option>
+  <option value="CCR2216-1G-12XS-2XQ">MikroTik 14 Port (12× 25G SFP28 + 2× 100G QSFP28)</option>
+  <option value="CCR2116-12G-4S+">MikroTik 16 Port (12× 1G Copper + 4× 10G SFP+)</option>
+  <option value="CCR2004-1G-12S+2XS">MikroTik 14 Port (12× 10G SFP+ + 2× 25G SFP28)</option>
+  <option value="CCR1072-1G-8S+">MikroTik 8 Port (8× 10G SFP+)</option>
+  <!-- Ruijie / Reyee -->
   <option value="RG-S6220-48XS6QXS">Ruijie 54 Port (48× 10G SFP+ Te0/ + 6× 40G QSFP+ Fo0/)</option>
   <option value="RG-S6220-24XS">Ruijie 24 Port (24× 10G SFP+ Te0/)</option>
   <option value="RG-S6120-20XS4VS2QXS">Ruijie 26 Port (20× 10G Te0/ + 4× 25G TF0/ + 2× 40G Fo0/)</option>
   <option value="RG-S6510-48VS8CQ">Ruijie 56 Port (48× 25G TF0/ + 8× 100G Hu0/)</option>
+  <option value="RG-S6580-24DC8QC">Ruijie 32 Port (24× 100G + 8× 400G)</option>
   <option value="RG-S5750C-28GT4XS">Ruijie 28 Port (24× 1G Gi0/ + 4× 10G Te0/)</option>
-  <option value="QFX5200-32C">Juniper 32 Port (32× 100G QSFP28, et-0/0/0..31)</option>
-  <option value="QFX5120-48Y">Juniper 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
-  <option value="Nexus 93180YC">Cisco 54 Port (48× 25G SFP28 + 6× 100G QSFP28)</option>
-  <option value="C9200L-24T-4X">Cisco Catalyst 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
-  <option value="C9300-48P-4X">Cisco Catalyst 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
-  <option value="CRS326-24G-2S+">MikroTik 26 Port (24× 1G Copper + 2× 10G SFP+)</option>
-  <option value="CRS328-24P-4S+">MikroTik 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
-  <option value="CRS354-48G-4S+2Q+">MikroTik 54 Port (48× 1G + 4× 10G + 2× 40G)</option>
-  <option value="CCR2216-1G-12XS-2XQ">MikroTik 14 Port (12× 25G SFP28 + 2× 100G QSFP28)</option>
-  <option value="CE6865-48S8CQ">Huawei 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
-  <option value="S6730-H24X6C">Huawei 30 Port (24× 10G SFP+ + 6× 100G QSFP28)</option>
-  <option value="S5735-L24T4X">Huawei 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
   <option value="RG-S5750C-28SFP4XS">Ruijie 28 Port (24× 1G SFP + 4× 10G SFP+)</option>
   <option value="RG-S2910-24GT4XS">Ruijie 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <!-- H3C / HPE / Aruba -->
+  <option value="S6850-56HF">H3C 56 Port (48× 10G/25G + 8× 100G QSFP28)</option>
+  <option value="S6800-54QT">H3C 54 Port (48× 10G + 6× 40G QSFP+)</option>
+  <option value="S5560X-54C-EI">H3C 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S5130S-28P-EI">H3C 28 Port (24× 1G Copper + 4× 1G SFP)</option>
+  <option value="Aruba 8325-48Y8C">Aruba CX 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="Aruba 8320-48P6Q">Aruba CX 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="Aruba 6300M-48G">Aruba CX 52 Port (48× 1G Copper + 4× 10G/25G SFP)</option>
+  <option value="Aruba 2930F-24G-4SFP+">Aruba 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="JL253A">HPE Aruba 2930F 28 Port (24× 1G + 4× 10G SFP+)</option>
+  <option value="JL254A">HPE Aruba 2930F 52 Port (48× 1G + 4× 10G SFP+)</option>
+  <!-- Dell / Force10 -->
+  <option value="S5248F-ON">Dell PowerSwitch 54 Port (48× 25G SFP28 + 6× 100G QSFP28)</option>
+  <option value="S5232F-ON">Dell PowerSwitch 32 Port (32× 100G QSFP28)</option>
+  <option value="S4148F-ON">Dell PowerSwitch 54 Port (48× 10G SFP+ + 6× 40G/100G)</option>
+  <option value="S4048-ON">Dell Force10 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="N3248TE-ON">Dell PowerSwitch 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="Z9264F-ON">Dell Spine 64 Port (64× 100G QSFP28)</option>
+  <!-- ZTE / BDCOM / FiberHome -->
+  <option value="ZXR10 5960-64H">ZTE 54 Port (48× 10G SFP+ + 6× 40G/100G)</option>
+  <option value="ZXR10 5950-56PM">ZTE 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="ZXR10 5250-28TC">ZTE 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S5600-48T6Q">BDCOM 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="S3956">BDCOM 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S2928E">BDCOM 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="S5800-48X6Q">FiberHome 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <!-- Extreme / Brocade / Nokia / Alcatel-Lucent -->
+  <option value="X670-G2-48x-4q">ExtremeXOS 52 Port (48× 10G SFP+ + 4× 40G QSFP+)</option>
+  <option value="X460-G2-48t-10G4">ExtremeXOS 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="ICX7450-48">Brocade / Ruckus 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="ICX7750-48F">Brocade / Ruckus 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="SLX9150-48Y">Extreme SLX 54 Port (48× 25G SFP28 + 6× 100G QSFP28)</option>
+  <option value="7210 SAS-Mxp">Nokia Carrier 26 Port (22× 1G SFP + 4× 10G SFP+)</option>
+  <option value="7250 IXR-e">Nokia Carrier 34 Port (24× 10G + 8× 25G + 2× 100G)</option>
+  <option value="OS6860E-48">Alcatel-Lucent OmniSwitch 52 Port (48× 1G + 4× 10G SFP+)</option>
+  <option value="OS6900-X48C6">Alcatel-Lucent OmniSwitch 54 Port (48× 10G + 6× 100G)</option>
+  <!-- TP-Link / Ubiquiti / D-Link / FS.com / NVIDIA / Fortinet / Allied / Netgear / Zyxel / Edgecore -->
+  <option value="TL-SG3428X">TP-Link JetStream 28 Port (24× 1G Copper + 4× 10G SFP+)</option>
+  <option value="TL-SG3452X">TP-Link JetStream 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="TL-SX3016F">TP-Link JetStream 16 Port (16× 10G SFP+)</option>
+  <option value="USW-Pro-48">Ubiquiti UniFi 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="USW-Pro-24">Ubiquiti UniFi 26 Port (24× 1G Copper + 2× 10G SFP+)</option>
+  <option value="USW-Pro-Aggregation">Ubiquiti UniFi 32 Port (28× 10G SFP+ + 4× 25G SFP28)</option>
+  <option value="ES-48-500W">Ubiquiti EdgeSwitch 52 Port (48× 1G + 2× 10G SFP+ + 2× 1G SFP)</option>
+  <option value="DGS-3630-52TC">D-Link 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="DXS-3400-24SC">D-Link 24 Port (24× 10G SFP+)</option>
+  <option value="S5860-20SQ">FS.com 26 Port (20× 10G + 4× 25G + 2× 40G)</option>
+  <option value="S5850-48S6Q">FS.com 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
+  <option value="N8560-48BC">FS.com 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="SN2700">NVIDIA Mellanox 32 Port (32× 100G QSFP28)</option>
+  <option value="SN2410">NVIDIA Mellanox 56 Port (48× 25G SFP28 + 8× 100G QSFP28)</option>
+  <option value="SN3700C">NVIDIA Mellanox 32 Port (32× 100G QSFP28)</option>
+  <option value="FS-1048E">Fortinet FortiSwitch 54 Port (48× 10G SFP+ + 6× 40G/100G)</option>
+  <option value="FS-448E">Fortinet FortiSwitch 52 Port (48× 1G Copper + 4× 10G SFP+)</option>
+  <option value="x530-28GTXm">Allied Telesis 28 Port (24× 1G + 4× 10G SFP+)</option>
+  <option value="M4300-52G">Netgear 52 Port (48× 1G Copper + 4× 10G)</option>
+  <option value="XGS2220-54">Zyxel 54 Port (48× 1G + 6× 10G SFP+)</option>
+  <option value="AS7726-32X">Edgecore 32 Port (32× 100G QSFP28)</option>
+  <option value="AS5812-54X">Edgecore 54 Port (48× 10G SFP+ + 6× 40G QSFP+)</option>
   <option value="Switch 24 Port">Switch Standar 24 Port</option>
   <option value="Switch 48 Port">Switch Standar 48 Port</option>
 </datalist>
@@ -380,13 +536,21 @@
         </div>
         <div><label class="field-label">Hostname <span class="text-slate-400 font-normal">(Otomatis via SNMP jika kosong)</span></label><input id="mSwHostname" class="field" placeholder="Kosongkan untuk auto-detect SNMP, atau isi manual" oninput="onSwitchModelSpecChange()"></div>
         <div class="grid grid-cols-2 gap-3">
-          <div><label class="field-label">Vendor <span class="text-slate-400 font-normal">(Opsional)</span></label><input id="mSwVendor" class="field" placeholder="Otomatis via SNMP" oninput="onSwitchModelSpecChange()"></div>
+          <div><label class="field-label">Vendor <span class="text-slate-400 font-normal">(Opsional)</span></label><input id="mSwVendor" list="switchVendorOptionsList" class="field" placeholder="Otomatis via SNMP" oninput="onSwitchModelSpecChange()"></div>
           <div><label class="field-label">Tipe / Model Switch <span class="text-slate-400 font-normal">(Opsional)</span></label><input id="mSwModel" list="switchModelOptionsList" class="field" placeholder="Otomatis via SNMP" oninput="onSwitchModelSpecChange()"></div>
         </div>
         <div id="mSwDetectedSpecHint" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium"></div>
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div><label class="field-label">Management IP</label><input id="mSwIp" class="field" placeholder="10.10.1.10" oninput="onSwitchSnmpInput()"></div>
           <div><label class="field-label">SNMP Community</label><input id="mSwSnmpCommunity" class="field" placeholder="public (auto-detect switch)" oninput="onSwitchSnmpInput()"></div>
+          <div>
+            <label class="field-label">Versi SNMP</label>
+            <select id="mSwSnmpVersion" class="field" onchange="onSwitchSnmpInput()">
+              <option value="v2c" selected>SNMP v2c (Default)</option>
+              <option value="v1">SNMP v1 (Legacy)</option>
+              <option value="auto">Auto (v2c → v1)</option>
+            </select>
+          </div>
           <div><label class="field-label">Status</label><select id="mSwStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
         </div>
         <div id="mSwSnmpAutoHint" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium">⚡ Mode SNMP Aktif: Hostname, Vendor/Tipe Switch, seluruh Port, Rate, LAG &amp; VLAN akan dideteksi dan dipetakan otomatis.</div>
@@ -434,7 +598,7 @@
 </div>
 
 <datalist id="portTypeOptionsList">
-  <option value="1G Copper"><option value="1G SFP"><option value="10G Copper"><option value="10G SFP+"><option value="25G SFP28"><option value="40G QSFP+"><option value="100G QSFP28">
+  <option value="1G Copper"><option value="1G SFP"><option value="10G Copper"><option value="10G SFP+"><option value="25G SFP28"><option value="40G QSFP+"><option value="100G QSFP28"><option value="200G QSFP56"><option value="400G QSFP-DD">
 </datalist>
 
 <div id="masterPortModal" class="modal-backdrop modal-mid hidden" onclick="if(event.target===this)closeModal('masterPortModal')">

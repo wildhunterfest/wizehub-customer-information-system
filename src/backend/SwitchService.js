@@ -82,7 +82,8 @@ function apiSaveSwitch(sessionToken, payload) {
     var hasSnmpEnabled = payload.snmpEnabled !== undefined;
     var snmpEnabled = hasSnmpEnabled ? isTrue_(payload.snmpEnabled) : true;
     var hasSnmpVersion = payload.snmpVersion !== undefined;
-    var snmpVersion = clean_(payload.snmpVersion) || "v2c";
+    var rawSnmpVer = clean_(payload.snmpVersion).toLowerCase();
+    var snmpVersion = (rawSnmpVer === "v1" || rawSnmpVer === "1") ? "v1" : (rawSnmpVer === "auto" ? "auto" : "v2c");
     var hasSnmpCommunity = payload.snmpCommunity !== undefined;
     var snmpCommunity = clean_(payload.snmpCommunity);
     var status = clean_(payload.status) || "Active";
@@ -177,6 +178,7 @@ function apiSaveSwitch(sessionToken, payload) {
       existing.MODEL = model;
       var ipChanged = false;
       var commChanged = false;
+      var verChanged = false;
       if (auth.permissions["sensitive:view_mgmt_ip"] && mgmtIp !== "Restricted") {
         ipChanged = clean_(existing.MANAGEMENT_IP) !== mgmtIp;
         existing.MANAGEMENT_IP = mgmtIp;
@@ -185,13 +187,17 @@ function apiSaveSwitch(sessionToken, payload) {
       else if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
         existing.SNMP_ENABLED = !!snmpCommunity;
       }
-      if (hasSnmpVersion) existing.SNMP_VERSION = snmpVersion;
-      else if (!clean_(existing.SNMP_VERSION)) existing.SNMP_VERSION = "v2c";
+      if (hasSnmpVersion) {
+        verChanged = clean_(existing.SNMP_VERSION || "v2c").toLowerCase() !== snmpVersion;
+        existing.SNMP_VERSION = snmpVersion;
+      } else if (!clean_(existing.SNMP_VERSION)) {
+        existing.SNMP_VERSION = "v2c";
+      }
       if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
         commChanged = clean_(existing.SNMP_COMMUNITY) !== snmpCommunity;
         existing.SNMP_COMMUNITY = snmpCommunity;
       }
-      if (ipChanged || commChanged) {
+      if (ipChanged || commChanged || verChanged) {
         existing.LAST_TRAP_AT = "";
         existing.LAST_TRAP_TYPE = "";
         existing.LAST_TRAP_SUMMARY = "";

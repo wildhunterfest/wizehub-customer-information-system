@@ -57,17 +57,19 @@ function normalizeSnmpPortToken_(rawName) {
   return s
     .replace(/^FourHundredGig(?:abit)?E(?:thernet)?|^400GE/i, "400ge")
     .replace(/^TwoHundredGig(?:abit)?E(?:thernet)?|^200GE/i, "200ge")
-    .replace(/^HundredGig(?:abit)?E(?:thernet)?|^100GE/i, "hu")
-    .replace(/^FortyGig(?:abit)?E(?:thernet)?|^40GE/i, "fo")
-    .replace(/^Twenty-?FiveGig(?:abit)?E(?:thernet)?|^TFGig(?:abit)?E(?:thernet)?|^25GE/i, "tf")
-    .replace(/^Ten-?Gig(?:abit)?E(?:thernet)?|^XGigabitEthernet|^XGE|^XG(?=\d)|^10GE/i, "te")
+    .replace(/^HundredGig(?:abit)?E(?:thernet)?|^100GE|^cgei-/i, "hu")
+    .replace(/^FortyGig(?:abit)?E(?:thernet)?|^40GE|^xlgei-/i, "fo")
+    .replace(/^Twenty-?FiveGig(?:abit)?E(?:thernet)?|^TFGig(?:abit)?E(?:thernet)?|^25GE|^xxvgei-/i, "tf")
+    .replace(/^Ten-?Gig(?:abit)?E(?:thernet)?|^XGigabitEthernet|^TGigaEthernet|^XGE|^XG(?=\d)|^10GE|^xgei-/i, "te")
     .replace(/^Multi-?Gig(?:abit)?E(?:thernet)?|^MultiGE/i, "mge")
-    .replace(/^GigabitEthernet|^GigE|^GE(?=\d)/i, "gi")
+    .replace(/^GigabitEthernet|^GigaEthernet|^GigE|^GE(?=\d)|^gei-/i, "gi")
     .replace(/^FastEthernet/i, "fa")
     .replace(/^Ethernet/i, "et")
     .replace(/^Port-?Channel/i, "po")
     .replace(/^AggregatePort/i, "ag")
     .replace(/^Bridge-?Aggregation/i, "bagg")
+    .replace(/^Port-?aggregator/i, "pa")
+    .replace(/^smartgroup/i, "smartgroup")
     .toLowerCase();
 }
 
@@ -524,43 +526,12 @@ function detectSwitchVendorAndModelFromSnmp_(payload) {
     sysName = sysName.split(".")[0];
   }
 
-  var vendor = rawVendor;
-  if (!vendor && sysObjId) {
-    if (/^1\.3\.6\.1\.4\.1\.30065\b/.test(sysObjId)) vendor = "Arista";
-    else if (/^1\.3\.6\.1\.4\.1\.2011\b/.test(sysObjId)) vendor = "Huawei";
-    else if (/^1\.3\.6\.1\.4\.1\.2636\b/.test(sysObjId)) vendor = "Juniper";
-    else if (/^1\.3\.6\.1\.4\.1\.4881\b/.test(sysObjId)) vendor = "Ruijie";
-    else if (/^1\.3\.6\.1\.4\.1\.14988\b/.test(sysObjId)) vendor = "MikroTik";
-    else if (/^1\.3\.6\.1\.4\.1\.9\b/.test(sysObjId)) vendor = "Cisco";
-    else if (/^1\.3\.6\.1\.4\.1\.25506\b/.test(sysObjId)) vendor = "H3C";
-    else if (/^1\.3\.6\.1\.4\.1\.(?:11|14823|47196)\b/.test(sysObjId)) vendor = "Aruba";
-    else if (/^1\.3\.6\.1\.4\.1\.674\b/.test(sysObjId)) vendor = "Dell";
-  }
-  if (!vendor && sysDescr) {
-    if (/arista|eos/i.test(sysDescr)) vendor = "Arista";
-    else if (/huawei|versatile routing platform|\bvrp\b/i.test(sysDescr)) vendor = "Huawei";
-    else if (/juniper|junos/i.test(sysDescr)) vendor = "Juniper";
-    else if (/ruijie|rgos/i.test(sysDescr)) vendor = "Ruijie";
-    else if (/mikrotik|routeros/i.test(sysDescr)) vendor = "MikroTik";
-    else if (/cisco|nx-os|ios/i.test(sysDescr)) vendor = "Cisco";
-    else if (/\bh3c\b|comware/i.test(sysDescr)) vendor = "H3C";
-    else if (/aruba|hewlett|procurve/i.test(sysDescr)) vendor = "Aruba";
-    else if (/\bdell\b|force10/i.test(sysDescr)) vendor = "Dell";
-  }
-
-  var model = rawModel;
-  if (!model && sysDescr) {
-    var modelMatch =
-      sysDescr.match(/\b(DCS-\S+|CCS-\S+)\b/i) ||
-      sysDescr.match(/\b(RG-[SN][A-Z0-9-]+)\b/i) ||
-      sysDescr.match(/\b((?:CE|NE)\d{2,4}[A-Z0-9-]*)\b/i) ||
-      sysDescr.match(/\b((?:QFX|EX|MX|SRX)\d{3,4}[A-Z0-9-]*)\b/i) ||
-      sysDescr.match(/\b((?:CRS|CCR|RB)\d{3,4}[A-Z0-9+.-]*)\b/i) ||
-      sysDescr.match(/\b(N\dK-[A-Z0-9-]+|WS-C\S+|NCS-\S+)\b/i) ||
-      sysDescr.match(/\b(C\d{4}[A-Z0-9-]*|ASR\d+[A-Z0-9-]*)\b/i) ||
-      sysDescr.match(/\b(JL\d{3}A|J\d{4}A|S\d{4}[A-Z0-9-]{2,}|Z\d{4}[A-Z0-9-]*)\b/i);
-    if (modelMatch) model = modelMatch[1].replace(/[),;]+$/, "");
-  }
+  var vendor = (typeof detectSwitchVendorFromCatalog_ === "function")
+    ? detectSwitchVendorFromCatalog_(sysObjId, sysDescr, rawVendor)
+    : rawVendor;
+  var model = (typeof extractSwitchModelFromCatalog_ === "function")
+    ? extractSwitchModelFromCatalog_(sysDescr, rawModel)
+    : rawModel;
 
   return {
     sysName: sysName,
@@ -609,21 +580,21 @@ function inferSnmpPortTypeRate_(speedMbps, portName, currentType, ifType, hwSpec
   var isLinkUp = normalizeSnmpOperStatus_(operStatus) === "Up";
   if (Number(ifType) === 161 || isBondingPortName_(name)) return "LAG / Bonding";
 
-  // Hardware cage speed declared directly in interface name across Arista, Cisco, Huawei, Juniper, Ruijie, H3C, MikroTik, Aruba, Dell
+  // Hardware cage speed declared directly in interface name across 30+ switch vendors
   var cageRate = "";
   if (/^(?:400GE|FourHundredGig)/i.test(name)) cageRate = "400G QSFP-DD";
   else if (/^(?:200GE|TwoHundredGig)/i.test(name)) cageRate = "200G QSFP56";
-  else if (/^(?:Hu|HundredGig|100GE|qsfp28)/i.test(name)) cageRate = "100G QSFP28";
-  else if (/^(?:Fo|FortyGig|40GE|qsfpplus|qsfp(?!28))/i.test(name)) cageRate = "40G QSFP+";
-  else if (/^(?:TF|TFGig|Twenty-?FiveGig|25GE|sfp28)/i.test(name)) cageRate = "25G SFP28";
-  else if (/^(?:Te|Ten-?Gig|XGigabit|XGE|XG(?=\d)|10GE|xe-|sfp-?sfpplus)/i.test(name)) cageRate = "10G SFP+";
+  else if (/^(?:Hu|HundredGig|100GE|cgei-|qsfp28)/i.test(name)) cageRate = "100G QSFP28";
+  else if (/^(?:Fo|FortyGig|40GE|xlgei-|qsfpplus|qsfp(?!28))/i.test(name)) cageRate = "40G QSFP+";
+  else if (/^(?:TF|TFGig|Twenty-?FiveGig|25GE|xxvgei-|sfp28)/i.test(name)) cageRate = "25G SFP28";
+  else if (/^(?:Te|Ten-?Gig|XGigabit|TGigaEthernet|XGE|XG(?=\d)|10GE|xe-|xgei-|sfp-?sfpplus)/i.test(name)) cageRate = "10G SFP+";
   else if (/^et-/i.test(name)) cageRate = inferBankRateFromHwSpec_(name, hwSpec) || (hwSpec && hwSpec.portType) || "100G QSFP28";
-  else if (/^(?:Gi|Gig|ge-|GE(?=\d)|sfp(?!28|-?sfpplus))/i.test(name)) {
+  else if (/^(?:Gi|Gig|GigaEthernet|ge-|gei-|GE(?=\d)|sfp(?!28|-?sfpplus))/i.test(name)) {
     cageRate = clean_(currentType).toLowerCase().indexOf("copper") !== -1 ? "1G Copper" : "1G SFP";
   } else if (/^(?:Fa|Fast|ether\d)/i.test(name)) {
     cageRate = "1G Copper";
-  } else if (/^Et(?:h(?:ernet)?)?\d/i.test(name)) {
-    // Arista / Cisco Nexus generic EthernetX: check detected hardware bank speed (e.g. DCS-7050S-52: 1..48=10G, 49..52=40G)
+  } else if (/^(?:Et(?:h(?:ernet)?)?\s*\d|swp\d|port\s*\d|\d+[:/]\d+)/i.test(name)) {
+    // Generic multi-vendor port numbering (Arista, Cisco Nexus, Dell OS10, Cumulus swp, Fortinet/Allied port, Extreme 1:1, Aruba/Nokia/Brocade 1/1/1)
     cageRate = inferBankRateFromHwSpec_(name, hwSpec);
   }
 
@@ -667,13 +638,13 @@ function isManageableSnmpInterfaceName_(rawName, ifType) {
   if (/^(?:vlan|vl\d|vlanif|irb|bvi|bdi\d|svi\d|null|nu\d*$|lo\d*$|loopback|inloop|management|mgmt|m-gig|meth|me\d|oob|eth0$|em0$|fxp\d|vme|console|aux|stack|cpu|vty|tunnel|gre|tun|mtun|utun|sit\d|nve\d|vxlan|vtep|bridge|wireguard|wg\d|ovpn|l2tp|pptp|sstp|pppoe|eoip|ipip|veth|appgig|bluetooth|virtual|control|inband|internal|backplane|fabric|cpp\b|vrf|span|mirror|erspan|recycle|rcy-|fpc\d|pc-\d|pfe-|pfh-|cbp\d|demux|esi|fts\d|gr-|ip-|lc-|lt-|mt-|pd-|pe-|pip\d|pp\d|rbeb|sp-|st\d|bme|jsrv|lsi|pimd|pime|tap|dsc)/i.test(s)) {
     return false;
   }
-  // Exclude L3/VLAN subinterfaces (e.g. ge-0/0/0.0, Ethernet1/1.100, 10GE1/0/1.200, Po1.100, ae0.0, Eth-Trunk1.100)
-  if (/\.\d+$/.test(s)) return false;
+  // Exclude L3/VLAN subinterfaces (e.g. ge-0/0/0.0, Ethernet1/1.100, 10GE1/0/1.200) while preserving Allied Telesis physical port1.0.1
+  if (/\.\d+$/.test(s) && !/^port\d+\.\d+\.\d+$/i.test(s)) return false;
   // Exclude explicit non-physical loopback / tunnel / L2-L3 VLAN ifTypes unless clearly a bonding/LAG interface
   if ((t === 24 || t === 131 || t === 135 || t === 136 || t === 209) && !isBondingPortName_(s)) {
     return false;
   }
-  if (/^(?:Gi|Gig|Gigabit|Te|Ten-?Gig|XG|XGigabit|XGE|Fo|Forty|Hu|Hundred|TF|TFGig|Twenty-?Five|TwoHundred|FourHundred|Multi-?Gig|MultiGE|Fa|Fast|Et|Eth|GE|10GE|25GE|40GE|100GE|200GE|400GE|ge-|xe-|et-|sfp|qsfp|ether|combo|swp\d|Po\d|Port-?Channel|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag\d|bonding|\d+\/\d+)/i.test(s)) {
+  if (/^(?:Gi|Gig|Gigabit|GigaEthernet|TGigaEthernet|Te|Ten-?Gig|XG|XGigabit|XGE|Fo|Forty|Hu|Hundred|TF|TFGig|Twenty-?Five|TwoHundred|FourHundred|Multi-?Gig|MultiGE|Fa|Fast|Et|Eth|GE|10GE|25GE|40GE|100GE|200GE|400GE|ge-|xe-|et-|gei-|xgei-|xxvgei-|xlgei-|cgei-|sfp|qsfp|ether|combo|swp\d|port\s*\d|Po\d|Port-?Channel|Port-?aggregator|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag-?\d|bonding|bond\d|smartgroup\d|sa\d|\d+[:/]\d+)/i.test(s)) {
     return true;
   }
   if (t === 6 || t === 161) return true;
