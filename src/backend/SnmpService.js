@@ -155,18 +155,20 @@ function resolvePortForSnmpTrap_(sw, swPorts, payload) {
   }
 
   var ifIndex = clean_(payload.ifIndex);
+  var portHint = clean_(payload.portName);
+  var normHint = portHint ? normalizeSnmpPortToken_(portHint) : "";
   var ifMap = sw ? parseJsonSafe_(sw.SNMP_IFINDEX_MAP_JSON, {}) : {};
   if (ifIndex && ifMap && ifMap[ifIndex]) {
     var mappedPort = swPorts.find(function(p) { return clean_(p.PORT_ID) === clean_(ifMap[ifIndex]); });
-    if (mappedPort) return mappedPort;
+    if (mappedPort && (!normHint || normalizeSnmpPortToken_(mappedPort.PORT_NAME) === normHint)) {
+      return mappedPort;
+    }
   }
 
-  var portHint = clean_(payload.portName);
   if (portHint) {
     var exact = swPorts.find(function(p) { return clean_(p.PORT_NAME).toLowerCase() === portHint.toLowerCase(); });
     if (exact) return exact;
 
-    var normHint = normalizeSnmpPortToken_(portHint);
     if (normHint) {
       var byNorm = swPorts.find(function(p) { return normalizeSnmpPortToken_(p.PORT_NAME) === normHint; });
       if (byNorm) return byNorm;
@@ -712,6 +714,13 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   });
   var ifMap = parseJsonSafe_(sw.SNMP_IFINDEX_MAP_JSON, {});
   var polledPorts = Array.isArray(payload.ports) ? payload.ports : [];
+  var polledLagMemberCount = polledPorts.filter(function(item) {
+    if (!item || typeof item !== "object") return false;
+    var pNm = clean_(item.portName || item.ifName || item.ifDescr);
+    var isB = Number(item.ifType || 0) === 161 || isBondingPortName_(pNm);
+    return !isB && !!clean_(item.bondingGroup);
+  }).length;
+  var syncBondingRemovals = isTrue_(payload.hasLagTelemetry) && polledLagMemberCount > 0;
 
   var updatedPorts = 0;
   var createdPorts = 0;
@@ -779,6 +788,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       }
       if (bondingGrp && clean_(matched.BONDING_GROUP) !== bondingGrp) {
         matched.BONDING_GROUP = bondingGrp;
+        changed = true;
+      } else if (!isBond && !bondingGrp && syncBondingRemovals && clean_(matched.BONDING_GROUP)) {
+        matched.BONDING_GROUP = "";
         changed = true;
       }
       if (isLikelyUplink && clean_(matched.PORT_ROLE) !== "Uplink") {

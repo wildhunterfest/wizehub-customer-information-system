@@ -3239,7 +3239,7 @@ function detectSwitchBondingSpecClient(vendor, model, hostname, swPorts) {
   return spec;
 }
 
-function buildSwitchBondingGroups(sw, swPorts) {
+function buildSwitchBondingGroups(sw, swPorts, isSnmpLive = false) {
   const groupsMap = {};
   const orderedNames = [];
   const register = (nm) => {
@@ -3267,12 +3267,12 @@ function buildSwitchBondingGroups(sw, swPorts) {
   return orderedNames.map((name, idx) => {
     const g = groupsMap[name];
     const lp = g.logicalPort;
-    const members = g.members;
-    const activeMembers = members.filter(m => !isPortDownStatus(m.OPERATIONAL_STATUS) && m.IS_OCCUPIED);
+    const members = g.members.slice().sort((a, b) => String(a.PORT_NAME || '').localeCompare(String(b.PORT_NAME || ''), undefined, { numeric: true, sensitivity: 'base' }));
+    const activeMembers = members.filter(m => !isPortDownStatus(m.OPERATIONAL_STATUS) && (isSnmpLive || m.IS_OCCUPIED));
     const downMembers = members.filter(m => isPortDownStatus(m.OPERATIONAL_STATUS));
     const isLogicalDown = lp ? isPortDownStatus(lp.OPERATIONAL_STATUS) : false;
     const isDown = isLogicalDown || (members.length > 0 && downMembers.length === members.length);
-    const isUp = !isDown && (activeMembers.length > 0 || (lp && lp.IS_OCCUPIED));
+    const isUp = !isDown && (activeMembers.length > 0 || (lp && (isSnmpLive || lp.IS_OCCUPIED)));
 
     let totalGbps = 0;
     const memberSpeeds = new Set();
@@ -3420,10 +3420,11 @@ function renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts) {
     const clickAttr = isPicker
       ? (canPickThis ? `onclick="pickPortInForm('${escapeHtml(opts.pickerPrefix || 'c')}', '${escapeHtml(g.portId)}')"` : '')
       : (canManage ? `onclick="openSwitchBondingModal('${escapeHtml(sw.SWITCH_ID)}', '${escapeHtml(g.portId)}', '${escapeHtml(g.name)}')"` : '');
+    const isSnmpLive = !!(opts && opts.isSnmpLive);
     const membersHtml = g.members.length
       ? g.members.map(m => {
           const mDown = isPortDownStatus(m.OPERATIONAL_STATUS);
-          const mUp = !mDown && !!m.IS_OCCUPIED;
+          const mUp = !mDown && (isSnmpLive || !!m.IS_OCCUPIED);
           const dotCls = mDown ? 'down' : (mUp ? 'up' : '');
           return `<span class="sw-lag-member" title="${escapeHtml(m.PORT_NAME)} (${escapeHtml(m.PORT_TYPE || '-')})"><span class="sw-lag-member-dot ${dotCls}"></span>${escapeHtml(getChassisPortNumber(m.PORT_NAME, 0))}</span>`;
         }).join('')
@@ -3525,7 +3526,7 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const bondingSpec = (sw.BONDING_SPEC && sw.BONDING_SPEC.prefix)
     ? Object.assign({ sectionTitle: detectSwitchBondingSpecClient(sw.VENDOR, sw.MODEL, sw.HOSTNAME, allSwPorts).sectionTitle }, sw.BONDING_SPEC)
     : detectSwitchBondingSpecClient(sw.VENDOR, sw.MODEL, sw.HOSTNAME, allSwPorts);
-  const bondingGroups = buildSwitchBondingGroups(sw, allSwPorts);
+  const bondingGroups = buildSwitchBondingGroups(sw, allSwPorts, isSnmpLive);
   const lagMetaMap = {};
   bondingGroups.forEach(g => { lagMetaMap[g.name] = g; });
 
@@ -3601,7 +3602,7 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
     : '';
 
   if (viewMode === 'table') {
-    const bondingStripHtml = renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts);
+    const bondingStripHtml = renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, slotOpts);
     return `${headerHtml}${filterBarHtml}${nmsTableHtml}${bondingStripHtml}`;
   }
 
@@ -3663,7 +3664,7 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
        </div>`
     : '';
 
-  const bondingStripHtml = renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts);
+  const bondingStripHtml = renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, slotOpts);
   const chassisHtml = `<div id="swChassis-${escapeHtml(sw.SWITCH_ID)}" class="sw-chassis"><div class="sw-bank">${banksHtml.join('')}</div>${trailingHtml}</div>`;
   const splitGap = viewMode === 'both' ? '<div class="mt-2.5"></div>' : '';
   return `${headerHtml}${filterBarHtml}${chassisHtml}${splitGap}${nmsTableHtml}${bondingStripHtml}`;
