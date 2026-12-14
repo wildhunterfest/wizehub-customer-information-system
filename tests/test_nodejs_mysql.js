@@ -340,33 +340,48 @@ async function run() {
     const oidCmp = (a, b) => {
       const pa = a.split('.').map(Number);
       const pb = b.split('.').map(Number);
-      const n = Math.max(pa.length, pb.length);
+      const n = Math.min(pa.length, pb.length);
       for (let i = 0; i < n; i++) {
-        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+        if (pa[i] !== pb[i]) return pa[i] - pb[i];
       }
-      return 0;
+      return pa.length - pb.length;
     };
+    const vlan3010Mask = Buffer.from([0x80, 0, 0, 0, 0, 0, 0x80]); // bridgePort 1 & 49
+    const vlan3020Mask = Buffer.from([0x40, 0, 0, 0, 0, 0, 0x80]); // bridgePort 2 & 49
     const mockMib = [
-      { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-MOCK-POLL-01' },
-      { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: 'Ethernet1/1' },
-      { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: 'Ethernet1/2' },
+      { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Arista Networks EOS version 4.29.2F running on an Arista Networks DCS-7050S-52' },
+      { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.30065.1.3011.7050.3282.52' },
+      { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-ARISTA-ZTP-01.corp.local' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: 'TenGigabitEthernet1/1' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: 'TenGigabitEthernet1/2' },
       { oid: '1.3.6.1.2.1.2.2.1.2.49', type: 'octet', value: 'FortyGigabitEthernet1/49' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.100', type: 'octet', value: 'Port-Channel1' },
+      { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+      { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+      { oid: '1.3.6.1.2.1.2.2.1.3.49', type: 'int', value: 6 },
+      { oid: '1.3.6.1.2.1.2.2.1.3.100', type: 'int', value: 161 }, // ieee8023adLag
       { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 2 }, // Down
       { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 }, // Up
       { oid: '1.3.6.1.2.1.2.2.1.8.49', type: 'int', value: 1 }, // Up
+      { oid: '1.3.6.1.2.1.2.2.1.8.100', type: 'int', value: 1 }, // Up
       { oid: '1.3.6.1.2.1.17.1.4.1.2.1', type: 'int', value: 1 },
       { oid: '1.3.6.1.2.1.17.1.4.1.2.2', type: 'int', value: 2 },
       { oid: '1.3.6.1.2.1.17.1.4.1.2.49', type: 'int', value: 49 },
       { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3010', type: 'octet', value: 'VLAN-CUST-3010' },
       { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3020', type: 'octet', value: 'VLAN-CUST-3020' },
+      { oid: '1.3.6.1.2.1.17.7.1.4.3.1.2.3010', type: 'octet', value: vlan3010Mask },
+      { oid: '1.3.6.1.2.1.17.7.1.4.3.1.2.3020', type: 'octet', value: vlan3020Mask },
       { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1.1', type: 'gauge', value: 3010 },
       { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1.2', type: 'gauge', value: 3020 },
-      { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 10000 },
+      { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 0 }, // Down port speed = 0, must infer 10G SFP+ from TenGigabitEthernet!
       { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 10000 },
       { oid: '1.3.6.1.2.1.31.1.1.1.15.49', type: 'gauge', value: 40000 },
+      { oid: '1.3.6.1.2.1.31.1.1.1.15.100', type: 'gauge', value: 10000 },
       { oid: '1.3.6.1.2.1.31.1.1.1.18.1', type: 'octet', value: 'CUST-MOCK-01' },
       { oid: '1.3.6.1.2.1.31.1.1.1.18.2', type: 'octet', value: 'CUST-MOCK-02' },
-      { oid: '1.3.6.1.2.1.31.1.1.1.18.49', type: 'octet', value: 'Uplink Core-Z' }
+      { oid: '1.3.6.1.2.1.31.1.1.1.18.49', type: 'octet', value: 'Uplink Core-Z' },
+      { oid: '1.3.6.1.2.1.31.1.1.1.18.100', type: 'octet', value: 'LAG Customer Agg' },
+      { oid: '1.2.840.10006.300.43.1.2.1.1.13.2', type: 'int', value: 100 } // port 2 attached to Port-Channel1 (100)
     ].sort((a, b) => oidCmp(a.oid, b.oid));
 
     const mockAgent = dgram.createSocket('udp4');
@@ -401,19 +416,17 @@ async function run() {
 
     try {
       snmpPoller.port = mockPort;
+      // Save switch with ONLY DC, Rack, Management IP & SNMP Community (blank hostname/vendor/model!)
       const swPollRes = await runtime2.callRpc('apiSaveSwitch', [token, {
         dcId: 'DC-ALPHA',
         rackId: rackUdp.rackId,
-        hostname: 'SW-MOCK-POLL-01',
-        vendor: 'Arista',
-        model: 'DCS-7050S-52-R',
         managementIp: '127.0.0.1',
         snmpCommunity: 'public-demo',
         status: 'Active'
       }]);
       assert.strictEqual(swPollRes.success, true);
 
-      // Click "↻ SNMP" -> POST /api/rpc apiSyncSwitchSnmpNow -> live UDP walk -> MySQL!
+      // Click "↻ SNMP" -> POST /api/rpc apiSyncSwitchSnmpNow -> live UDP walk -> full auto-discovery into MySQL!
       const syncRpc = await httpRequest(`${baseUrl}/api/rpc`, 'POST', {
         fn: 'apiSyncSwitchSnmpNow',
         args: [token, swPollRes.switchId]
@@ -421,26 +434,38 @@ async function run() {
       assert.strictEqual(syncRpc.status, 200);
       const syncJson = JSON.parse(syncRpc.body);
       assert.strictEqual(syncJson.ok, true);
-      assert.strictEqual(syncJson.result.totalPortsPolled, 3);
-      assert.strictEqual(syncJson.result.upCount, 2);
+      assert.strictEqual(syncJson.result.vendor, 'Arista');
+      assert.strictEqual(syncJson.result.model, 'DCS-7050S-52');
+      assert.strictEqual(syncJson.result.hostname, 'SW-ARISTA-ZTP-01');
+      assert.strictEqual(syncJson.result.totalPortsPolled, 4);
+      assert.strictEqual(syncJson.result.upCount, 3);
       assert.strictEqual(syncJson.result.downCount, 1);
-      assert.strictEqual(syncJson.result.createdPorts, 3);
+      assert.strictEqual(syncJson.result.createdPorts, 4);
       assert.strictEqual(syncJson.result.createdVlans, 2);
 
       const invPoll = await runtime2.callRpc('apiGetInventoryOverview', [token]);
       const polledPorts = invPoll.ports.filter(p => p.SWITCH_ID === swPollRes.switchId);
-      const mp1 = polledPorts.find(p => p.PORT_NAME === 'Ethernet1/1');
+      const mp1 = polledPorts.find(p => p.PORT_NAME === 'TenGigabitEthernet1/1');
+      const mp2 = polledPorts.find(p => p.PORT_NAME === 'TenGigabitEthernet1/2');
       const mp49 = polledPorts.find(p => p.PORT_NAME === 'FortyGigabitEthernet1/49');
+      const mpLag = polledPorts.find(p => p.PORT_NAME === 'Port-Channel1');
       assert.strictEqual(mp1.OPERATIONAL_STATUS, 'Down');
-      assert.strictEqual(mp1.PORT_TYPE, '10G SFP+');
+      assert.strictEqual(mp1.PORT_TYPE, '10G SFP+'); // inferred even with speedMbps=0
       assert.ok(mp1.NOTES.includes('CUST-MOCK-01') && mp1.NOTES.includes('3010'));
+      assert.strictEqual(mp2.BONDING_GROUP, 'Po1'); // mapped via dot3adAggPortAttachedAggID -> Port-Channel1
       assert.strictEqual(mp49.OPERATIONAL_STATUS, 'Up');
       assert.strictEqual(mp49.PORT_TYPE, '40G QSFP+');
       assert.strictEqual(mp49.PORT_ROLE, 'Uplink');
+      assert.ok(mp49.NOTES.includes('3010') && mp49.NOTES.includes('3020'), 'Trunk port 49 must map both egress VLANs from Q-BRIDGE PortList bitmask');
+      assert.strictEqual(mpLag.IS_BONDING, true);
+      assert.strictEqual(mpLag.PORT_TYPE, 'LAG / Bonding');
 
       const swVlans = invPoll.vlans.filter(v => v.SWITCH_ID === swPollRes.switchId);
       assert.ok(swVlans.some(v => String(v.VLAN_ID) === '3010' && v.VLAN_NAME === 'VLAN-CUST-3010'));
       const polledSwObj = invPoll.switches.find(s => s.SWITCH_ID === swPollRes.switchId);
+      assert.strictEqual(polledSwObj.HOSTNAME, 'SW-ARISTA-ZTP-01');
+      assert.strictEqual(polledSwObj.VENDOR, 'Arista');
+      assert.strictEqual(polledSwObj.MODEL, 'DCS-7050S-52');
       assert.strictEqual(polledSwObj.SNMP_HEALTH.state, 'connected');
       assert.strictEqual(polledSwObj.SNMP_HEALTH.label, 'SNMP Connected');
 
@@ -449,7 +474,7 @@ async function run() {
       op1.value = 1;
       await snmpPoller.pollAllSwitches();
       const portsAfterPoll2 = await runtime2.callRpc('apiGetPortsBySwitch', [token, swPollRes.switchId, true]);
-      assert.strictEqual(portsAfterPoll2.find(p => p.PORT_NAME === 'Ethernet1/1').OPERATIONAL_STATUS, 'Up');
+      assert.strictEqual(portsAfterPoll2.find(p => p.PORT_NAME === 'TenGigabitEthernet1/1').OPERATIONAL_STATUS, 'Up');
 
       // Close mock UDP switch agent -> pollAllSwitches() & manual sync must mark Switch as Disconnected cleanly!
       await new Promise(resolve => mockAgent.close(resolve));
