@@ -535,9 +535,9 @@ async function run() {
       const discSw = invDisconnected.switches.find(s => s.SWITCH_ID === swPollRes.switchId);
       assert.strictEqual(discSw.SNMP_HEALTH.state, 'disconnected');
       assert.strictEqual(discSw.SNMP_HEALTH.label, 'SNMP Disconnected');
-      assert.ok(discSw.SNMP_HEALTH.reason.includes('SNMP timeout'));
+      assert.ok(discSw.SNMP_HEALTH.reason.includes('SNMP v2c timeout'));
 
-      console.log('6. Testing SNMPv1 Auto-Fallback, Saturated 32-bit ifSpeed (4294967295) & Cisco VTP/VM/Trunk VLAN MIBs...');
+      console.log('6. Testing SNMP Version Selector (v2c / v1 / auto fallback), Saturated 32-bit ifSpeed & Cisco VTP/VM/Trunk VLAN MIBs...');
       // Build a Cisco trunk bitmask with VLAN 150 (byte 18, bit 6 -> 0x02) and VLAN 250 (byte 31, bit 2 -> 0x20)
       const ciscoTrunkMask = Buffer.alloc(128, 0);
       ciscoTrunkMask[Math.floor(150 / 8)] |= (0x80 >> (150 % 8));
@@ -572,11 +572,15 @@ async function run() {
 
       const v1Agent = dgram.createSocket('udp4');
       let v1Hits = 0;
+      let v2RejectedHits = 0;
       v1Agent.on('message', (msg, rinfo) => {
         try {
           const reqPdu = decodeSnmpPduPacket(msg);
-          // Strictly reject SNMPv2c packets to verify automatic SNMPv1 fallback!
-          if (reqPdu.versionNum !== 0 || reqPdu.community !== 'v1-secret') return;
+          if (reqPdu.community !== 'v1-secret') return;
+          if (reqPdu.versionNum !== 0) {
+            v2RejectedHits++;
+            return;
+          }
           v1Hits++;
           const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
           const nextEntry = ciscoV1Mib.find(item => oidCmp(item.oid, startOid) > 0);
@@ -595,20 +599,38 @@ async function run() {
       try {
         snmpPoller.port = v1Agent.address().port;
         snmpPoller.timeoutMs = 600;
-        const ciscoV1Sw = await runtime2.callRpc('apiSaveSwitch', [token, {
+        // 6a. Auto mode (v2c -> v1 fallback)
+        const ciscoAutoSw = await runtime2.callRpc('apiSaveSwitch', [token, {
           dcId: 'DC-ALPHA',
           rackId: rackUdp.rackId,
           managementIp: '127.0.0.1',
+          snmpVersion: 'auto',
           snmpCommunity: 'v1-secret',
           status: 'Active'
         }]);
-        const ciscoSync = await snmpPoller.syncSwitchNow(ciscoV1Sw.switchId, 'TEST_V1');
-        assert.ok(v1Hits >= 5, 'Poller must fall back to SNMPv1 GetNext automatically when SNMPv2c times out');
+        const ciscoSync = await snmpPoller.syncSwitchNow(ciscoAutoSw.switchId, 'TEST_AUTO_V1');
+        assert.ok(v2RejectedHits >= 1 && v1Hits >= 5, 'Auto mode must try SNMPv2c first then fall back to SNMPv1 GetNext');
+        // 6b. Explicit v1 mode must go straight to SNMPv1 with zero v2c attempts
+        const v2BeforeExplicitV1 = v2RejectedHits;
+        await runtime2.callRpc('apiSaveSwitch', [token, {
+          switchId: ciscoAutoSw.switchId,
+          dcId: 'DC-ALPHA',
+          rackId: rackUdp.rackId,
+          hostname: 'SW-CISCO-V1-01',
+          vendor: 'Cisco',
+          model: 'WS-C2960X-24TS-L',
+          managementIp: '127.0.0.1',
+          snmpVersion: 'v1',
+          snmpCommunity: 'v1-secret',
+          status: 'Active'
+        }]);
+        await snmpPoller.syncSwitchNow(ciscoAutoSw.switchId, 'TEST_DIRECT_V1');
+        assert.strictEqual(v2RejectedHits, v2BeforeExplicitV1, 'Explicit SNMP v1 mode must skip v2c completely');
         assert.strictEqual(ciscoSync.vendor, 'Cisco');
         assert.strictEqual(ciscoSync.model, 'WS-C2960X-24TS-L');
         assert.strictEqual(ciscoSync.hostname, 'SW-CISCO-V1-01');
         const invV1 = await runtime2.callRpc('apiGetInventoryOverview', [token]);
-        const v1Ports = invV1.ports.filter(p => p.SWITCH_ID === ciscoV1Sw.switchId);
+        const v1Ports = invV1.ports.filter(p => p.SWITCH_ID === ciscoAutoSw.switchId);
         const gi1 = v1Ports.find(p => p.PORT_NAME === 'Gi1/0/1');
         const te1 = v1Ports.find(p => p.PORT_NAME === 'Te1/0/1');
         const te2 = v1Ports.find(p => p.PORT_NAME === 'Te1/0/2');
@@ -617,7 +639,7 @@ async function run() {
         assert.strictEqual(te1.PORT_TYPE, '10G SFP+', 'Saturated 32-bit ifSpeed 4294967295 must keep Te1/0/1 as 10G SFP+');
         assert.ok(te1.NOTES.includes('150') && te1.NOTES.includes('250'), 'Cisco vlanTrunkPortVlansEnabled must map Trunk VLANs 150 & 250 on Te1/0/1');
         assert.strictEqual(te2.PORT_TYPE, '10G SFP+', 'Down Te1/0/2 with speed 0 must stay 10G SFP+');
-        const v1Vlans = invV1.vlans.filter(v => v.SWITCH_ID === ciscoV1Sw.switchId);
+        const v1Vlans = invV1.vlans.filter(v => v.SWITCH_ID === ciscoAutoSw.switchId);
         assert.strictEqual(v1Vlans.some(v => String(v.VLAN_ID) === '150' && v.VLAN_NAME === 'CUST-VLAN-150'), true);
         assert.strictEqual(v1Vlans.some(v => String(v.VLAN_ID) === '250' && v.VLAN_NAME === 'CORE-VLAN-250'), true);
         assert.strictEqual(v1Vlans.some(v => String(v.VLAN_ID) === '1002'), false, 'Cisco reserved VLAN 1002 must be excluded');
