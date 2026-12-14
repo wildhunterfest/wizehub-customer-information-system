@@ -6,11 +6,11 @@
       <p class="text-[12px] text-slate-500 mt-1">Pantau data pelanggan, interkoneksi Local Loop, dan kesehatan kualitas data secara real-time.</p>
     </div>
     <div class="flex flex-wrap gap-2">
-      <button class="btn-secondary" onclick="refreshAll()">↻ <span>Refresh</span></button>
-      <button id="btnDashSyncSheets" class="btn-secondary permission-customer-edit" onclick="syncSheetsNow()">⇄ <span>Sync Sheets</span></button>
-      <button id="btnDashValidate" class="btn-secondary permission-issue-manage" onclick="triggerFullValidation()">✓ <span>Scan Data Quality</span></button>
+      <button class="btn-secondary" onclick="refreshAll()"><span class="ui-ico ui-ico-sm" data-ui-icon="refresh-cw"></span><span>Refresh</span></button>
+      <button id="btnDashSyncSheets" class="btn-secondary permission-customer-edit" onclick="syncSheetsNow()"><span class="ui-ico ui-ico-sm" data-ui-icon="repeat"></span><span>Sync Sheets</span></button>
+      <button id="btnDashValidate" class="btn-secondary permission-issue-manage" onclick="triggerFullValidation()"><span class="ui-ico ui-ico-sm" data-ui-icon="shield-check"></span><span>Scan Data Quality</span></button>
       <button id="btnDashExportExcel" class="btn-secondary permission-report-export" onclick="exportCompleteExcel('btnDashExportExcel')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Excel</span></button>
-      <button class="btn-primary permission-customer-create" onclick="openCustomerModal()">＋ Add Customer</button>
+      <button class="btn-primary permission-customer-create" onclick="openCustomerModal()"><span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Add Customer</span></button>
     </div>
   </div>
 
@@ -32,22 +32,22 @@
   <!-- PRIMARY KPI CARDS -->
   <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 mb-4">
     <div class="card p-4">
-      <div class="flex justify-between items-start"><div class="eyebrow">Total Customers</div><div class="icon-box">♙</div></div>
+      <div class="flex justify-between items-start"><div class="eyebrow">Total Customers</div><div class="icon-box"><span class="ui-ico ui-ico-lg" data-ui-icon="users"></span></div></div>
       <div id="statCustomers" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
       <div class="text-[10.5px] text-slate-400 mt-1">Pelanggan aktif non-arsip</div>
     </div>
     <div class="card p-4">
-      <div class="flex justify-between items-start"><div class="eyebrow">Local Loop</div><div class="icon-box !bg-violet-50 !text-violet-600">⌘</div></div>
+      <div class="flex justify-between items-start"><div class="eyebrow">Local Loop</div><div class="icon-box !bg-violet-50 !text-violet-600"><span class="ui-ico ui-ico-lg" data-ui-icon="git-branch"></span></div></div>
       <div id="statLocalLoop" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
       <div class="text-[10.5px] text-slate-400 mt-1">Pelanggan dengan tipe Local Loop</div>
     </div>
     <div class="card p-4">
-      <div class="flex justify-between items-start"><div class="eyebrow">Complete Data</div><div class="icon-box !bg-emerald-50 !text-emerald-700">✓</div></div>
+      <div class="flex justify-between items-start"><div class="eyebrow">Complete Data</div><div class="icon-box !bg-emerald-50 !text-emerald-700"><span class="ui-ico ui-ico-lg" data-ui-icon="shield-check"></span></div></div>
       <div id="statComplete" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
       <div class="text-[10.5px] text-slate-400 mt-1">Lolos seluruh aturan validasi</div>
     </div>
     <div class="card p-4">
-      <div class="flex justify-between items-start"><div class="eyebrow">Interconnections</div><div class="icon-box !bg-sky-50 !text-sky-600">⇄</div></div>
+      <div class="flex justify-between items-start"><div class="eyebrow">Interconnections</div><div class="icon-box !bg-sky-50 !text-sky-600"><span class="ui-ico ui-ico-lg" data-ui-icon="repeat"></span></div></div>
       <div id="statConnections" class="font-display text-[26px] font-extrabold mt-2.5">—</div>
       <div class="text-[10.5px] text-slate-400 mt-1">Total record koneksi aktif</div>
     </div>

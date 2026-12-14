@@ -1389,8 +1389,8 @@ function runTests() {
 
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
-  const exportExcelBtnCount = (allHtml.match(/onclick="exportCompleteExcel\(/g) || []).length;
-  assert.strictEqual(exportExcelBtnCount, 5, 'Expected 5 Export Excel buttons across Dashboard/Customers/Bundling/Reports');
+  const exportExcelBtnCount = (allHtml.match(/onclick="(exportCompleteExcel|exportIpamExcelAction)\(/g) || []).length;
+  assert.strictEqual(exportExcelBtnCount, 6, 'Expected 6 Export Excel buttons across Dashboard/Customers/Bundling/Reports/IPAM');
   assert.strictEqual((allHtml.match(/class="icon-excel\b/g) || []).length, exportExcelBtnCount, 'Every Export Excel button must render .icon-excel');
   assert.ok(
     scriptsHtml.includes('function applyVectorIcons()') &&
@@ -3859,6 +3859,38 @@ function runTests() {
   assert.strictEqual(ipamExp.sheetCount, 3);
   const ipamZipFiles = unzipAndVerifyXlsx(ipamExp.base64Content);
   assert.ok(ipamZipFiles['xl/workbook.xml'].includes('IPAM Subnets') && ipamZipFiles['xl/workbook.xml'].includes('IPAM Addresses'));
+
+  // 26f. Vertical mergeCells propagation, ISP /24 & compact /24 sheet parsing, credential redaction & zero-emoticon UI
+  const mergedXml = '<?xml version="1.0"?><worksheet><sheetData>' +
+    '<row r="1"><c r="A1" t="inlineStr"><is><t>Alokasi</t></is></c><c r="B1" t="inlineStr"><is><t>IP Address</t></is></c><c r="C1" t="inlineStr"><is><t>Netmask</t></is></c><c r="D1" t="inlineStr"><is><t>Keterangan</t></is></c></row>' +
+    '<row r="2"><c r="A2" t="inlineStr"><is><t>PT Dummy Merged</t></is></c><c r="B2" t="inlineStr"><is><t>198.51.100.1</t></is></c><c r="C2" t="inlineStr"><is><t>255.255.255.249</t></is></c><c r="D2" t="inlineStr"><is><t>Gateway</t></is></c></row>' +
+    '<row r="3"><c r="B3" t="inlineStr"><is><t>198.51.100.2</t></is></c><c r="C3" t="inlineStr"><is><t>Available</t></is></c><c r="D3" t="inlineStr"><is><t>user : root pass DummySecret123</t></is></c></row>' +
+    '</sheetData><mergeCells count="1"><mergeCell ref="A2:A3"/></mergeCells></worksheet>';
+  const mergedGrid = ipamBox.parseXlsxSheetXmlToGrid_(mergedXml, []);
+  assert.strictEqual(mergedGrid[2][0], 'PT Dummy Merged', 'Vertically merged cell A2:A3 must propagate down to row 3');
+
+  const red1 = ipamBox.sanitizeIpamCredentialText_('user : root pass DummyPass99 / admin / TopSecret1');
+  assert.strictEqual(red1.redacted, true);
+  assert.ok(!red1.text.includes('DummyPass99') && !red1.text.includes('TopSecret1'), 'Plaintext passwords must be redacted');
+
+  // Host IP with informational netmask in CSV must remain host IP (not collapse into subnet) + credential redaction
+  const ispMaskCsv = [
+    'Alokasi,IP Address,Netmask,Keterangan,Noted',
+    'PT Demo Nusantara Fiber,198.51.100.10,255.255.255.240,Router CPE,admin / FakePass2026',
+    'Pool Infra Dummy,198.51.100.16,255.255.255.240,Subnet Boundary,VLAN 310'
+  ].join('\n');
+  const ispMaskPrev = ipamBox.apiPreviewIpamImport(ipamTok, { csvText: ispMaskCsv });
+  assert.strictEqual(ispMaskPrev.addressRows, 1, 'Host 198.51.100.10 with informational netmask must stay ADDRESS');
+  assert.strictEqual(ispMaskPrev.subnetRows, 1, 'Aligned network boundary 198.51.100.16/28 must parse as SUBNET');
+  assert.strictEqual(ispMaskPrev.redactedCredentials, 1, 'Plaintext password in CSV notes must be redacted');
+
+  // Verify zero emoticon/emoji icons in Ipam.html and Index.html + minimalist SVG icons present
+  const ipamHtmlSrc = fs.readFileSync(path.join(ROOT, 'src/frontend/views/Ipam.html'), 'utf8');
+  const indexHtmlSrc = fs.readFileSync(path.join(ROOT, 'src/frontend/Index.html'), 'utf8');
+  const emojiCheckRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u26A0\u26A1]/u;
+  assert.strictEqual(emojiCheckRe.test(ipamHtmlSrc), false, 'Ipam.html must not contain emoticon/emoji icons');
+  assert.strictEqual(emojiCheckRe.test(indexHtmlSrc), false, 'Index.html must not contain emoticon/emoji icons');
+  assert.ok(ipamHtmlSrc.includes('data-ui-icon="grid"') && ipamHtmlSrc.includes('data-ui-icon="radar"'), 'Ipam.html must use minimalist vector SVG icons');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

@@ -73,10 +73,10 @@
         <div class="text-[11px] text-slate-500">Tambah &amp; kelola Data Center beserta parameter di dalamnya (Rack, Switch, Port, dan VLAN Policy) secara langsung.</div>
       </div>
       <div class="flex flex-wrap gap-2">
-        <button class="btn-secondary" onclick="openSnmpAuditCenter()">📜 Log &amp; Audit SNMP</button>
-        <button class="btn-secondary permission-master-manage" onclick="switchView('settings'); switchSettingsTab('master');">⚙ Kelola Master Data</button>
-        <button class="btn-secondary" onclick="loadDcInventoryView()">↻ Refresh</button>
-        <button class="btn-primary permission-master-manage" onclick="openMasterDcModal()">＋ Add Data Center</button>
+        <button class="btn-secondary" onclick="openSnmpAuditCenter()"><span class="ui-ico ui-ico-sm" data-ui-icon="activity"></span><span>Log &amp; Audit SNMP</span></button>
+        <button class="btn-secondary permission-master-manage" onclick="switchView('settings'); switchSettingsTab('master');"><span class="ui-ico ui-ico-sm" data-ui-icon="database"></span><span>Kelola Master Data</span></button>
+        <button class="btn-secondary" onclick="loadDcInventoryView()"><span class="ui-ico ui-ico-sm" data-ui-icon="refresh-cw"></span><span>Refresh</span></button>
+        <button class="btn-primary permission-master-manage" onclick="openMasterDcModal()"><span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Add Data Center</span></button>
       </div>
     </div>
     <div class="card p-4">
@@ -127,7 +127,7 @@
           <div class="text-[11px] text-amber-900">
             <b>Master Rack / Switch / Port / VLAN belum terisi.</b> Muat sample inventaris awal atau kelola di menu Settings → Master Data.
           </div>
-          <button type="button" class="btn-secondary !py-1 !text-[11px] permission-master-manage" onclick="seedSampleInventoryFromForm()">⚡ Muat Sample Rack/Switch/Port/VLAN</button>
+          <button type="button" class="btn-secondary !py-1 !text-[11px] permission-master-manage" onclick="seedSampleInventoryFromForm()"><span class="ui-ico ui-ico-xs" data-ui-icon="sparkles"></span><span>Muat Sample Rack/Switch/Port/VLAN</span></button>
         </div>
 
         <div class="border-t border-slate-100 pt-4">
