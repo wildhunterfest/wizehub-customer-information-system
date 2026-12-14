@@ -6,6 +6,7 @@
   "scripts": {
     "start": "node server.js",
     "db:migrate": "node scripts/migrate.js",
+    "ipam:seed": "node scripts/seed-ipam.js",
     "test": "node tests/run_tests.js && node tests/test_nodejs_mysql.js"
   },
   "engines": {

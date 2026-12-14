@@ -14,6 +14,8 @@ const {
   encodeSnmpResponsePacket
 } = require('../lib/snmpTrapCodec');
 const { createApp } = require('../server');
+const { seedIpamWithRuntime } = require('../scripts/seed-ipam');
+const os = require('os');
 
 const ROOT = path.resolve(__dirname, '..');
 
@@ -907,6 +909,26 @@ async function run() {
             const dbTables = pool._stats().tables;
             assert.ok(dbTables.get('IPAM_SUBNETS').size >= 1, 'IPAM_SUBNETS must persist in MySQL');
             assert.ok(dbTables.get('IPAM_ADDRESSES').size >= 3, 'IPAM_ADDRESSES must persist in MySQL');
+
+            // 9b. Direct CLI MySQL Seeder (scripts/seed-ipam.js) using strictly dummy CSV (no UI upload required)
+            const tmpCsv = path.join(os.tmpdir(), 'wizehub-ipam-cli-test-' + Date.now() + '.csv');
+            fs.writeFileSync(tmpCsv, [
+              'IP_OR_CIDR,RAW_CLIENT_NAME,VRF,ROLE,STATUS,NOTES',
+              '203.0.113.0/24,,Global Public,POP Pool,Active,Dummy CLI Pool',
+              '203.0.113.55,PT Demo IPAM MySQL,Global Public,Customer,Active,Administrator-DummyPass99'
+            ].join('\n'), 'utf8');
+            try {
+              const cliRes = await seedIpamWithRuntime(runtime2, { filePath: tmpCsv, reconcileOnly: true });
+              assert.strictEqual(cliRes.importResult.subnetsInserted, 1);
+              assert.strictEqual(cliRes.importResult.addressesInserted, 1);
+              assert.strictEqual(cliRes.importResult.matchedCount, 1, 'CLI seeder must auto-match existing CIS customer PT Demo IPAM MySQL');
+              assert.strictEqual(cliRes.importResult.redactedCredentials, 1, 'CLI seeder must redact hyphenated Administrator- password');
+              assert.ok(cliRes.reconcileResult && cliRes.reconcileResult.success === true);
+              const persisted55 = Array.from(pool._stats().tables.get('IPAM_ADDRESSES').values()).find(r => r.IP_ADDRESS === '203.0.113.55');
+              assert.ok(persisted55 && persisted55.CUSTOMER_ID === ipCust.customerId && !String(persisted55.NOTES).includes('DummyPass99'));
+            } finally {
+              try { fs.unlinkSync(tmpCsv); } catch (_e) {}
+            }
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
