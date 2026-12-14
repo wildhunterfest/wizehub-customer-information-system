@@ -457,20 +457,23 @@ function levenshteinDistanceBounded_(a, b, maxDist) {
   return prev[lb];
 }
 
-function computeIpamClientScore_(rawClientName, cisName) {
-  var rRaw = clean_(rawClientName);
-  var cRaw = clean_(cisName);
-  if (!rRaw || !cRaw) return 0;
+function prepareIpamNameForMatch_(rawName) {
+  var r = clean_(rawName);
+  if (!r) return { raw: "", normKey: "", clean: "", compact: "", tokens: [] };
+  var normKey = typeof normalizeCompanyKey_ === "function"
+    ? normalizeCompanyKey_(r)
+    : r.toLowerCase().replace(/[^a-z0-9]/g, "");
+  var cl = cleanIpamClientNameForMatch_(r);
+  var compact = cl.replace(/\s+/g, "");
+  var tokens = cl ? cl.split(/\s+/).filter(function(w) { return w.length >= 2; }) : [];
+  return { raw: r, normKey: normKey, clean: cl, compact: compact, tokens: tokens };
+}
 
-  // 1. Reuse BundlingService normalized key if available
-  var keyA = typeof normalizeCompanyKey_ === "function" ? normalizeCompanyKey_(rRaw) : rRaw.toLowerCase().replace(/[^a-z0-9]/g, "");
-  var keyB = typeof normalizeCompanyKey_ === "function" ? normalizeCompanyKey_(cRaw) : cRaw.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (keyA && keyB && keyA === keyB) return 100;
-
-  var cleanA = cleanIpamClientNameForMatch_(rRaw);
-  var cleanB = cleanIpamClientNameForMatch_(cRaw);
-  var compactA = cleanA.replace(/\s+/g, "");
-  var compactB = cleanB.replace(/\s+/g, "");
+function scorePreparedIpamNames_(prepA, prepB) {
+  if (!prepA.raw || !prepB.raw) return 0;
+  if (prepA.normKey && prepB.normKey && prepA.normKey === prepB.normKey) return 100;
+  var compactA = prepA.compact;
+  var compactB = prepB.compact;
   if (compactA && compactB && compactA === compactB) return 96;
 
   // Typo tolerance on compact core name
@@ -489,13 +492,15 @@ function computeIpamClientScore_(rawClientName, cisName) {
   }
 
   // Token overlap (Jaccard + recall)
-  var tokA = cleanA.split(/\s+/).filter(function(w) { return w.length >= 2; });
-  var tokB = cleanB.split(/\s+/).filter(function(w) { return w.length >= 2; });
+  var tokA = prepA.tokens;
+  var tokB = prepB.tokens;
   if (tokA.length && tokB.length) {
     var setB = {};
-    tokB.forEach(function(w) { setB[w] = true; });
+    for (var bi = 0; bi < tokB.length; bi++) setB[tokB[bi]] = true;
     var shared = 0;
-    tokA.forEach(function(w) { if (setB[w]) shared++; });
+    for (var ai = 0; ai < tokA.length; ai++) {
+      if (setB[tokA[ai]]) shared++;
+    }
     if (shared > 0) {
       var minLen = Math.min(tokA.length, tokB.length);
       var maxLen = Math.max(tokA.length, tokB.length);
@@ -510,9 +515,13 @@ function computeIpamClientScore_(rawClientName, cisName) {
   }
 
   if (typeof computeCompanyMatchScore_ === "function") {
-    return computeCompanyMatchScore_(rRaw, cRaw);
+    return computeCompanyMatchScore_(prepA.raw, prepB.raw);
   }
   return 0;
+}
+
+function computeIpamClientScore_(rawClientName, cisName) {
+  return scorePreparedIpamNames_(prepareIpamNameForMatch_(rawClientName), prepareIpamNameForMatch_(cisName));
 }
 
 function extractIpsFromFreeText_(text) {
@@ -559,6 +568,18 @@ function buildIpamCisCustomerIndex_() {
   var ipIndex = {}; // exact ip or cidr -> { customerId, siteRecordId, label }
   var entries = [];
   var byId = {};
+  var byIdCode = {};
+  var byNormKey = {};
+  var byCompact = {};
+  var tokenIndex = {};
+  var edgeIndex = {};
+
+  var addPosting_ = function(map, key, idx) {
+    if (!key) return;
+    var arr = map[key];
+    if (!arr) { map[key] = [idx]; return; }
+    if (arr[arr.length - 1] !== idx) arr.push(idx);
+  };
 
   customers.forEach(function(c) {
     var cid = clean_(c.CUSTOMER_ID);
@@ -604,6 +625,8 @@ function buildIpamCisCustomerIndex_() {
       });
     });
 
+    var preparedNames = names.map(prepareIpamNameForMatch_);
+    var entryIdx = entries.length;
     var entry = {
       customerId: cid,
       customerName: clean_(c.CUSTOMER_NAME),
@@ -612,6 +635,7 @@ function buildIpamCisCustomerIndex_() {
       customerType: clean_(c.CUSTOMER_TYPE),
       city: clean_(c.CITY),
       names: names,
+      preparedNames: preparedNames,
       idCodes: idCodes,
       sites: cSites,
       connections: cConns,
@@ -619,9 +643,39 @@ function buildIpamCisCustomerIndex_() {
     };
     entries.push(entry);
     byId[cid] = entry;
+
+    Object.keys(idCodes).forEach(function(up) { addPosting_(byIdCode, up, entryIdx); });
+    preparedNames.forEach(function(pn) {
+      if (pn.normKey) addPosting_(byNormKey, pn.normKey, entryIdx);
+      if (pn.compact) {
+        addPosting_(byCompact, pn.compact, entryIdx);
+        if (pn.compact.length >= 6) {
+          addPosting_(edgeIndex, "cp:" + pn.compact.slice(0, 4), entryIdx);
+          addPosting_(edgeIndex, "cs:" + pn.compact.slice(-4), entryIdx);
+        }
+      }
+      for (var ti = 0; ti < pn.tokens.length; ti++) {
+        var tok = pn.tokens[ti];
+        addPosting_(tokenIndex, tok, entryIdx);
+        if (tok.length >= 5) {
+          addPosting_(edgeIndex, "tp:" + tok.slice(0, 3), entryIdx);
+          addPosting_(edgeIndex, "ts:" + tok.slice(-3), entryIdx);
+        }
+      }
+    });
   });
 
-  return { entries: entries, byId: byId, ipIndex: ipIndex, dcMap: dcMap };
+  return {
+    entries: entries,
+    byId: byId,
+    ipIndex: ipIndex,
+    dcMap: dcMap,
+    byIdCode: byIdCode,
+    byNormKey: byNormKey,
+    byCompact: byCompact,
+    tokenIndex: tokenIndex,
+    edgeIndex: edgeIndex
+  };
 }
 
 function classifyNonCustomerLabel_(rawClientName, roleHint, statusHint) {
@@ -682,20 +736,67 @@ function matchIpamClientToCis_(rawClientName, parsedIp, cisIndex, roleHint, stat
   }
 
   var rawUp = raw.toUpperCase();
+  var prepA = prepareIpamNameForMatch_(raw);
+  var candidateIdxSet = {};
+  var candidateIdxs = [];
+  var collectFrom_ = function(arr, cap) {
+    if (!arr || !arr.length) return;
+    if (cap && arr.length > cap) return;
+    for (var k = 0; k < arr.length; k++) {
+      var idx = arr[k];
+      if (!candidateIdxSet[idx]) {
+        candidateIdxSet[idx] = true;
+        candidateIdxs.push(idx);
+      }
+    }
+  };
+
+  // O(1) exact ID / normalized key / compact core hits first
+  if (cisIndex.byIdCode && cisIndex.byIdCode[rawUp]) {
+    collectFrom_(cisIndex.byIdCode[rawUp]);
+  }
+  if (!candidateIdxs.length && cisIndex.byNormKey && prepA.normKey && cisIndex.byNormKey[prepA.normKey]) {
+    collectFrom_(cisIndex.byNormKey[prepA.normKey]);
+  }
+  if (!candidateIdxs.length && cisIndex.byCompact && prepA.compact && cisIndex.byCompact[prepA.compact]) {
+    collectFrom_(cisIndex.byCompact[prepA.compact]);
+  }
+
+  // Gather fuzzy candidates via inverted token & prefix/suffix n-gram index (instead of O(N) full scan)
+  if (!candidateIdxs.length) {
+    for (var ti = 0; ti < prepA.tokens.length; ti++) {
+      var tok = prepA.tokens[ti];
+      if (cisIndex.tokenIndex) collectFrom_(cisIndex.tokenIndex[tok], 350);
+      if (tok.length >= 5 && cisIndex.edgeIndex) {
+        collectFrom_(cisIndex.edgeIndex["tp:" + tok.slice(0, 3)], 160);
+        collectFrom_(cisIndex.edgeIndex["ts:" + tok.slice(-3)], 160);
+      }
+    }
+    if (prepA.compact.length >= 6 && cisIndex.edgeIndex) {
+      collectFrom_(cisIndex.edgeIndex["cp:" + prepA.compact.slice(0, 4)], 160);
+      collectFrom_(cisIndex.edgeIndex["cs:" + prepA.compact.slice(-4)], 160);
+    }
+    // Small-table fallback: if index wasn't built or DB is tiny (< 80 customers), scan all
+    if (!candidateIdxs.length && cisIndex.entries.length <= 80) {
+      for (var fi = 0; fi < cisIndex.entries.length; fi++) candidateIdxs.push(fi);
+    }
+  }
+
   var scored = [];
-  for (var i = 0; i < cisIndex.entries.length; i++) {
-    var ent = cisIndex.entries[i];
+  for (var ci = 0; ci < candidateIdxs.length; ci++) {
+    var ent = cisIndex.entries[candidateIdxs[ci]];
     var best = 0;
     var bestField = "";
     if (ent.idCodes[rawUp]) {
       best = 100;
       bestField = "ID Pelanggan / No.FB";
     } else {
-      for (var n = 0; n < ent.names.length; n++) {
-        var sc = computeIpamClientScore_(raw, ent.names[n]);
+      var pNames = ent.preparedNames || ent.names.map(prepareIpamNameForMatch_);
+      for (var n = 0; n < pNames.length; n++) {
+        var sc = scorePreparedIpamNames_(prepA, pNames[n]);
         if (sc > best) {
           best = sc;
-          bestField = ent.names[n];
+          bestField = pNames[n].raw;
           if (best === 100) break;
         }
       }
@@ -2012,19 +2113,33 @@ function apiReconcileIpamClients(sessionToken) {
     var autoMatched = 0;
     var updatedReview = 0;
     var stillUnmatched = 0;
+    var matchCache = {};
+    var dirtySubs = [];
+    var dirtyAddrs = [];
+
+    var cachedReconMatch_ = function(rawName, parsed, roleHint, statusHint) {
+      var ipHit = (parsed && cisIndex.ipIndex) ? (cisIndex.ipIndex[parsed.cidr] || cisIndex.ipIndex[parsed.ip]) : null;
+      if (ipHit) return matchIpamClientToCis_(rawName, parsed, cisIndex, roleHint, statusHint);
+      var ck = clean_(rawName).toLowerCase() + "|" + clean_(roleHint).toLowerCase() + "|" + clean_(statusHint).toLowerCase();
+      if (!matchCache.hasOwnProperty(ck)) {
+        matchCache[ck] = matchIpamClientToCis_(rawName, null, cisIndex, roleHint, statusHint);
+      }
+      return matchCache[ck];
+    };
 
     readObjects_(DB.IPAM_SUBNETS).forEach(function(s) {
       if (isTrue_(s.IS_DELETED) || clean_(s.CUSTOMER_ID) || !clean_(s.RAW_CLIENT_NAME)) return;
       if (clean_(s.MATCH_STATUS) === "Infrastructure" || clean_(s.MATCH_STATUS) === "Free") return;
-      var m = matchIpamClientToCis_(s.RAW_CLIENT_NAME, parseIpOrCidr_(s.CIDR), cisIndex, s.ROLE, s.STATUS);
-      updateRowById_(DB.IPAM_SUBNETS, "SUBNET_ID", s.SUBNET_ID, {
-        CUSTOMER_ID: m.customerId,
-        MATCH_STATUS: m.matchStatus,
-        MATCH_SCORE: m.matchScore,
-        MATCH_NOTE: m.matchNote,
-        UPDATED_AT: now,
-        UPDATED_BY: auth.actor
-      });
+      var m = cachedReconMatch_(s.RAW_CLIENT_NAME, parseIpOrCidr_(s.CIDR), s.ROLE, s.STATUS);
+      if (clean_(s.CUSTOMER_ID) !== clean_(m.customerId) || clean_(s.MATCH_STATUS) !== clean_(m.matchStatus) || Number(s.MATCH_SCORE || 0) !== Number(m.matchScore || 0) || clean_(s.MATCH_NOTE) !== clean_(m.matchNote)) {
+        s.CUSTOMER_ID = m.customerId;
+        s.MATCH_STATUS = m.matchStatus;
+        s.MATCH_SCORE = m.matchScore;
+        s.MATCH_NOTE = m.matchNote;
+        s.UPDATED_AT = now;
+        s.UPDATED_BY = auth.actor;
+        if (s._row) dirtySubs.push(s);
+      }
       if (m.matchStatus === "Matched") autoMatched++;
       else if (m.matchStatus === "Review") updatedReview++;
       else stillUnmatched++;
@@ -2033,20 +2148,24 @@ function apiReconcileIpamClients(sessionToken) {
     readObjects_(DB.IPAM_ADDRESSES).forEach(function(a) {
       if (isTrue_(a.IS_DELETED) || clean_(a.CUSTOMER_ID) || !clean_(a.RAW_CLIENT_NAME)) return;
       if (clean_(a.MATCH_STATUS) === "Infrastructure" || clean_(a.MATCH_STATUS) === "Free") return;
-      var m = matchIpamClientToCis_(a.RAW_CLIENT_NAME, parseIpOrCidr_(a.IP_ADDRESS), cisIndex, a.ASSIGNMENT_TYPE, a.STATUS);
-      updateRowById_(DB.IPAM_ADDRESSES, "IP_RECORD_ID", a.IP_RECORD_ID, {
-        CUSTOMER_ID: m.customerId,
-        SITE_RECORD_ID: m.siteRecordId || clean_(a.SITE_RECORD_ID),
-        MATCH_STATUS: m.matchStatus,
-        MATCH_SCORE: m.matchScore,
-        MATCH_NOTE: m.matchNote,
-        UPDATED_AT: now,
-        UPDATED_BY: auth.actor
-      });
+      var m = cachedReconMatch_(a.RAW_CLIENT_NAME, parseIpOrCidr_(a.IP_ADDRESS), a.ASSIGNMENT_TYPE, a.STATUS);
+      if (clean_(a.CUSTOMER_ID) !== clean_(m.customerId) || clean_(a.MATCH_STATUS) !== clean_(m.matchStatus) || Number(a.MATCH_SCORE || 0) !== Number(m.matchScore || 0) || clean_(a.MATCH_NOTE) !== clean_(m.matchNote)) {
+        a.CUSTOMER_ID = m.customerId;
+        a.SITE_RECORD_ID = m.siteRecordId || clean_(a.SITE_RECORD_ID);
+        a.MATCH_STATUS = m.matchStatus;
+        a.MATCH_SCORE = m.matchScore;
+        a.MATCH_NOTE = m.matchNote;
+        a.UPDATED_AT = now;
+        a.UPDATED_BY = auth.actor;
+        if (a._row) dirtyAddrs.push(a);
+      }
       if (m.matchStatus === "Matched") autoMatched++;
       else if (m.matchStatus === "Review") updatedReview++;
       else stillUnmatched++;
     });
+
+    if (dirtySubs.length > 0) writeObjectsBatch_(DB.IPAM_SUBNETS, dirtySubs);
+    if (dirtyAddrs.length > 0) writeObjectsBatch_(DB.IPAM_ADDRESSES, dirtyAddrs);
 
     logAction_(auth.actor, "RECONCILE", "IPAM", "AUTO",
       "Rekonsiliasi IPAM <-> CIS: " + autoMatched + " auto-matched, " + updatedReview + " perlu konfirmasi, " + stillUnmatched + " belum terdaftar.");
