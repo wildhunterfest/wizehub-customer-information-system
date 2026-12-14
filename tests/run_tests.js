@@ -1367,14 +1367,14 @@ function runTests() {
     'importCard-customers', 'importCard-localloop', 'importCard-datacenter',
     'btnDownloadImportTemplateXlsx', 'btnExportFocusedDc', 'btnExportFocusedLl', 'btnExportFocusedCust',
     'xlsxImportFileChip', 'xlsxImportFileName', 'importSelectedTitle', 'importReqSummary', 'importOptSummary', 'importSkipDupesWrap',
-    'btnOpenSnmpTraps', 'snmpInventoryBadge', 'dcSnmpStatusStrip', 'snmpTrapModal', 'snmpTrapsTable',
-    'mSwSnmpEnabled', 'mSwSnmpVersion', 'mSwSnmpCommunity', 'snmpSimSwitchId', 'snmpSimPortId', 'snmpSimTrapType'
+    'mSwIp', 'mSwSnmpCommunity'
   ].forEach(domId => {
     assert.ok(ids.has(domId), 'Import/Export Center / Theme / SNMP DOM ID missing: ' + domId);
   });
+  assert.ok(!ids.has('snmpTrapModal') && !ids.has('btnOpenSnmpTraps') && !ids.has('dcSnmpStatusStrip'), 'Bulky SNMP trap modal/banner must be removed in favor of simplified NMS view');
   assert.ok(allHtml.includes('openReportSub(\'import\')') && allHtml.includes('Import &amp; Export Center'), 'Reports sidebar must expose Import & Export Center item');
   assert.ok(jsFns.has('toggleThemeMode') && jsFns.has('applyThemeMode') && jsFns.has('selectImportFormType') && jsFns.has('downloadImportTemplateXlsx') && jsFns.has('exportFocusedExcel') && jsFns.has('clearUploadedImportFile'));
-  assert.ok(jsFns.has('openSnmpTrapModal') && jsFns.has('submitSnmpSimulation') && jsFns.has('loadSnmpTrapsList') && jsFns.has('renderSnmpCliGuide'));
+  assert.ok(jsFns.has('syncSwitchSnmpAction') && jsFns.has('extractPortVlanDisplay') && jsFns.has('startDcInventoryAutoRefresh'));
   assert.ok(fs.existsSync(path.join(ROOT, 'assets/wizehub-logo-orange.png')), 'Orange WizeHub PNG asset must exist for favicon');
   const stylesHtml = fs.readFileSync(path.join(srcDir, 'frontend/Styles.html'), 'utf8');
   assert.ok(stylesHtml.includes('Bricolage Grotesque') && stylesHtml.includes('Plus Jakarta Sans'), 'Editorial grotesque typography must be loaded in Styles.html');
@@ -2209,6 +2209,7 @@ function runTests() {
     'buildSwitchBondingGroups',
     'getChassisPortNumber',
     'buildPortJackSvg',
+    'extractPortVlanDisplay',
     'renderChassisPortSlotHtml',
     'renderSwitchBondingStripHtml',
     'renderSwitchPortsPanelHtml'
@@ -3244,6 +3245,56 @@ function runTests() {
 
   const clearedRes = snmpBox.apiClearSnmpTraps(snmpTok, snmpSw.switchId);
   assert.strictEqual(clearedRes.deletedCount, 3);
+
+  // 25e. Simplified SNMP Switch registration (only managementIp + snmpCommunity) & NMS Poll Snapshot ingestion
+  const nmsSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA',
+    rackId: snmpRack.rackId,
+    hostname: 'SW-NMS-POLL-01',
+    vendor: 'Ruijie',
+    model: 'RG-S6220-48XS6QXS-H',
+    managementIp: '198.51.100.88',
+    snmpCommunity: 'public-ro',
+    initialPortCount: 2,
+    portPrefix: 'TenGigabitEthernet0/',
+    status: 'Active'
+  });
+  assert.strictEqual(nmsSw.success, true);
+
+  const pollRes = snmpBox.apiIngestSnmpPollSnapshot_({
+    sourceIp: '198.51.100.88',
+    community: 'public-ro',
+    sysName: 'SW-NMS-POLL-01',
+    ports: [
+      { ifIndex: '1', portName: 'Te0/1', operStatus: 'Down', speedMbps: 10000, ifAlias: 'CUST-DEMO-01', pvid: '3010' },
+      { ifIndex: '49', portName: 'FortyGigabitEthernet0/49', operStatus: 'Up', speedMbps: 40000, ifAlias: 'Uplink Core-A', allowedVlans: 'VLAN 3010, VLAN 3917' }
+    ],
+    vlans: [
+      { vlanId: '3010', vlanName: 'VLAN-CUST-3010', modeAllowed: 'Trunk' },
+      { vlanId: '3917', vlanName: 'VLAN-CORE-3917', modeAllowed: 'QinQ' }
+    ]
+  }, 'SecretHook42!');
+  assert.strictEqual(pollRes.success, true);
+  assert.strictEqual(pollRes.totalPortsPolled, 2);
+  assert.strictEqual(pollRes.upCount, 1);
+  assert.strictEqual(pollRes.downCount, 1);
+  assert.strictEqual(pollRes.createdPorts, 1);
+  assert.strictEqual(pollRes.createdVlans, 2);
+
+  const nmsInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  const nmsSwObj = nmsInv.switches.find(s => s.SWITCH_ID === nmsSw.switchId);
+  assert.strictEqual(nmsSwObj.LAST_TRAP_TYPE, 'SNMP Poll');
+  assert.ok(nmsSwObj.LAST_TRAP_SUMMARY.includes('1 Up') && nmsSwObj.LAST_TRAP_SUMMARY.includes('1 Down'));
+
+  const nmsPorts = nmsInv.ports.filter(p => p.SWITCH_ID === nmsSw.switchId);
+  const p1 = nmsPorts.find(p => p.PORT_NAME === 'TenGigabitEthernet0/1');
+  const p49 = nmsPorts.find(p => p.PORT_NAME === 'FortyGigabitEthernet0/49');
+  assert.strictEqual(p1.OPERATIONAL_STATUS, 'Down');
+  assert.strictEqual(p1.PORT_TYPE, '10G SFP+');
+  assert.ok(p1.NOTES.includes('CUST-DEMO-01') && p1.NOTES.includes('3010'));
+  assert.strictEqual(p49.OPERATIONAL_STATUS, 'Up');
+  assert.strictEqual(p49.PORT_TYPE, '40G QSFP+');
+  assert.strictEqual(p49.PORT_ROLE, 'Uplink');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

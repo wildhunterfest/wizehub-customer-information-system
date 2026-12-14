@@ -6,7 +6,12 @@ const assert = require('assert');
 const { WizeHubRuntime, loadConfigHeaders } = require('../lib/gasRuntime');
 const { buildStandaloneHtml } = require('../lib/htmlRenderer');
 const { SnmpTrapReceiver } = require('../lib/snmpTrapReceiver');
-const { encodeSnmpV2TrapPacket } = require('../lib/snmpTrapCodec');
+const { SnmpPoller } = require('../lib/snmpPoller');
+const {
+  encodeSnmpV2TrapPacket,
+  decodeSnmpPduPacket,
+  encodeSnmpResponsePacket
+} = require('../lib/snmpTrapCodec');
 const { createApp } = require('../server');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -230,7 +235,9 @@ async function run() {
   console.log('4. Testing Express Server (/health, /, /assets/*, /api/rpc, /api/snmp/trap) & Real UDP Binary SNMP Trap...');
   const snmpReceiver = new SnmpTrapReceiver(runtime2, { host: '127.0.0.1', port: 0 });
   const udpBound = await snmpReceiver.start();
-  const app = createApp(runtime2, pool, { rootDir: ROOT, snmpReceiver });
+  const snmpPoller = new SnmpPoller(runtime2, { port: 161, intervalMs: 60000 });
+  runtime2.setSnmpPoller(snmpPoller);
+  const app = createApp(runtime2, pool, { rootDir: ROOT, snmpReceiver, snmpPoller });
   const srv = await new Promise(resolve => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -328,7 +335,123 @@ async function run() {
 
     const postRestartPorts = await runtime2.callRpc('apiGetPortsBySwitch', [token, swUdp.switchId, true]);
     assert.strictEqual(postRestartPorts.find(p => p.PORT_NAME === 'Ethernet1/3').OPERATIONAL_STATUS, 'Up');
+
+    console.log('5. Testing Real UDP SNMPv2c Active Poller (GetBulk/GetNext Walk -> Port Up/Down, Rate, VLAN, ifAlias)...');
+    const oidCmp = (a, b) => {
+      const pa = a.split('.').map(Number);
+      const pb = b.split('.').map(Number);
+      const n = Math.max(pa.length, pb.length);
+      for (let i = 0; i < n; i++) {
+        if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
+      }
+      return 0;
+    };
+    const mockMib = [
+      { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-MOCK-POLL-01' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: 'Ethernet1/1' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: 'Ethernet1/2' },
+      { oid: '1.3.6.1.2.1.2.2.1.2.49', type: 'octet', value: 'FortyGigabitEthernet1/49' },
+      { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 2 }, // Down
+      { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 }, // Up
+      { oid: '1.3.6.1.2.1.2.2.1.8.49', type: 'int', value: 1 }, // Up
+      { oid: '1.3.6.1.2.1.17.1.4.1.2.1', type: 'int', value: 1 },
+      { oid: '1.3.6.1.2.1.17.1.4.1.2.2', type: 'int', value: 2 },
+      { oid: '1.3.6.1.2.1.17.1.4.1.2.49', type: 'int', value: 49 },
+      { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3010', type: 'octet', value: 'VLAN-CUST-3010' },
+      { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3020', type: 'octet', value: 'VLAN-CUST-3020' },
+      { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1.1', type: 'gauge', value: 3010 },
+      { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1.2', type: 'gauge', value: 3020 },
+      { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 10000 },
+      { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 10000 },
+      { oid: '1.3.6.1.2.1.31.1.1.1.15.49', type: 'gauge', value: 40000 },
+      { oid: '1.3.6.1.2.1.31.1.1.1.18.1', type: 'octet', value: 'CUST-MOCK-01' },
+      { oid: '1.3.6.1.2.1.31.1.1.1.18.2', type: 'octet', value: 'CUST-MOCK-02' },
+      { oid: '1.3.6.1.2.1.31.1.1.1.18.49', type: 'octet', value: 'Uplink Core-Z' }
+    ].sort((a, b) => oidCmp(a.oid, b.oid));
+
+    const mockAgent = dgram.createSocket('udp4');
+    mockAgent.on('message', (msg, rinfo) => {
+      try {
+        const reqPdu = decodeSnmpPduPacket(msg);
+        if (reqPdu.community !== 'public-demo') return;
+        const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+        const maxRep = reqPdu.pduTag === 0xA5 ? Math.max(1, Math.min(16, reqPdu.errorIndex || 8)) : 1;
+        const outVbs = [];
+        let cursor = startOid;
+        for (let i = 0; i < maxRep; i++) {
+          const nextEntry = mockMib.find(item => oidCmp(item.oid, cursor) > 0);
+          if (!nextEntry) {
+            outVbs.push({ oid: cursor, type: 'endOfMibView' });
+            break;
+          }
+          outVbs.push(nextEntry);
+          cursor = nextEntry.oid;
+        }
+        const respBuf = encodeSnmpResponsePacket({
+          community: reqPdu.community,
+          requestId: reqPdu.requestId,
+          varbinds: outVbs
+        });
+        mockAgent.send(respBuf, rinfo.port, rinfo.address);
+      } catch (_e) {}
+    });
+
+    await new Promise(resolve => mockAgent.bind(0, '127.0.0.1', resolve));
+    const mockPort = mockAgent.address().port;
+
+    try {
+      snmpPoller.port = mockPort;
+      const swPollRes = await runtime2.callRpc('apiSaveSwitch', [token, {
+        dcId: 'DC-ALPHA',
+        rackId: rackUdp.rackId,
+        hostname: 'SW-MOCK-POLL-01',
+        vendor: 'Arista',
+        model: 'DCS-7050S-52-R',
+        managementIp: '127.0.0.1',
+        snmpCommunity: 'public-demo',
+        status: 'Active'
+      }]);
+      assert.strictEqual(swPollRes.success, true);
+
+      // Click "↻ SNMP" -> POST /api/rpc apiSyncSwitchSnmpNow -> live UDP walk -> MySQL!
+      const syncRpc = await httpRequest(`${baseUrl}/api/rpc`, 'POST', {
+        fn: 'apiSyncSwitchSnmpNow',
+        args: [token, swPollRes.switchId]
+      });
+      assert.strictEqual(syncRpc.status, 200);
+      const syncJson = JSON.parse(syncRpc.body);
+      assert.strictEqual(syncJson.ok, true);
+      assert.strictEqual(syncJson.result.totalPortsPolled, 3);
+      assert.strictEqual(syncJson.result.upCount, 2);
+      assert.strictEqual(syncJson.result.downCount, 1);
+      assert.strictEqual(syncJson.result.createdPorts, 3);
+      assert.strictEqual(syncJson.result.createdVlans, 2);
+
+      const invPoll = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+      const polledPorts = invPoll.ports.filter(p => p.SWITCH_ID === swPollRes.switchId);
+      const mp1 = polledPorts.find(p => p.PORT_NAME === 'Ethernet1/1');
+      const mp49 = polledPorts.find(p => p.PORT_NAME === 'FortyGigabitEthernet1/49');
+      assert.strictEqual(mp1.OPERATIONAL_STATUS, 'Down');
+      assert.strictEqual(mp1.PORT_TYPE, '10G SFP+');
+      assert.ok(mp1.NOTES.includes('CUST-MOCK-01') && mp1.NOTES.includes('3010'));
+      assert.strictEqual(mp49.OPERATIONAL_STATUS, 'Up');
+      assert.strictEqual(mp49.PORT_TYPE, '40G QSFP+');
+      assert.strictEqual(mp49.PORT_ROLE, 'Uplink');
+
+      const swVlans = invPoll.vlans.filter(v => v.SWITCH_ID === swPollRes.switchId);
+      assert.ok(swVlans.some(v => String(v.VLAN_ID) === '3010' && v.VLAN_NAME === 'VLAN-CUST-3010'));
+
+      // Now simulate port coming back Up on the live switch + background pollAllSwitches()!
+      const op1 = mockMib.find(m => m.oid === '1.3.6.1.2.1.2.2.1.8.1');
+      op1.value = 1;
+      await snmpPoller.pollAllSwitches();
+      const portsAfterPoll2 = await runtime2.callRpc('apiGetPortsBySwitch', [token, swPollRes.switchId, true]);
+      assert.strictEqual(portsAfterPoll2.find(p => p.PORT_NAME === 'Ethernet1/1').OPERATIONAL_STATUS, 'Up');
+    } finally {
+      await new Promise(resolve => mockAgent.close(resolve));
+    }
   } finally {
+    snmpPoller.stop();
     await snmpReceiver.stop();
     await new Promise(resolve => srv.close(resolve));
   }

@@ -5,6 +5,7 @@ const mysql = require('mysql2/promise');
 const { WizeHubRuntime } = require('./lib/gasRuntime');
 const { buildStandaloneHtml } = require('./lib/htmlRenderer');
 const { SnmpTrapReceiver } = require('./lib/snmpTrapReceiver');
+const { SnmpPoller } = require('./lib/snmpPoller');
 
 function mapErrorStatus(err) {
   if (err && err.statusCode) return err.statusCode;
@@ -18,6 +19,7 @@ function mapErrorStatus(err) {
 function createApp(runtime, pool, opts = {}) {
   const rootDir = opts.rootDir || path.resolve(__dirname);
   const snmpReceiver = opts.snmpReceiver || null;
+  const snmpPoller = opts.snmpPoller || null;
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '25mb' }));
@@ -50,7 +52,8 @@ function createApp(runtime, pool, opts = {}) {
         version: '1.3.0',
         database: 'mysql',
         tables: runtime.store.tableNames.length,
-        snmpListener: snmpReceiver ? snmpReceiver.getStatus() : { listening: false }
+        snmpListener: snmpReceiver ? snmpReceiver.getStatus() : { listening: false },
+        snmpPoller: snmpPoller ? snmpPoller.getStatus() : { enabled: false }
       });
     } catch (err) {
       res.status(503).json({ ok: false, error: err.message });
@@ -79,6 +82,25 @@ function createApp(runtime, pool, opts = {}) {
       res.status(status).json({
         ok: false,
         error: String((err && err.message) || err || 'SNMP Trap ingestion error').replace(/^Error:\s*/i, '')
+      });
+    }
+  });
+
+  app.post('/api/snmp/poll', async (req, res) => {
+    try {
+      const body = req.body && typeof req.body === 'object' ? req.body : {};
+      const headerSecret = String(req.headers['x-snmp-secret'] || body.secret || '').trim();
+      const envSecret = String(process.env.SNMP_TRAP_WEBHOOK_SECRET || '').trim();
+      if (envSecret && headerSecret !== envSecret) {
+        return res.status(403).json({ ok: false, error: 'Akses ditolak: SNMP webhook secret tidak valid.' });
+      }
+      const result = await runtime.callRpc('apiIngestSnmpPollSnapshot_', [body, headerSecret]);
+      res.json({ ok: true, result });
+    } catch (err) {
+      const status = mapErrorStatus(err);
+      res.status(status).json({
+        ok: false,
+        error: String((err && err.message) || err || 'SNMP Poll ingestion error').replace(/^Error:\s*/i, '')
       });
     }
   });
@@ -138,7 +160,19 @@ async function startServer() {
     }
   }
 
-  const app = createApp(runtime, pool, { snmpReceiver });
+  let snmpPoller = null;
+  if (process.env.SNMP_POLL_ENABLED !== 'false') {
+    snmpPoller = new SnmpPoller(runtime, {
+      port: Number(process.env.SNMP_POLL_PORT || 161),
+      intervalMs: Number(process.env.SNMP_POLL_INTERVAL_SECONDS || 60) * 1000,
+      timeoutMs: Number(process.env.SNMP_POLL_TIMEOUT_MS || 2500)
+    });
+    runtime.setSnmpPoller(snmpPoller);
+    snmpPoller.start({ pollOnStart: process.env.SNMP_POLL_ON_START !== 'false' });
+    console.log(`[WizeHub SNMP] Active Poller enabled (UDP :${snmpPoller.port}, every ${Math.round(snmpPoller.intervalMs / 1000)}s)`);
+  }
+
+  const app = createApp(runtime, pool, { snmpReceiver, snmpPoller });
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
 
@@ -148,6 +182,9 @@ async function startServer() {
 
   const shutdown = async signal => {
     console.log(`[WizeHub CIS] ${signal} received, shutting down gracefully...`);
+    if (snmpPoller) {
+      try { snmpPoller.stop(); } catch (e) {}
+    }
     if (snmpReceiver) {
       try { await snmpReceiver.stop(); } catch (e) {}
     }
