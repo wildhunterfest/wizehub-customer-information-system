@@ -7,6 +7,7 @@ const { WizeHubRuntime, loadConfigHeaders } = require('../lib/gasRuntime');
 const { buildStandaloneHtml } = require('../lib/htmlRenderer');
 const { SnmpTrapReceiver } = require('../lib/snmpTrapReceiver');
 const { SnmpPoller } = require('../lib/snmpPoller');
+const { IpamScanner } = require('../lib/ipamScanner');
 const {
   encodeSnmpV2TrapPacket,
   decodeSnmpPduPacket,
@@ -215,11 +216,11 @@ async function run() {
   assert.ok(compiledHtml.includes('id="authScreen"') && compiledHtml.includes('pixel-cabinet'), 'Compiled HTML must preserve 8-bit login portal');
   assert.ok(compiledHtml.includes('/api/rpc') && compiledHtml.includes('/assets/wizehub-logo-orange.png'), 'Compiled HTML must enable REST RPC bridge and static orange favicon');
 
-  console.log('2. Testing MySQL Schema Coverage against Config.js HEADERS (17 tables + KV_STORE)...');
+  console.log('2. Testing MySQL Schema Coverage against Config.js HEADERS (19 tables + KV_STORE)...');
   const headersMap = loadConfigHeaders(ROOT);
   const schemaSql = fs.readFileSync(path.join(ROOT, 'sql', 'schema.sql'), 'utf8');
   assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `KV_STORE`'));
-  assert.strictEqual(Object.keys(headersMap).length, 17);
+  assert.strictEqual(Object.keys(headersMap).length, 19);
   Object.keys(headersMap).forEach(tName => {
     assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `' + tName + '`'), 'Missing table in sql/schema.sql: ' + tName);
     headersMap[tName].forEach(col => {
@@ -300,7 +301,7 @@ async function run() {
     const healthJson = JSON.parse(healthRes.body);
     assert.strictEqual(healthJson.ok, true);
     assert.strictEqual(healthJson.database, 'mysql');
-    assert.strictEqual(healthJson.tables, 17);
+    assert.strictEqual(healthJson.tables, 19);
     assert.strictEqual(healthJson.snmpListener.listening, true);
 
     const rootRes = await httpRequest(`${baseUrl}/`);
@@ -853,6 +854,62 @@ async function run() {
           const ntfsUdp = await runtime2.callRpc('apiGetNotifications', [token, false]);
           assert.ok(ntfsUdp.some(n => n.TITLE.includes('Port Mati: SW-NOC-UDP-01 (10GE1/0/1)')), 'UDP port Down transition must push Notification Center alert');
           assert.ok(ntfsUdp.some(n => n.TITLE.includes('Optik Kritis: SW-NOC-UDP-01 (10GE1/0/1)')), 'UDP critical optic Rx -26.8 dBm must push Notification Center alert');
+
+          console.log('9. Testing IPAM MySQL Persistence, CIS Client Reconciliation & Live UDP SNMP ARP Discovery...');
+          const ipamScanner = new IpamScanner(runtime2, { snmpPort: 161, snmpTimeoutMs: 600, enablePing: false });
+          runtime2.setIpamScanner(ipamScanner);
+
+          const ipCust = await runtime2.callRpc('apiAddCustomer', [token, {
+            customerName: 'PT Demo IPAM MySQL', companyName: 'PT Demo IPAM MySQL', customerType: 'Dedicated', status: 'Active', phone: '081900010001'
+          }]);
+          const ipSub = await runtime2.callRpc('apiSaveIpamSubnet', [token, {
+            cidr: '198.51.100.0/24', subnetName: 'Test Pool ARP', vrf: 'Global Public', role: 'POP Pool', dcId: 'DC-ALPHA'
+          }]);
+          const ipImp = await runtime2.callRpc('apiCommitIpamImport', [token, {
+            csvText: 'IP_OR_CIDR,NAMA_CLIENT,VRF,STATUS\n198.51.100.10,Demo IPAM MySQL,Global Public,Active\n198.51.100.20,CV Unmatched Test,Global Public,Active'
+          }, { autoCreateParentSubnet: true }]);
+          assert.strictEqual(ipImp.addressesInserted, 2);
+          assert.strictEqual(ipImp.matchedCount, 1);
+
+          const arpMib = [
+            { oid: '1.3.6.1.2.1.4.22.1.2.10.198.51.100.10', type: 'octet', value: Buffer.from([0xaa, 0xbb, 0xcc, 0x01, 0x02, 0x03]) },
+            { oid: '1.3.6.1.2.1.4.22.1.2.10.198.51.100.88', type: 'octet', value: Buffer.from([0xde, 0xad, 0xbe, 0xef, 0x10, 0x20]) }
+          ].sort((a, b) => oidCmp(a.oid, b.oid));
+          const arpAgent = dgram.createSocket('udp4');
+          arpAgent.on('message', (msg, rinfo) => {
+            try {
+              const reqPdu = decodeSnmpPduPacket(msg);
+              const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+              const outVbs = [];
+              let cursor = startOid;
+              for (let i = 0; i < 10; i++) {
+                const nextEntry = arpMib.find(item => oidCmp(item.oid, cursor) > 0);
+                if (!nextEntry) { outVbs.push({ oid: cursor, type: 'endOfMibView' }); break; }
+                outVbs.push(nextEntry);
+                cursor = nextEntry.oid;
+              }
+              arpAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+            } catch (_e) {}
+          });
+          await new Promise(resolve => arpAgent.bind(0, '127.0.0.1', resolve));
+          try {
+            ipamScanner.snmpPort = arpAgent.address().port;
+            const scanRes = await runtime2.callRpc('apiTriggerIpamSubnetScan', [token, ipSub.subnetId, 'arp']);
+            assert.strictEqual(scanRes.success, true);
+            assert.strictEqual(scanRes.onlineCount, 2, 'ARP walk must discover both 198.51.100.10 and rogue 198.51.100.88');
+            assert.strictEqual(scanRes.rogueDetected, 1, '198.51.100.88 must be flagged as rogue unrecorded active host');
+
+            const ipamOv = await runtime2.callRpc('apiGetIpamOverview', [token, {}]);
+            const addr10 = ipamOv.addresses.find(a => a.IP_ADDRESS === '198.51.100.10');
+            assert.ok(addr10 && addr10.CUSTOMER_ID === ipCust.customerId && addr10.LIVE_STATUS === 'Online' && addr10.MAC_ADDRESS === 'AA:BB:CC:01:02:03');
+            assert.ok(ipamOv.audit.liveAudit.some(l => l.ipAddress === '198.51.100.88' && l.macAddress === 'DE:AD:BE:EF:10:20'));
+
+            const dbTables = pool._stats().tables;
+            assert.ok(dbTables.get('IPAM_SUBNETS').size >= 1, 'IPAM_SUBNETS must persist in MySQL');
+            assert.ok(dbTables.get('IPAM_ADDRESSES').size >= 3, 'IPAM_ADDRESSES must persist in MySQL');
+          } finally {
+            try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
+          }
         } finally {
           try { await new Promise(resolve => nocAgent.close(resolve)); } catch (_e) {}
         }

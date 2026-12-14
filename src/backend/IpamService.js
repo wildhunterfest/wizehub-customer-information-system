@@ -1119,7 +1119,7 @@ function apiGetIpamOverview(sessionToken, filters) {
       });
     }
 
-    if (clean_(a.LIVE_STATUS) === "Online" && !clean_(a.CUSTOMER_ID) && !clean_(a.SWITCH_ID) && clean_(a.ASSIGNMENT_TYPE) !== "Gateway" && clean_(a.ASSIGNMENT_TYPE) !== "Infrastructure" && (clean_(a.STATUS) === "Available" || clean_(a.SOURCE_LABEL) === "SNMP ARP")) {
+    if (clean_(a.LIVE_STATUS) === "Online" && !clean_(a.CUSTOMER_ID) && clean_(a.ASSIGNMENT_TYPE) !== "Switch Mgmt" && clean_(a.ASSIGNMENT_TYPE) !== "Gateway" && clean_(a.ASSIGNMENT_TYPE) !== "Infrastructure" && (clean_(a.STATUS) === "Available" || clean_(a.SOURCE_LABEL) === "SNMP ARP")) {
       liveAuditItems.push({
         recordId: obj.IP_RECORD_ID,
         ipAddress: obj.IP_ADDRESS,
