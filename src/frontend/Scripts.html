@@ -3868,7 +3868,6 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                       <button type="button" class="text-[10.5px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md px-2 py-0.5" onclick="toggleSwitchExpand('${escapeHtml(sw.SWITCH_ID)}', ${swDefaultOpen})">${isSwExpanded ? '▴ Show Less' : '▾ Show More'}</button>
                       ${canManage && snmpActive ? `<button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-emerald-700" title="Sync status port, rate &amp; VLAN via SNMP sekarang" onclick="syncSwitchSnmpAction('${escapeHtml(sw.SWITCH_ID)}', this)">↻ SNMP</button>` : ''}
                       ${canManage ? `
-                        <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-indigo-700" title="Import CLI show interfaces status / running-config" onclick="openSwitchCliImportModal('${escapeHtml(sw.SWITCH_ID)}')">⌨ CLI</button>
                         <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px]" onclick="openMasterSwitchModal('${escapeHtml(sw.SWITCH_ID)}')">Edit</button>
                         <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-rose-600 hover:bg-rose-50" title="Hapus Switch" onclick="deleteSwitchPrompt('${escapeHtml(sw.SWITCH_ID)}')">Hapus</button>` : ''}
                     </div>
@@ -5422,6 +5421,19 @@ function toggleSwitchInitPortsBox() {
   if (fields) fields.classList.toggle('hidden', !checked);
 }
 
+function onSwitchSnmpInput() {
+  const hasIp = !!valueOf('mSwIp');
+  const hasComm = !!valueOf('mSwSnmpCommunity');
+  const hint = document.getElementById('mSwSnmpAutoHint');
+  if (hint) hint.classList.toggle('hidden', !(hasIp && hasComm));
+  const isCreate = !valueOf('mSwId');
+  const genChk = document.getElementById('mSwAutoGeneratePorts');
+  if (isCreate && genChk && hasIp && hasComm) {
+    genChk.checked = false;
+    toggleSwitchInitPortsBox();
+  }
+}
+
 function onSwitchModelSpecChange() {
   const vendor = valueOf('mSwVendor');
   const model = valueOf('mSwModel');
@@ -5525,6 +5537,7 @@ async function openMasterSwitchModal(swId = '', presetRackId = '') {
     toggleSwitchInitPortsBox();
   }
   onSwitchModelSpecChange();
+  onSwitchSnmpInput();
   openModal('masterSwitchModal');
 }
 
@@ -6384,229 +6397,6 @@ async function runAutoCliSeedSecondaryOnce() {
     }
   } catch (err) {
     console.warn('Auto secondary CLI seed skipped:', err.message);
-  }
-}
-
-function onSwitchCliTargetChange() {
-  const inv = state.masterAdminData || {};
-  const switches = inv.switches || [];
-  const sel = document.getElementById('swCliSwitchSelect');
-  const swId = sel ? sel.value : '';
-  const swObj = switches.find(x => x.SWITCH_ID === swId);
-  document.getElementById('swCliSwitchId').value = swId || '';
-  document.getElementById('swCliModalTitle').textContent = swObj
-    ? `Import CLI Config (${swObj.HOSTNAME})`
-    : 'Import CLI Config Switch';
-
-  // Restrict snapshot re-sync buttons strictly to matching switch host rules configured at runtime
-  const hostStr = String(swObj?.HOSTNAME || '').trim();
-  const isPrimarySeed = !!(swObj && state.cliSeedPrimaryRegex && new RegExp(state.cliSeedPrimaryRegex, 'i').test(hostStr));
-  const isSecondarySeed = !!(swObj && state.cliSeedSecondaryRegex && new RegExp(state.cliSeedSecondaryRegex, 'i').test(hostStr));
-  document.getElementById('btnSyncCliSeedPrimary')?.classList.toggle('hidden', !isPrimarySeed);
-  document.getElementById('btnSyncCliSeedSecondary')?.classList.toggle('hidden', !isSecondarySeed);
-
-  const hintEl = document.getElementById('swCliVendorBondingHint');
-  if (hintEl) {
-    if (swObj) {
-      const swPorts = (inv.ports || []).filter(p => p.SWITCH_ID === swObj.SWITCH_ID);
-      const bSpec = swObj.BONDING_SPEC || detectSwitchBondingSpecClient(swObj.VENDOR, swObj.MODEL, swObj.HOSTNAME, swPorts);
-      hintEl.textContent = `⚡ Auto-deteksi Bonding ${swObj.HOSTNAME}: ${bSpec.label} (contoh: ${bSpec.nextSuggestedName})`;
-      hintEl.classList.remove('hidden');
-    } else {
-      hintEl.classList.add('hidden');
-    }
-  }
-}
-
-let _swCliModalPinned = false;
-
-function detectCliTextVendorAndHostname(cliText) {
-  const txt = String(cliText || '');
-  if (!txt.trim()) return null;
-  const head = txt.slice(0, 12000);
-  let hostname = '';
-  let formatLabel = '';
-
-  const devM = head.match(/^!\s*device:\s*([^\s(]+)\s*\(/im);
-  if (devM) hostname = devM[1].trim();
-
-  const junHostM = head.match(/^\s*host-name\s+([^;\s"']+|"[^"]+")\s*;/im);
-  if (junHostM) {
-    hostname = junHostM[1].replace(/^["']|["']$/g, '').trim();
-    formatLabel = 'Juniper Junos (QFX/EX show configuration)';
-  }
-  if (!formatLabel && (/^\s*(?:system|chassis|interfaces|vlans)\s*\{/m.test(head) || /^\s*(?:et|xe|ge)-\d+\/\d+\/\d+\s*\{/m.test(head))) {
-    formatLabel = 'Juniper Junos (QFX/EX hierarchical)';
-  }
-  if (!hostname) {
-    const promptM = head.match(/^[a-z0-9._-]+@([A-Za-z0-9._-]+)>\s*show\b/im);
-    if (promptM) hostname = promptM[1].trim();
-  }
-  if (!hostname) {
-    const setHostM = head.match(/^set\s+system\s+host-name\s+(\S+)/im);
-    if (setHostM) {
-      hostname = setHostM[1].trim();
-      formatLabel = formatLabel || 'Juniper Junos (set commands)';
-    }
-  }
-  if (!hostname) {
-    const hostM = head.match(/^\s*(?:hostname|sysname)\s+(\S+)/im);
-    if (hostM) hostname = hostM[1].replace(/;$/, '').trim();
-  }
-  if (!formatLabel) {
-    if (/^\s*install\s+\d+\s+RG-/im.test(head) || /\bAggregatePort\s*\d+/i.test(head)) formatLabel = 'Ruijie RGOS';
-    else if (/\bEth-Trunk\s*\d+/i.test(head) || /^display\s+interface/im.test(head) || /^\s*sysname\b/im.test(head)) formatLabel = 'Huawei VRP';
-    else if (/DCS-|Arista|EOS/i.test(head)) formatLabel = 'Arista EOS';
-    else if (/show\s+interfaces?\s+status|^interface\s+(?:Ethernet|GigabitEthernet|TenGigabitEthernet|Port-Channel)/im.test(head)) formatLabel = 'Switch CLI (EOS / IOS / RGOS)';
-  }
-  if (!hostname && !formatLabel) return null;
-  return { hostname, formatLabel: formatLabel || 'Switch CLI' };
-}
-
-function findMatchingSwitchForCliHost(hostname, switches) {
-  const norm = String(hostname || '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
-  if (!norm) return null;
-  const stripReg = norm.replace(/(?:JKT|BDG|SBY)$/, '');
-  let hit = (switches || []).find(s => {
-    const sh = String(s.HOSTNAME || '').toUpperCase().replace(/[^A-Z0-9]+/g, '');
-    return sh === norm || (stripReg.length >= 6 && (sh === stripReg || sh.replace(/(?:JKT|BDG|SBY)$/, '') === stripReg));
-  }) || null;
-  if (!hit && state.cliSeedSecondaryRegex) {
-    const secRe = new RegExp(state.cliSeedSecondaryRegex, 'i');
-    if (secRe.test(norm)) {
-      hit = (switches || []).find(s => secRe.test(String(s.HOSTNAME || '').toUpperCase().replace(/[^A-Z0-9]+/g, ''))) || null;
-    }
-  }
-  return hit;
-}
-
-function applyDetectedCliTargetSwitch(swId) {
-  const sel = document.getElementById('swCliSwitchSelect');
-  if (!sel || !swId) return;
-  sel.value = swId;
-  _swCliModalPinned = true;
-  onSwitchCliTargetChange();
-  onSwitchCliTextInput();
-}
-
-function onSwitchCliTextInput() {
-  const hint = document.getElementById('swCliAutoDetectHint');
-  const cliText = document.getElementById('swCliTextArea')?.value || '';
-  if (!hint) return;
-  const detected = detectCliTextVendorAndHostname(cliText);
-  if (!detected) {
-    hint.className = 'hidden mt-1.5 rounded-lg border px-3 py-1.5 text-[11px]';
-    hint.innerHTML = '';
-    return;
-  }
-  const switches = state.masterAdminData?.switches || [];
-  const sel = document.getElementById('swCliSwitchSelect');
-  const curSwId = sel ? sel.value : '';
-  const curSw = switches.find(x => x.SWITCH_ID === curSwId);
-  const matchedSw = detected.hostname ? findMatchingSwitchForCliHost(detected.hostname, switches) : null;
-
-  if (matchedSw && matchedSw.SWITCH_ID !== curSwId && !_swCliModalPinned && sel) {
-    sel.value = matchedSw.SWITCH_ID;
-    onSwitchCliTargetChange();
-  }
-
-  const finalSwId = sel ? sel.value : '';
-  const finalSw = switches.find(x => x.SWITCH_ID === finalSwId);
-
-  if (matchedSw && matchedSw.SWITCH_ID !== finalSwId) {
-    hint.className = 'mt-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] text-amber-900 flex flex-wrap items-center justify-between gap-2';
-    hint.innerHTML = `<span>Format <b>${escapeHtml(detected.formatLabel)}</b> · Hostname config: <b>${escapeHtml(detected.hostname)}</b> (target saat ini ${escapeHtml(finalSw?.HOSTNAME || '-')}).</span>` +
-      `<button type="button" class="font-bold text-indigo-700 hover:underline" onclick="applyDetectedCliTargetSwitch('${escapeHtml(matchedSw.SWITCH_ID)}')">Arahkan ke ${escapeHtml(matchedSw.HOSTNAME)}</button>`;
-    return;
-  }
-
-  hint.className = 'mt-1.5 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900';
-  const hostBadge = detected.hostname
-    ? (matchedSw && curSw?.SWITCH_ID === matchedSw.SWITCH_ID
-        ? ` · Hostname cocok: <b>${escapeHtml(matchedSw.HOSTNAME)}</b>`
-        : ` · Hostname CLI: <b>${escapeHtml(detected.hostname)}</b>`)
-    : '';
-  hint.innerHTML = `✓ Format dikenali: <b>${escapeHtml(detected.formatLabel)}</b>${hostBadge}`;
-}
-
-async function openSwitchCliImportModal(presetSwId = '') {
-  const inv = await ensureMasterAdminData();
-  const switches = inv.switches || [];
-  if (!switches.length) {
-    showToast('Tambahkan Switch terlebih dahulu sebelum mengimpor CLI config.', 'warning');
-    return;
-  }
-  _swCliModalPinned = !!presetSwId;
-  const sel = document.getElementById('swCliSwitchSelect');
-  sel.innerHTML = buildSwitchSelectOptions(inv);
-  if (presetSwId) sel.value = presetSwId;
-  document.getElementById('swCliTextArea').value = '';
-  onSwitchCliTargetChange();
-  onSwitchCliTextInput();
-  openModal('switchCliImportModal');
-}
-
-async function syncCliSeedPrimaryNow() {
-  setBtnLoading('btnSyncCliSeedPrimary', true, 'Menyinkronkan...');
-  try {
-    const res = await apiCall('apiImportSwitchCliConfig', {
-      mode: 'seed_cli_primary',
-      force: true
-    });
-    closeModal('switchCliImportModal');
-    showToast(res.message);
-    await refreshAfterMasterSave();
-    if (state.currentView === 'connections') loadConnectionsList();
-  } catch (err) {
-    showToast(err.message, 'error');
-    await refreshAfterMasterSave().catch(() => {});
-  } finally {
-    setBtnLoading('btnSyncCliSeedPrimary', false);
-  }
-}
-
-async function syncCliSeedSecondaryNow() {
-  setBtnLoading('btnSyncCliSeedSecondary', true, 'Menyinkronkan...');
-  try {
-    const res = await apiCall('apiImportSwitchCliConfig', {
-      mode: 'seed_cli_secondary',
-      force: true
-    });
-    closeModal('switchCliImportModal');
-    showToast(res.message);
-    await refreshAfterMasterSave();
-    if (state.currentView === 'connections') loadConnectionsList();
-  } catch (err) {
-    showToast(err.message, 'error');
-    await refreshAfterMasterSave().catch(() => {});
-  } finally {
-    setBtnLoading('btnSyncCliSeedSecondary', false);
-  }
-}
-
-async function submitSwitchCliConfigImport() {
-  const swId = valueOf('swCliSwitchSelect') || valueOf('swCliSwitchId');
-  const cliText = document.getElementById('swCliTextArea').value.trim();
-  if (!cliText) {
-    showToast('Tempel output CLI show interfaces status / running-config terlebih dahulu.', 'error');
-    return;
-  }
-  setBtnLoading('btnSubmitSwitchCli', true, 'Memproses...');
-  try {
-    const res = await apiCall('apiImportSwitchCliConfig', {
-      mode: 'text',
-      switchId: swId,
-      cliText
-    });
-    closeModal('switchCliImportModal');
-    showToast(res.message);
-    await refreshAfterMasterSave();
-    if (state.currentView === 'connections') loadConnectionsList();
-  } catch (err) {
-    showToast(err.message, 'error');
-    await refreshAfterMasterSave().catch(() => {});
-  } finally {
-    setBtnLoading('btnSubmitSwitchCli', false);
   }
 }
 

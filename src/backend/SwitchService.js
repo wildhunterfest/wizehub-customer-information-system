@@ -114,10 +114,13 @@ function apiSaveSwitch(sessionToken, payload) {
     }
 
     var targetRackLabel = rack ? rack.RACK_NAME : newRackName;
-    if (!hostname) throw new Error("Hostname switch wajib diisi.");
     if (mgmtIp && !isValidIpOrCidr_(mgmtIp)) {
       throw new Error("Format Management IP tidak valid (contoh: 10.10.1.5).");
     }
+    if (!hostname && mgmtIp && snmpCommunity) {
+      hostname = "SW-" + mgmtIp.split("/")[0].trim();
+    }
+    if (!hostname) throw new Error("Hostname switch wajib diisi (atau isi Management IP + SNMP Community).");
 
     var all = readObjects_(DB.SWITCH);
     var dup = all.find(function(s) {

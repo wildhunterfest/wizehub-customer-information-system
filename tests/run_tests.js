@@ -2009,8 +2009,8 @@ function runTests() {
   assert.ok(p26After.NOTES.includes('SPARE-TEST-LINK'));
   assert.strictEqual(p26After.NOTES.includes('NEVERSTORE'), false);
 
-  // Verify renderDcCardHtml renders CLI import button on switch card
-  assert.ok(dcExpandedHtml.includes('openSwitchCliImportModal') && dcExpandedHtml.includes('CLI'), 'Switch card must render CLI import button');
+  // Verify manual CLI import button is removed from Switch card in favor of SNMP auto-discovery
+  assert.ok(!dcExpandedHtml.includes('openSwitchCliImportModal') && dcExpandedHtml.includes('openMasterSwitchModal'), 'Switch card must not render manual CLI import button');
 
   console.log('17. Testing Multi-Vendor Bonding Auto-Detect (Po/Ag/Eth-Trunk/ae), Breakout Deduplication & Plotting...');
   // 17a. Vendor-aware bonding prefix detection
@@ -2195,10 +2195,9 @@ function runTests() {
   assert.strictEqual(rjPortsAfterDel.filter(p => !p.IS_BONDING).length, rjPortsBefore.length, 'Physical ports must remain intact after ungrouping bonding');
   assert.strictEqual(rjPortsAfterDel.some(p => p.IS_BONDING && p.PORT_NAME === 'Ag2'), false);
 
-  // 17e. Verify Re-Sync Snapshot CLI buttons are hidden by default & driven by runtime seed config only
+  // 17e. Verify manual Switch CLI import modal & handlers are completely removed from frontend
   const componentsHtml = fs.readFileSync(path.join(ROOT, 'src/frontend/partials/Components.html'), 'utf8');
-  assert.ok(/id="btnSyncCliSeedPrimary"[^>]*class="[^"]*\bhidden\b/.test(componentsHtml), 'Re-Sync CLI primary button must be hidden by default');
-  assert.ok(scriptBody.includes("isPrimarySeed = !!(swObj && state.cliSeedPrimaryRegex"), 'onSwitchCliTargetChange must gate CLI seed re-sync button via runtime state rule');
+  assert.ok(!componentsHtml.includes('id="switchCliImportModal"') && !scriptBody.includes('openSwitchCliImportModal'), 'Manual Switch CLI import modal must be removed in favor of full SNMP auto-discovery');
 
   // 17f. Verify frontend renderSwitchPortsPanelHtml plots Bonding strip & physical member tags per vendor
   const renderBundleSrc = [
@@ -2439,8 +2438,8 @@ function runTests() {
   assert.strictEqual(demo4PortsAfter.length, 52, 'SW-ARISTA-DEMO-04 must remain exact 52 ports after prefix change');
   assert.strictEqual(demo4PortsAfter[0].PORT_NAME, 'Et1');
 
-  // Verify #mPortBulkReplaceWrap and #btnSyncCliSeedSecondary exist and default hidden
-  assert.ok(componentsHtml.includes('id="mPortBulkReplaceWrap"') && /id="btnSyncCliSeedSecondary"[^>]*class="[^"]*\bhidden\b/.test(componentsHtml));
+  // Verify #mPortBulkReplaceWrap exists and manual CLI import modal buttons were removed
+  assert.ok(componentsHtml.includes('id="mPortBulkReplaceWrap"') && !componentsHtml.includes('id="btnSyncCliSeedSecondary"'));
 
   // ---- STAGE 19: Juniper QFX5200 Hierarchical show configuration CLI Auto-Paste & Sanitizer ----
   console.log('19. Testing Juniper QFX5200 Hierarchical show configuration Parser, Stub Filter & Auto-Paste...');
@@ -2654,7 +2653,8 @@ function runTests() {
   // Verify combined show interfaces terse + show configuration live link override & frontend auto-detect hook
   const qfxTerseCombined = llGas.parseSwitchCliConfig_('et-0/0/6 up down\n' + qfxSampleCli);
   assert.strictEqual(qfxTerseCombined.interfaces.find(i => i.rawPort === 'et-0/0/6').isConnected, false, 'Live show interfaces terse up/down must override config inferred active state');
-  assert.ok(componentsHtml.includes('id="swCliAutoDetectHint"') && scriptBody.includes('detectCliTextVendorAndHostname'));
+  // Verify SNMP zero-touch auto-detect hint exists and manual CLI paste hint was removed
+  assert.ok(!componentsHtml.includes('id="swCliAutoDetectHint"') && componentsHtml.includes('id="mSwSnmpAutoHint"') && scriptBody.includes('function onSwitchSnmpInput('));
 
   // ---- STAGE 20: Move Switch Across Data Centers (DC Dropdown + Cascade Interconnections & Validation) ----
   console.log('20. Testing Switch Relocation Across Data Centers & Cascade Connection Sync...');
@@ -3338,6 +3338,56 @@ function runTests() {
   hSw = hInv.switches.find(s => s.SWITCH_ID === nmsSw.switchId);
   assert.strictEqual(hSw.SNMP_HEALTH.state, 'pending');
   assert.strictEqual(hSw.SNMP_HEALTH.label, 'Menunggu Sync SNMP');
+
+  // 25g. Zero-touch Switch creation (ONLY IP + SNMP Community, blank hostname/vendor/model) -> SNMP auto-detects Hostname, Vendor, Model/Type, LAG, Uplink & Down-port rates
+  const ztSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA',
+    rackId: snmpRack.rackId,
+    managementIp: '198.51.100.123',
+    snmpCommunity: 'auto-ro',
+    status: 'Active'
+  });
+  assert.strictEqual(ztSw.success, true);
+  assert.ok(ztSw.switchId);
+
+  const ztPoll = snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: ztSw.switchId,
+    sourceIp: '198.51.100.123',
+    community: 'auto-ro',
+    sysName: 'SW-HW-CORE-01.corp.local',
+    sysObjectID: '1.3.6.1.4.1.2011.2.239.5',
+    sysDescr: 'Huawei Versatile Routing Platform Software CE6810-48S4Q-EI Version 8.180',
+    ports: [
+      { ifIndex: '10', portName: '10GE1/0/1', ifType: 6, operStatus: 'Down', speedMbps: 0, ifAlias: 'CUST-ZERO-TOUCH', pvid: '2050', vlanMode: 'Access' },
+      { ifIndex: '11', portName: '10GE1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000, ifAlias: 'Uplink Backbone Core-1', bondingGroup: 'Eth-Trunk1', allowedVlans: 'VLAN 2050, VLAN 3900', vlanMode: 'Trunk' },
+      { ifIndex: '49', portName: '40GE1/0/1', ifType: 6, operStatus: 'Up', speedMbps: 40000, ifAlias: 'Uplink Peer-IX' },
+      { ifIndex: '100', portName: 'Eth-Trunk1', ifType: 161, operStatus: 'Up', speedMbps: 20000, ifAlias: 'LAG Uplink Core' }
+    ],
+    vlans: [
+      { vlanId: '2050', vlanName: 'CUST-ZT-2050', modeAllowed: 'Access' },
+      { vlanId: '3900', vlanName: 'CORE-BB-3900', modeAllowed: 'Trunk' }
+    ]
+  }, 'SecretHook42!');
+  assert.strictEqual(ztPoll.vendor, 'Huawei');
+  assert.strictEqual(ztPoll.model, 'CE6810-48S4Q-EI');
+  assert.strictEqual(ztPoll.hostname, 'SW-HW-CORE-01');
+
+  const ztInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  const ztSwObj = ztInv.switches.find(s => s.SWITCH_ID === ztSw.switchId);
+  assert.strictEqual(ztSwObj.HOSTNAME, 'SW-HW-CORE-01');
+  assert.strictEqual(ztSwObj.VENDOR, 'Huawei');
+  assert.strictEqual(ztSwObj.MODEL, 'CE6810-48S4Q-EI');
+  assert.strictEqual(ztSwObj.SNMP_HEALTH.state, 'connected');
+
+  const ztPorts = ztInv.ports.filter(p => p.SWITCH_ID === ztSw.switchId);
+  const ztP1 = ztPorts.find(p => p.PORT_NAME === '10GE1/0/1');
+  const ztP2 = ztPorts.find(p => p.PORT_NAME === '10GE1/0/2');
+  const ztLag = ztPorts.find(p => p.PORT_NAME === 'Eth-Trunk1');
+  assert.strictEqual(ztP1.PORT_TYPE, '10G SFP+'); // inferred even while speedMbps === 0 (Down)!
+  assert.strictEqual(ztP2.BONDING_GROUP, 'Eth-Trunk1');
+  assert.strictEqual(ztP2.PORT_ROLE, 'Uplink');
+  assert.strictEqual(ztLag.IS_BONDING, true);
+  assert.strictEqual(ztLag.PORT_TYPE, 'LAG / Bonding');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

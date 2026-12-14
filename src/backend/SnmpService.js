@@ -55,15 +55,16 @@ function normalizeSnmpPortToken_(rawName) {
   var s = clean_(rawName).replace(/\s+/g, "");
   if (!s) return "";
   return s
-    .replace(/^HundredGigE(?:thernet)?/i, "Hu")
-    .replace(/^FortyGigabitEthernet|^FortyGigE/i, "Fo")
-    .replace(/^TwentyFiveGigE/i, "TF")
-    .replace(/^TenGigabitEthernet|^TenGigE/i, "Te")
-    .replace(/^GigabitEthernet|^GigE/i, "Gi")
+    .replace(/^HundredGigE(?:thernet)?|^100GE/i, "Hu")
+    .replace(/^FortyGigabitEthernet|^FortyGigE|^40GE/i, "Fo")
+    .replace(/^TwentyFiveGigabitEthernet|^TwentyFiveGigE|^25GE/i, "TF")
+    .replace(/^TenGigabitEthernet|^TenGigE|^XGE|^XG|^10GE/i, "Te")
+    .replace(/^GigabitEthernet|^GigE|^GE(?=\d)/i, "Gi")
     .replace(/^FastEthernet/i, "Fa")
     .replace(/^Ethernet/i, "Et")
     .replace(/^Port-?Channel/i, "Po")
     .replace(/^AggregatePort/i, "Ag")
+    .replace(/^Bridge-?Aggregation/i, "BAGG")
     .toLowerCase();
 }
 
@@ -166,17 +167,29 @@ function resolvePortForSnmpTrap_(sw, swPorts, payload) {
       if (byNorm) return byNorm;
     }
 
-    var slashTail = portHint.match(/(\d+\/\d+(?:\/\d+)?)$/);
+    var slashTail = portHint.match(/(?:^|[^0-9])(\d+\/\d+(?:\/\d+)?)$/);
     if (slashTail) {
+      var hintFamilyMatch = normHint.match(/^([a-z]+)/);
+      var hintFamily = hintFamilyMatch ? hintFamilyMatch[1] : "";
+      var tailStr = slashTail[1];
       var byTail = swPorts.find(function(p) {
         var pn = clean_(p.PORT_NAME);
-        return pn.slice(-slashTail[1].length) === slashTail[1];
+        if (pn.length < tailStr.length || pn.slice(-tailStr.length) !== tailStr) return false;
+        if (pn.length > tailStr.length && /\d/.test(pn.charAt(pn.length - tailStr.length - 1))) return false;
+        var pnNorm = normalizeSnmpPortToken_(pn);
+        var pnFamMatch = pnNorm.match(/^([a-z]+)/);
+        var pnFam = pnFamMatch ? pnFamMatch[1] : "";
+        if (hintFamily && pnFam && hintFamily !== pnFam) {
+          // Do not cross-match distinct port speed families (e.g., 40GE1/0/1 vs 10GE1/0/1)
+          return false;
+        }
+        return true;
       });
       if (byTail) return byTail;
     }
   }
 
-  if (ifIndex && /^\d+$/.test(ifIndex)) {
+  if (!portHint && ifIndex && /^\d+$/.test(ifIndex)) {
     var idxNum = parseInt(ifIndex, 10);
     var physOnly = swPorts.filter(function(p) { return !isTrue_(p.IS_BONDING) && !/^Po|^Ag|^ae|^Eth-Trunk/i.test(clean_(p.PORT_NAME)); });
     var exactNumMatches = physOnly.filter(function(p) {
@@ -497,10 +510,65 @@ function apiGetSnmpListenerStatus(sessionToken) {
   };
 }
 
-function inferSnmpPortTypeRate_(speedMbps, portName, currentType) {
+function detectSwitchVendorAndModelFromSnmp_(payload) {
+  var p = payload || {};
+  var rawVendor = clean_(p.vendor || p.entPhysicalMfgName);
+  var rawModel = clean_(p.model || p.entPhysicalModelName);
+  var sysDescr = clean_(p.sysDescr);
+  var sysObjId = clean_(p.sysObjectID).replace(/^\.+/, "");
+  var sysName = clean_(p.sysName || p.hostname);
+  if (sysName && sysName.indexOf(".") !== -1 && !/^\d+\.\d+\.\d+\.\d+$/.test(sysName)) {
+    sysName = sysName.split(".")[0];
+  }
+
+  var vendor = rawVendor;
+  if (!vendor && sysObjId) {
+    if (/^1\.3\.6\.1\.4\.1\.30065\b/.test(sysObjId)) vendor = "Arista";
+    else if (/^1\.3\.6\.1\.4\.1\.2011\b/.test(sysObjId)) vendor = "Huawei";
+    else if (/^1\.3\.6\.1\.4\.1\.2636\b/.test(sysObjId)) vendor = "Juniper";
+    else if (/^1\.3\.6\.1\.4\.1\.4881\b/.test(sysObjId)) vendor = "Ruijie";
+    else if (/^1\.3\.6\.1\.4\.1\.14988\b/.test(sysObjId)) vendor = "MikroTik";
+    else if (/^1\.3\.6\.1\.4\.1\.9\b/.test(sysObjId)) vendor = "Cisco";
+    else if (/^1\.3\.6\.1\.4\.1\.25506\b/.test(sysObjId)) vendor = "H3C";
+    else if (/^1\.3\.6\.1\.4\.1\.(?:11|14823|47196)\b/.test(sysObjId)) vendor = "Aruba";
+    else if (/^1\.3\.6\.1\.4\.1\.674\b/.test(sysObjId)) vendor = "Dell";
+  }
+  if (!vendor && sysDescr) {
+    if (/arista|eos/i.test(sysDescr)) vendor = "Arista";
+    else if (/huawei|versatile routing platform|\bvrp\b/i.test(sysDescr)) vendor = "Huawei";
+    else if (/juniper|junos/i.test(sysDescr)) vendor = "Juniper";
+    else if (/ruijie|rgos/i.test(sysDescr)) vendor = "Ruijie";
+    else if (/mikrotik|routeros/i.test(sysDescr)) vendor = "MikroTik";
+    else if (/cisco|nx-os|ios/i.test(sysDescr)) vendor = "Cisco";
+    else if (/\bh3c\b|comware/i.test(sysDescr)) vendor = "H3C";
+    else if (/aruba|hewlett|procurve/i.test(sysDescr)) vendor = "Aruba";
+    else if (/\bdell\b|force10/i.test(sysDescr)) vendor = "Dell";
+  }
+
+  var model = rawModel;
+  if (!model && sysDescr) {
+    var modelMatch =
+      sysDescr.match(/\b(DCS-\S+|CCS-\S+)\b/i) ||
+      sysDescr.match(/\b(RG-S[A-Z0-9-]+)\b/i) ||
+      sysDescr.match(/\b(CE\d{4}[A-Z0-9-]*)\b/i) ||
+      sysDescr.match(/\b((?:QFX|EX|MX|SRX)\d{3,4}[A-Z0-9-]*)\b/i) ||
+      sysDescr.match(/\b((?:CRS|CCR|RB)\d{3,4}[A-Z0-9+.-]*)\b/i) ||
+      sysDescr.match(/\b(N\dK-[A-Z0-9-]+|WS-C\S+|C\d{4}[A-Z0-9-]*)\b/i) ||
+      sysDescr.match(/\b(S\d{4}[A-Z0-9-]{2,})\b/i);
+    if (modelMatch) model = modelMatch[1].replace(/[),;]+$/, "");
+  }
+
+  return {
+    sysName: sysName,
+    vendor: vendor,
+    model: model
+  };
+}
+
+function inferSnmpPortTypeRate_(speedMbps, portName, currentType, ifType, hwSpec) {
   var mbps = Number(speedMbps) || 0;
   var name = clean_(portName);
-  if (isBondingPortName_(name)) return "LAG / Bonding";
+  if (Number(ifType) === 161 || isBondingPortName_(name)) return "LAG / Bonding";
   if (mbps >= 100000) return "100G QSFP28";
   if (mbps >= 40000) return "40G QSFP+";
   if (mbps >= 25000) return "25G SFP28";
@@ -510,7 +578,15 @@ function inferSnmpPortTypeRate_(speedMbps, portName, currentType) {
     return "1G SFP";
   }
   if (mbps > 0 && mbps < 1000) return "1G Copper";
-  return clean_(currentType) || "1G SFP";
+
+  // Infer from interface name when link is Down (ifHighSpeed / ifSpeed may report 0)
+  if (/^(?:Hu|HundredGig|100GE|et-)/i.test(name)) return /et-/i.test(name) ? (hwSpec && hwSpec.portType ? hwSpec.portType : "100G QSFP28") : "100G QSFP28";
+  if (/^(?:Fo|FortyGig|40GE)/i.test(name)) return "40G QSFP+";
+  if (/^(?:TF|TwentyFiveGig|25GE)/i.test(name)) return "25G SFP28";
+  if (/^(?:Te|TenGig|XG|XGE|10GE|xe-|sfp-sfpplus)/i.test(name)) return "10G SFP+";
+  if (/^(?:Gi|Gig|ge-|GE|sfp)/i.test(name)) return "1G SFP";
+  if (/^(?:Fa|Fast|ether)/i.test(name)) return "1G Copper";
+  return clean_(currentType) || (hwSpec && hwSpec.portType) || "1G SFP";
 }
 
 function normalizeSnmpOperStatus_(raw) {
@@ -523,10 +599,11 @@ function normalizeSnmpOperStatus_(raw) {
 function isManageableSnmpInterfaceName_(rawName) {
   var s = clean_(rawName);
   if (!s) return false;
-  if (/^(?:vlan|vl\d|vlanif|irb|bvi|null|lo|loopback|inloop|mgmt|eth0$|meth|console|aux|stack|cpu|vty|tunnel|gre|tun)/i.test(s)) {
+  if (/^(?:vlan|vl\d|vlanif|irb|bvi|null|lo\d*$|loopback|inloop|mgmt|eth0$|em0$|fxp\d|me\d|meth|console|aux|stack|cpu|vty|tunnel|gre|tun|bme|jsrv|lsi|pimd|pime|pip|tap|dsc)/i.test(s)) {
     return false;
   }
-  return /^(?:Gi|Gig|Gigabit|Te|Ten|XG|TenGig|Fo|Forty|Hu|Hundred|TF|TwentyFive|Fa|Fast|Et|Eth|GE|XGE|10GE|25GE|40GE|100GE|sfp|qsfp|combo|Po\d|Port-?Channel|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag\d|bonding|\d+\/\d+)/i.test(s);
+  if (/\.\d+$/.test(s) && /^(?:ge|xe|et|ae|irb|lo)-?/i.test(s)) return false; // Junos subinterfaces (.0, .3010)
+  return /^(?:Gi|Gig|Gigabit|Te|Ten|XG|TenGig|Fo|Forty|Hu|Hundred|TF|TwentyFive|Fa|Fast|Et|Eth|GE|XGE|10GE|25GE|40GE|100GE|ge-|xe-|et-|sfp|qsfp|ether|combo|Po\d|Port-?Channel|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag\d|bonding|\d+\/\d+)/i.test(s);
 }
 
 function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
@@ -558,6 +635,32 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     throw new Error("SNMP Community tidak cocok untuk switch " + sw.HOSTNAME + ".");
   }
 
+  var identity = detectSwitchVendorAndModelFromSnmp_(payload);
+  var switchMetaChanged = false;
+  if (identity.vendor && !clean_(sw.VENDOR)) {
+    sw.VENDOR = identity.vendor;
+    switchMetaChanged = true;
+  }
+  if (identity.model && !clean_(sw.MODEL)) {
+    sw.MODEL = identity.model;
+    switchMetaChanged = true;
+  }
+  if (identity.sysName && (!clean_(sw.HOSTNAME) || /^SW-(?:\d+\.|NEW)/i.test(clean_(sw.HOSTNAME)))) {
+    var hostConflict = allSwitches.some(function(other) {
+      return clean_(other.SWITCH_ID) !== clean_(sw.SWITCH_ID) &&
+        clean_(other.HOSTNAME).toLowerCase() === identity.sysName.toLowerCase();
+    });
+    if (!hostConflict) {
+      sw.HOSTNAME = identity.sysName;
+      switchMetaChanged = true;
+    }
+  }
+  var detectedHwSpec = detectSwitchPortSpec_(
+    clean_(sw.VENDOR) || identity.vendor,
+    clean_(sw.MODEL) || identity.model,
+    clean_(sw.HOSTNAME) || identity.sysName
+  );
+
   var nowIso = new Date().toISOString();
   var swPorts = readObjects_(DB.PORT, true).filter(function(p) {
     return clean_(p.SWITCH_ID) === clean_(sw.SWITCH_ID);
@@ -588,9 +691,19 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     });
 
     var speedMbps = Number(item.speedMbps || 0);
-    var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "");
+    var ifType = Number(item.ifType || 0);
+    var isBond = ifType === 161 || isBondingPortName_(pName);
+    var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "", ifType, detectedHwSpec);
     var aliasText = clean_(item.ifAlias);
-    var vlanHint = clean_(item.vlanSummary || item.allowedVlans || (item.pvid ? ("VLAN " + item.pvid) : ""));
+    var vlanModeHint = clean_(item.vlanMode);
+    var rawVlanTag = clean_(item.vlanSummary || item.allowedVlans || (item.pvid ? ("VLAN " + item.pvid) : ""));
+    var vlanHint = (vlanModeHint && rawVlanTag && rawVlanTag.toLowerCase().indexOf(vlanModeHint.toLowerCase()) === -1)
+      ? (vlanModeHint + " " + rawVlanTag)
+      : rawVlanTag;
+    var bondingGrp = isBond
+      ? normalizeBondingName_(pName)
+      : (clean_(item.bondingGroup) ? normalizeBondingName_(item.bondingGroup) : "");
+    var isLikelyUplink = /uplink|trunk|core|peer|transit|backbone|metro|ptp|\bix\b|to[\s_-]+(?:sw|rtr|core|pop|dc)/i.test(aliasText);
 
     if (matched) {
       var changed = false;
@@ -605,11 +718,23 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
           to: oper
         });
       }
-      if (rateLabel && clean_(matched.PORT_TYPE) !== rateLabel && (speedMbps > 0 || !clean_(matched.PORT_TYPE))) {
+      if (rateLabel && clean_(matched.PORT_TYPE) !== rateLabel && (speedMbps > 0 || isBond || !clean_(matched.PORT_TYPE))) {
         if (!isBondingPortRow_(matched) || rateLabel === "LAG / Bonding") {
           matched.PORT_TYPE = rateLabel;
           changed = true;
         }
+      }
+      if (bondingGrp && clean_(matched.BONDING_GROUP) !== bondingGrp) {
+        matched.BONDING_GROUP = bondingGrp;
+        changed = true;
+      }
+      if (isLikelyUplink && clean_(matched.PORT_ROLE) !== "Uplink") {
+        matched.PORT_ROLE = "Uplink";
+        changed = true;
+      }
+      if (clean_(matched.PORT_ROLE) === "Uplink" && aliasText && !clean_(matched.UPLINK_TARGET)) {
+        matched.UPLINK_TARGET = aliasText;
+        changed = true;
       }
       var curNotes = clean_(matched.NOTES);
       var desiredNote = aliasText;
@@ -632,7 +757,6 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     } else if (pName && isManageableSnmpInterfaceName_(pName)) {
       if (!allPortsForId) allPortsForId = readObjects_(DB.PORT, true).concat(newPortsBatch);
       var newPortId = generateSequentialId_("PRT", allPortsForId, "PORT_ID", 5);
-      var isBond = isBondingPortName_(pName);
       var noteVal = aliasText || "";
       if (vlanHint && (!noteVal || noteVal.toLowerCase().indexOf("vlan") === -1)) {
         noteVal = noteVal ? (noteVal + " · " + vlanHint) : vlanHint;
@@ -642,9 +766,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         SWITCH_ID: clean_(sw.SWITCH_ID),
         PORT_NAME: pName,
         PORT_TYPE: rateLabel,
-        PORT_ROLE: /uplink|trunk|core/i.test(aliasText) ? "Uplink" : "Client",
-        UPLINK_TARGET: "",
-        BONDING_GROUP: isBond ? normalizeBondingName_(pName) : "",
+        PORT_ROLE: isLikelyUplink ? "Uplink" : "Client",
+        UPLINK_TARGET: isLikelyUplink ? aliasText : "",
+        BONDING_GROUP: bondingGrp,
         STATUS: "Active",
         OPERATIONAL_STATUS: oper || "Up",
         NOTES: noteVal
@@ -720,7 +844,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     invalidateSheetCache_(DB.SWITCH);
   }
 
-  if (statusChanges.length > 0 || createdPorts > 0 || newVlansBatch.length > 0) {
+  if (statusChanges.length > 0 || createdPorts > 0 || newVlansBatch.length > 0 || switchMetaChanged) {
     logAction_(
       actor || "SNMP_POLLER",
       "SNMP_POLL",
@@ -734,6 +858,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     success: true,
     switchId: sw.SWITCH_ID,
     hostname: sw.HOSTNAME,
+    vendor: sw.VENDOR,
+    model: sw.MODEL,
     polledAt: nowIso,
     totalPortsPolled: totalPolled,
     upCount: upCount,
