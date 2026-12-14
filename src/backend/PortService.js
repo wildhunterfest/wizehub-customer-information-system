@@ -126,12 +126,15 @@ function detectSwitchBondingSpec_(vendor, model, hostname, existingSwPorts) {
 
 function portPrefixTierRank_(portName) {
   var s = clean_(portName);
-  if (/^(?:FastEthernet|Fa)\s*\d/i.test(s)) return 1;
-  if (/^(?:GigabitEthernet|Gi|GE)\s*\d/i.test(s)) return 2;
-  if (/^(?:TenGigabitEthernet|XGigabitEthernet|XGE|10GE|Te)\s*\d/i.test(s)) return 3;
-  if (/^(?:TFGigabitEthernet|25GE|TF)\s*\d/i.test(s)) return 4;
-  if (/^(?:FortyGigabitEthernet|40GE|Fo)\s*\d/i.test(s)) return 5;
-  if (/^(?:HundredGigabitEthernet|100GE|Hu)\s*\d/i.test(s)) return 6;
+  if (/^(?:FastEthernet|Fa\s*\d|ether\d)/i.test(s)) return 1;
+  if (/^(?:GigabitEthernet|GigE|Gi\s*\d|GE\s*\d|ge-|sfp(?!28|-?sfpplus)|combo)/i.test(s)) return 2;
+  if (/^(?:Multi-?Gig|MultiGE|mge)/i.test(s)) return 2.5;
+  if (/^(?:Ten-?Gig(?:abit)?E|XGigabitEthernet|XGE|XG\s*\d|10GE|Te\s*\d|xe-|sfp-?sfpplus)/i.test(s)) return 3;
+  if (/^(?:Twenty-?FiveGig|TFGig|25GE|TF\s*\d|sfp28)/i.test(s)) return 4;
+  if (/^(?:FortyGig|40GE|Fo\s*\d|qsfpplus|qsfp(?!28))/i.test(s)) return 5;
+  if (/^(?:HundredGig|100GE|Hu\s*\d|et-|qsfp28)/i.test(s)) return 6;
+  if (/^(?:TwoHundredGig|200GE)/i.test(s)) return 7;
+  if (/^(?:FourHundredGig|400GE)/i.test(s)) return 8;
   return 0;
 }
 
@@ -756,7 +759,7 @@ function detectSwitchPortSpec_(vendor, model, hostname) {
       { count: 4, portType: "10G SFP+", prefix: "Te0/" }
     ];
   } else {
-    var aristaMatch = upper.match(/DCS-\d+\w*-(\d+)(?:-|$)/);
+    var aristaMatch = upper.match(/DCS-\d+[A-Z0-9]*-(\d+)(?=[-\s]|$)/);
     if (aristaMatch) {
       var arNum = parseInt(aristaMatch[1], 10);
       if (arNum === 52) {
