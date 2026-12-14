@@ -3295,6 +3295,8 @@ function runTests() {
   assert.strictEqual(p49.OPERATIONAL_STATUS, 'Up');
   assert.strictEqual(p49.PORT_TYPE, '40G QSFP+');
   assert.strictEqual(p49.PORT_ROLE, 'Uplink');
+  const nmsVlans = nmsInv.vlans.filter(v => v.SWITCH_ID === nmsSw.switchId);
+  assert.ok(nmsVlans.some(v => String(v.VLAN_ID) === '3010' && /^VLP-/.test(v.VLAN_POLICY_ID)));
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

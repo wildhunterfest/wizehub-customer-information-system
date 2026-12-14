@@ -685,15 +685,14 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         updatedVlans++;
       }
     } else {
-      var newVRowId = generateSequentialId_("VLN", allVlans.concat(newVlansBatch), "ROW_ID", 5);
+      var newVPolicyId = generateSequentialId_("VLP", allVlans.concat(newVlansBatch), "VLAN_POLICY_ID", 4);
       var newVObj = {
-        ROW_ID: newVRowId,
+        VLAN_POLICY_ID: newVPolicyId,
         SWITCH_ID: clean_(sw.SWITCH_ID),
-        VLAN_ID: vid,
+        VLAN_ID: parseInt(vid, 10) || vid,
         VLAN_NAME: vName,
         MODE_ALLOWED: vMode,
-        STATUS: clean_(vItem.status) || "Active",
-        NOTES: "Synced via SNMP"
+        STATUS: clean_(vItem.status) || "Active"
       };
       newVlansBatch.push(newVObj);
       swVlans.push(newVObj);

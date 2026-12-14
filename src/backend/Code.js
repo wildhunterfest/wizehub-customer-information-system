@@ -104,9 +104,10 @@ function ensureDatabaseInitialized_() {
       }
     }
     var settingsSheet = ss.getSheetByName(DB.SETTINGS);
-    var refSheet = ss.getSheetByName(DB.REF);
+    var refSheet = ss.getSheetByName(DB.REFERENCES);
     var valSheet = ss.getSheetByName(DB.VALIDATION_RULES);
-    if (!needsSetup && ((settingsSheet && settingsSheet.getLastRow() <= 1) || (refSheet && refSheet.getLastRow() <= 1) || (valSheet && valSheet.getLastRow() <= 1))) {
+    if (!needsSetup && settingsSheet && refSheet && valSheet &&
+        settingsSheet.getLastRow() <= 1 && refSheet.getLastRow() <= 1 && valSheet.getLastRow() <= 1) {
       needsSetup = true;
     }
   }
