@@ -142,6 +142,10 @@
             <button class="nav-item" data-view="connections" data-sub="inventory" onclick="openConnectionsSub('inventory')">
               <span class="nav-icon">▤</span><span>Data Center Inventory</span>
             </button>
+            <button class="nav-item" data-view="ipam" onclick="switchView('ipam')">
+              <span class="nav-icon">⬡</span><span>IPAM (IP Management)</span>
+              <span id="sidebarIpamBadge" class="ml-auto text-[10px] text-brand font-bold"></span>
+            </button>
           </nav>
         </div>
 
@@ -285,6 +289,7 @@
         <?!= include('frontend/views/CustomerDetail'); ?>
         <?!= include('frontend/views/Bundling'); ?>
         <?!= include('frontend/views/Interconnections'); ?>
+        <?!= include('frontend/views/Ipam'); ?>
         <?!= include('frontend/views/DataQuality'); ?>
         <?!= include('frontend/views/Reports'); ?>
         <?!= include('frontend/views/Settings'); ?>

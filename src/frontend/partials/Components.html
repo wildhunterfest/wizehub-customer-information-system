@@ -1104,3 +1104,253 @@
     </form>
   </div>
 </div>
+
+<!-- IPAM SUBNET MODAL -->
+<div id="ipamSubnetModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamSubnetModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">IPAM · Prefix / Subnet</div>
+        <h2 id="ipSubTitle" class="font-display font-extrabold text-[17px]">Tambah Subnet</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSubnetModal')">×</button>
+    </div>
+    <form onsubmit="submitIpamSubnet(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="ipSubId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">CIDR / Prefix *</label>
+            <input id="ipSubCidr" class="field font-mono font-bold" required placeholder="203.0.113.0/24 atau 203.0.113.8/29">
+          </div>
+          <div>
+            <label class="field-label">Nama / Label Subnet</label>
+            <input id="ipSubName" class="field" placeholder="Pool Public POP Alpha / PT Contoh">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">VRF / Scope</label>
+            <select id="ipSubVrf" class="field">
+              <option>Global Public</option>
+              <option>Customer DIA</option>
+              <option>Backbone PTP</option>
+              <option>Management / OOB</option>
+              <option>CGNAT / PPPoE Pool</option>
+              <option>Private / Internal</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Role / Fungsi</label>
+            <select id="ipSubRole" class="field">
+              <option>Aggregate</option>
+              <option>POP Pool</option>
+              <option>Customer Static</option>
+              <option>PTP Link</option>
+              <option>Loopback</option>
+              <option>Management</option>
+              <option>Dynamic Pool</option>
+              <option>Reserved</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Status</label>
+            <select id="ipSubStatus" class="field">
+              <option>Active</option>
+              <option>Reserved</option>
+              <option>Free</option>
+              <option>Deprecated</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Data Center / POP</label>
+            <select id="ipSubDc" class="field"><option value="">— Opsional —</option></select>
+          </div>
+          <div>
+            <label class="field-label">VLAN ID</label>
+            <input id="ipSubVlan" class="field font-mono" placeholder="Contoh: 210">
+          </div>
+          <div>
+            <label class="field-label">Gateway (Opsional)</label>
+            <input id="ipSubGateway" class="field font-mono" placeholder="Contoh: 203.0.113.1">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Tautkan Pelanggan CIS (Opsional)</label>
+            <select id="ipSubCustomerId" class="field"><option value="">— Tidak tertaut / Infrastruktur —</option></select>
+          </div>
+          <div>
+            <label class="field-label">Nama Client di DB IP (Opsional)</label>
+            <input id="ipSubRawClient" class="field" placeholder="Auto-match ke CIS jika pelanggan kosong">
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Catatan / Keterangan</label>
+          <input id="ipSubNotes" class="field" placeholder="Catatan teknis, nomor FB, routing BGP, dll.">
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamSubnetModal')">Batal</button>
+        <button id="btnSaveIpamSubnet" type="submit" class="btn-primary">Simpan Subnet</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- IPAM ADDRESS ALLOCATION MODAL -->
+<div id="ipamAddressModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamAddressModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">IPAM · Alokasi Alamat IP</div>
+        <h2 id="ipAddrTitle" class="font-display font-extrabold text-[17px]">Alokasi Alamat IP</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamAddressModal')">×</button>
+    </div>
+    <form onsubmit="submitIpamAddress(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="ipAddrId">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Alamat IP *</label>
+            <input id="ipAddrIp" class="field font-mono font-bold" required placeholder="203.0.113.10">
+          </div>
+          <div>
+            <label class="field-label">Subnet Induk</label>
+            <select id="ipAddrSubnetId" class="field"><option value="">Auto-deteksi dari IP</option></select>
+          </div>
+          <div>
+            <label class="field-label">VRF / Scope</label>
+            <select id="ipAddrVrf" class="field">
+              <option>Global Public</option>
+              <option>Customer DIA</option>
+              <option>Backbone PTP</option>
+              <option>Management / OOB</option>
+              <option>CGNAT / PPPoE Pool</option>
+              <option>Private / Internal</option>
+            </select>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Tipe Alokasi</label>
+            <select id="ipAddrType" class="field">
+              <option>Customer</option>
+              <option>Switch Mgmt</option>
+              <option>Gateway</option>
+              <option>Router / Loopback</option>
+              <option>PTP Peer</option>
+              <option>Infrastructure</option>
+              <option>Other</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Status</label>
+            <select id="ipAddrStatus" class="field">
+              <option>Active</option>
+              <option>Reserved</option>
+              <option>DHCP/Dynamic</option>
+              <option>Available</option>
+              <option>Deprecated</option>
+              <option>Conflict</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Hostname / Perangkat</label>
+            <input id="ipAddrHostname" class="field font-mono" placeholder="RT-CLIENT-01">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Pelanggan CIS Terhubung</label>
+            <select id="ipAddrCustomerId" class="field"><option value="">— Pilih Pelanggan CIS —</option></select>
+          </div>
+          <div>
+            <label class="field-label">Nama Client (DB IP)</label>
+            <input id="ipAddrRawClient" class="field" placeholder="Auto-match ke CIS jika belum dipilih">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Data Center / POP</label>
+            <select id="ipAddrDc" class="field"><option value="">— Ikuti Subnet —</option></select>
+          </div>
+          <div>
+            <label class="field-label">VLAN ID</label>
+            <input id="ipAddrVlan" class="field font-mono" placeholder="210">
+          </div>
+          <div>
+            <label class="field-label">MAC Address</label>
+            <input id="ipAddrMac" class="field font-mono" placeholder="AA:BB:CC:DD:EE:FF">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Deskripsi Singkat</label>
+            <input id="ipAddrDesc" class="field" placeholder="WAN IP / PTP / ONU">
+          </div>
+          <div>
+            <label class="field-label">Catatan</label>
+            <input id="ipAddrNotes" class="field" placeholder="Catatan tambahan">
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamAddressModal')">Batal</button>
+        <button id="btnSaveIpamAddress" type="submit" class="btn-primary">Simpan Alokasi IP</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- IPAM RECONCILE / LINK TO CIS CUSTOMER MODAL -->
+<div id="ipamLinkModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamLinkModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Rekonsiliasi IPAM ↔ CIS</div>
+        <h2 id="ipLinkHeaderLabel" class="font-display font-extrabold text-[16px]">Tautkan ke Pelanggan CIS</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamLinkModal')">×</button>
+    </div>
+    <form onsubmit="submitIpamLink(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="ipLinkRecType">
+        <input type="hidden" id="ipLinkRecId">
+        <div class="rounded-xl bg-slate-50 border border-slate-200 p-3 text-[11.5px]">
+          <div class="text-slate-400 text-[10px] font-bold uppercase">Nama Client di Database IP</div>
+          <div id="ipLinkRawClient" class="font-bold text-ink text-[13px] mt-0.5">—</div>
+          <div id="ipLinkMatchInfo" class="text-[11px] text-slate-500 mt-1"></div>
+        </div>
+        <div id="ipLinkCandidatesBox" class="space-y-1.5"></div>
+        <div>
+          <label class="field-label">Pilih Pelanggan CIS *</label>
+          <select id="ipLinkCustomerId" class="field"></select>
+        </div>
+        <div class="space-y-2 text-[11.5px] text-slate-700">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" id="ipLinkApplySameRaw" checked>
+            <span>Tautkan juga semua IP/Subnet lain yang memiliki <b>Nama Client DB IP</b> persis sama</span>
+          </label>
+          <label class="flex items-center gap-2">
+            <input type="checkbox" id="ipLinkSyncToCustomer" checked>
+            <span>Isi kolom <code>IP_ADDRESS</code> pada profil Pelanggan CIS jika masih kosong</span>
+          </label>
+        </div>
+      </div>
+      <div class="modal-footer flex flex-wrap items-center justify-between gap-2">
+        <div class="flex gap-1.5">
+          <button id="btnIpamCreateAndLink" type="button" class="btn-secondary !text-[11px] !py-1.5" onclick="ipamCreateCustomerAndLinkAction()">＋ Buat Pelanggan Baru</button>
+          <button id="btnIpamMarkInfra" type="button" class="btn-ghost !text-[11px] !py-1.5" onclick="ipamMarkInfraAction()">Tandai Infrastruktur</button>
+        </div>
+        <div class="flex gap-2">
+          <button type="button" class="btn-secondary" onclick="closeModal('ipamLinkModal')">Batal</button>
+          <button id="btnSaveIpamLink" type="submit" class="btn-primary">Tautkan ✓</button>
+        </div>
+      </div>
+    </form>
+  </div>
+</div>

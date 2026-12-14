@@ -835,4 +835,43 @@
   html[data-theme="dark"] .lag-c3 { background: rgba(168, 85, 247, .20); color: #D8B4FE; border-color: rgba(168, 85, 247, .45); }
   html[data-theme="dark"] .lag-c4 { background: rgba(244, 63, 94, .20); color: #FDA4AF; border-color: rgba(244, 63, 94, .45); }
   html[data-theme="dark"] .lag-c5 { background: rgba(14, 165, 233, .20); color: #7DD3FC; border-color: rgba(14, 165, 233, .45); }
+
+  /* IPAM VISUAL GRID & UTILIZATION BAR */
+  .ipam-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 5px; }
+  .ipam-grid.blocks24 { grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); }
+  .ipam-cell {
+    border-radius: 8px; border: 1px solid #CBD5E1; padding: 5px 4px; text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 10.5px; font-weight: 700; cursor: pointer; transition: transform .12s ease, box-shadow .12s ease;
+    position: relative; overflow: hidden;
+  }
+  .ipam-cell:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(15, 23, 42, .12); z-index: 2; }
+  .ipam-cell.free { background: #ECFDF5; border-color: #6EE7B7; color: #047857; }
+  .ipam-cell.customer { background: #FFF7ED; border-color: #FDBA74; color: #C2410C; }
+  .ipam-cell.child-sub { background: #EFF6FF; border-color: #93C5FD; color: #1D4ED8; }
+  .ipam-cell.review { background: #FEFCE8; border-color: #FDE047; color: #A16207; }
+  .ipam-cell.reserved, .ipam-cell.infra { background: #F1F5F9; border-color: #CBD5E1; color: #475569; }
+  .ipam-cell.network, .ipam-cell.broadcast { background: #E2E8F0; border-color: #94A3B8; color: #475569; opacity: .75; cursor: default; }
+  .ipam-cell.zombie, .ipam-cell.conflict { background: #FFF1F2; border-color: #FDA4AF; color: #BE123C; }
+  .ipam-dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; border: 1px solid rgba(0,0,0,.15); }
+  .ipam-dot.free { background: #10B981; }
+  .ipam-dot.customer { background: #F97316; }
+  .ipam-dot.child-sub { background: #3B82F6; }
+  .ipam-dot.review { background: #EAB308; }
+  .ipam-dot.reserved { background: #94A3B8; }
+  .ipam-dot.zombie { background: #E11D48; }
+  .ipam-util-track { width: 100%; height: 6px; border-radius: 99px; background: #E2E8F0; overflow: hidden; }
+  .ipam-util-fill { height: 100%; border-radius: 99px; transition: width .25s ease; }
+
+  html[data-theme="dark"] .ipam-cell.free { background: rgba(16, 185, 129, .16); border-color: rgba(16, 185, 129, .45); color: #6EE7B7; }
+  html[data-theme="dark"] .ipam-cell.customer { background: rgba(255, 93, 52, .20); border-color: rgba(255, 93, 52, .48); color: #FFA28A; }
+  html[data-theme="dark"] .ipam-cell.child-sub { background: rgba(59, 130, 246, .20); border-color: rgba(59, 130, 246, .45); color: #93C5FD; }
+  html[data-theme="dark"] .ipam-cell.review { background: rgba(245, 158, 11, .20); border-color: rgba(245, 158, 11, .45); color: #FCD34D; }
+  html[data-theme="dark"] .ipam-cell.reserved,
+  html[data-theme="dark"] .ipam-cell.infra { background: #232732; border-color: #3B4254; color: #C4C9D4; }
+  html[data-theme="dark"] .ipam-cell.network,
+  html[data-theme="dark"] .ipam-cell.broadcast { background: #1B1E27; border-color: #2E3444; color: #7C8292; }
+  html[data-theme="dark"] .ipam-cell.zombie,
+  html[data-theme="dark"] .ipam-cell.conflict { background: rgba(244, 63, 94, .22); border-color: rgba(244, 63, 94, .50); color: #FDA4AF; }
+  html[data-theme="dark"] .ipam-util-track { background: #2A303E; }
 </style>

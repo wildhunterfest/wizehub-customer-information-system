@@ -453,9 +453,11 @@ function runTests() {
 
   console.log('2. Loading GAS backend files & verifying strict session init + Super Admin bootstrap...');
   const gas = createGasSandbox();
-  // Opening the Web App on a blank spreadsheet should auto-initialize all 17 schema sheets & require bootstrap (NO auto-login bypass)
+  // Opening the Web App on a blank spreadsheet should auto-initialize all 19 schema sheets & require bootstrap (NO auto-login bypass)
   const preAuth = gas.apiGetAuthState('');
-  assert.strictEqual(gas._getSheets().size, 17, 'apiGetAuthState() should auto-create all 17 sheets');
+  assert.strictEqual(gas._getSheets().size, 19, 'apiGetAuthState() should auto-create all 19 sheets');
+  assert.ok(gas._getSheets().has('IPAM_SUBNETS'), 'IPAM_SUBNETS sheet must exist after auto-init');
+  assert.ok(gas._getSheets().has('IPAM_ADDRESSES'), 'IPAM_ADDRESSES sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('PENGATURAN'), 'PENGATURAN sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('PELANGGAN_SITES'), 'PELANGGAN_SITES sheet must exist after auto-init');
   assert.strictEqual(preAuth.authenticated, false, 'Fresh portal must not auto-authenticate');
@@ -499,7 +501,7 @@ function runTests() {
   // Calling setupDatabase() again must remain idempotent
   const dbRes = gas.setupDatabase();
   assert.strictEqual(dbRes.success, true);
-  assert.strictEqual(dbRes.sheets.length, 17, 'Should report all 17 sheets');
+  assert.strictEqual(dbRes.sheets.length, 19, 'Should report all 19 sheets');
 
   console.log('3. Testing Active Login Portal, Brute-Force Guard, Change Password, Logout & RBAC...');
   const superToken = authState.sessionToken;
@@ -3734,6 +3736,129 @@ function runTests() {
   assert.ok(snmpAuditRes.opticWarnings.some(p => p.portId === nocP1.portId && p.opticStatus === 'crit'), 'Audit must list critical optic Rx port');
   assert.ok(snmpAuditRes.errorPorts.some(p => p.portId === nocP1.portId), 'Audit must list high-error port');
   assert.ok(snmpAuditRes.recentEvents.some(e => e.TRAP_TYPE === 'snmpDown') && snmpAuditRes.recentEvents.some(e => e.TRAP_TYPE === 'linkDown') && snmpAuditRes.recentEvents.some(e => e.TRAP_TYPE === 'snmpUp'), 'Recent events log must contain snmpDown, linkDown, and snmpUp');
+
+  console.log('26. Testing IPAM (CIDR IPv4/IPv6, Visual Grid, Auto-Carve, Multi-Sheet Import, CIS Reconciler, Zombie IP & Export)...');
+  const ipamBox = createGasSandbox();
+  const ipamTok = bootstrapSuperAdminForTest(ipamBox).sessionToken;
+
+  // Create CIS customers (Active + Inactive for Zombie test) + Switch Mgmt IP + Interconnection
+  const ipCustA = ipamBox.apiAddCustomer(ipamTok, { customerName: 'PT Demo Nusantara Fiber', companyName: 'PT Demo Nusantara Fiber', customerType: 'Local Loop', customerStatus: 'Active', phone: '081200010001', ipAddress: '203.0.113.10', city: 'Bandung' });
+  const ipCustB = ipamBox.apiAddCustomer(ipamTok, { customerName: 'PT Contoh Global Media', companyName: 'PT Contoh Global Media', customerType: 'Dedicated', customerStatus: 'Active', phone: '081200010002', city: 'Jakarta' });
+  const ipCustZombie = ipamBox.apiAddCustomer(ipamTok, { customerName: 'PT Demo Mantan Klien', companyName: 'PT Demo Mantan Klien', customerType: 'Corporate', customerStatus: 'Inactive', phone: '081200010003', city: 'Surabaya' });
+  const ipRack = ipamBox.apiSaveRack(ipamTok, { dcId: 'DC-ALPHA', rackName: 'RACK-IPAM-01', status: 'Active' });
+  const ipSw = ipamBox.apiSaveSwitch(ipamTok, { dcId: 'DC-ALPHA', rackId: ipRack.rackId, hostname: 'SW-IPAM-CORE-01', vendor: 'Huawei', model: 'CE6881', managementIp: '10.99.1.10', status: 'Active' });
+  const ipPort = ipamBox.apiSavePort(ipamTok, { switchId: ipSw.switchId, portName: '10GE1/0/1', portType: '10G SFP+', operationalStatus: 'Up', portRole: 'Client' });
+  ipamBox.apiAddInterconnection(ipamTok, {
+    customerId: ipCustA.customerId, dataCenterId: 'DC-ALPHA', rackId: ipRack.rackId, switchId: ipSw.switchId, portId: ipPort.portId,
+    vlanMode: 'Access', vlanId: '210', connectionStatus: 'Active'
+  });
+
+  // 26a. CIDR IPv4 & IPv6 + Parent-Child Nesting + Duplicate Guard + Auto-Carve free /29
+  const rootSub = ipamBox.apiSaveIpamSubnet(ipamTok, {
+    cidr: '203.0.113.0/24', subnetName: 'Pool Public POP Alpha', vrf: 'Global Public', role: 'POP Pool', dcId: 'DC-ALPHA', gateway: '203.0.113.1'
+  });
+  assert.strictEqual(rootSub.success, true);
+  assert.throws(() => ipamBox.apiSaveIpamSubnet(ipamTok, { cidr: '203.0.113.0/24', vrf: 'Global Public' }), /sudah terdaftar/);
+  assert.throws(() => ipamBox.apiSaveIpamSubnet(ipamTok, { cidr: '203.0.113.0/24', vrf: 'Global Public', gateway: '198.51.100.1' }), /tidak berada di dalam subnet/);
+
+  const v6Sub = ipamBox.apiSaveIpamSubnet(ipamTok, {
+    cidr: '2001:db8:10::/48', subnetName: 'IPv6 Customer Aggregate', vrf: 'Global Public', role: 'Aggregate'
+  });
+  assert.strictEqual(v6Sub.cidr, '2001:db8:10::/48');
+
+  // Carve free /29 from 203.0.113.0/24 (assign to PT Demo Nusantara Fiber via rawClientName auto-match!)
+  const carved29 = ipamBox.apiCarveFreeSubnet(ipamTok, rootSub.subnetId, 29, {
+    rawClientName: 'Demo Nusantara Fiber (DIA 100Mbps)', vlanId: '210'
+  });
+  assert.strictEqual(carved29.cidr, '203.0.113.0/29');
+  assert.strictEqual(carved29.customerId, ipCustA.customerId, 'Auto-carved subnet must auto-match CIS customer PT Demo Nusantara Fiber');
+  assert.strictEqual(carved29.matchStatus, 'Matched');
+
+  // 26b. Visual IP Grid & Free Block Finder
+  const subDetail = ipamBox.apiGetIpamSubnetDetail(ipamTok, rootSub.subnetId);
+  assert.strictEqual(subDetail.gridMode, 'hosts');
+  assert.strictEqual(subDetail.gridCells.length, 256, '/24 visual grid must have 256 cells');
+  assert.strictEqual(subDetail.freeBlocks['/29'][0].cidr, '203.0.113.8/29', 'Next free /29 must skip allocated 203.0.113.0/29');
+  assert.strictEqual(subDetail.freeBlocks['/30'][0].cidr, '203.0.113.8/30', 'Next free /30 must skip allocated 203.0.113.0/29');
+
+  // 26c. Import External IP Database (CSV with Exact match, Typo/Review match, Unmatched, Zombie, Infra, Range)
+  const extIpCsv = [
+    'IP_PREFIX,NAMA_CLIENT,VRF,ROLE,STATUS,POP,VLAN,KETERANGAN',
+    '203.0.113.16/29,Contoh Global Media,Global Public,Customer Static,Active,DC-ALPHA,211,DIA Static',
+    '203.0.113.24/29,PT Demo Mantan Klien,Global Public,Customer Static,Active,DC-ALPHA,212,Blok Zombie Churn',
+    '203.0.113.40,Contoh Global Medya Tbk,Global Public,Customer,Active,DC-ALPHA,211,Typo test -> Review/Match',
+    '203.0.113.41,CV Pelanggan Baru Misterius,Global Public,Customer,Active,DC-ALPHA,215,Unmatched client',
+    '203.0.113.42,Gateway Core Router,Global Public,Infrastructure,Reserved,DC-ALPHA,,Infra',
+    '203.0.113.50-51,CV Pelanggan Baru Misterius,Global Public,Customer,Active,DC-ALPHA,215,Range expand 2 IP'
+  ].join('\n');
+  const prevIpam = ipamBox.apiPreviewIpamImport(ipamTok, { csvText: extIpCsv });
+  assert.strictEqual(prevIpam.success, true);
+  assert.strictEqual(prevIpam.subnetRows, 2);
+  assert.strictEqual(prevIpam.addressRows, 5, 'Range 50-51 must expand to 2 host rows + 3 single hosts = 5');
+  assert.ok(prevIpam.matchedCount >= 2, 'Exact customers must auto-match during preview');
+  assert.ok(prevIpam.unmatchedCount >= 3, 'CV Pelanggan Baru Misterius (3 rows) must be Unmatched');
+
+  const commitIpam = ipamBox.apiCommitIpamImport(ipamTok, { csvText: extIpCsv }, { autoCreateParentSubnet: true });
+  assert.strictEqual(commitIpam.success, true);
+  assert.strictEqual(commitIpam.subnetsInserted, 2);
+  assert.strictEqual(commitIpam.addressesInserted, 5);
+
+  // Idempotent re-import must not duplicate subnets or addresses
+  const reCommitIpam = ipamBox.apiCommitIpamImport(ipamTok, { csvText: extIpCsv }, { autoCreateParentSubnet: true });
+  assert.strictEqual(reCommitIpam.subnetsInserted, 0);
+  assert.strictEqual(reCommitIpam.addressesInserted, 0);
+
+  // 26d. Sync from CIS & Switch Management IPs
+  const syncCisRes = ipamBox.apiSyncIpamFromCis(ipamTok);
+  assert.strictEqual(syncCisRes.success, true);
+  assert.strictEqual(syncCisRes.switchMgmtAdded, 1, 'Must import SW-IPAM-CORE-01 management IP 10.99.1.10');
+  assert.strictEqual(syncCisRes.customerIpsAdded, 1, 'Must import PT Demo Nusantara Fiber IP 203.0.113.10');
+
+  // 26e. Overview, Audit Zombie IP, Batch Reconciliation & Reverse Lookup with Interconnection context
+  let ipamOv = ipamBox.apiGetIpamOverview(ipamTok, {});
+  assert.ok(ipamOv.audit.zombies.some(z => z.ipOrCidr === '203.0.113.24/29' && z.customerId === ipCustZombie.customerId), 'Inactive customer block 203.0.113.24/29 must appear in Zombie IP Audit');
+  const unmatchedRec = ipamOv.reconciliationQueue.find(r => r.rawClientName === 'CV Pelanggan Baru Misterius');
+  assert.ok(unmatchedRec, 'Unmatched client must appear in reconciliationQueue');
+
+  // Link & applyToSameRawName -> links all 3 records of CV Pelanggan Baru Misterius at once!
+  const linkBatchRes = ipamBox.apiLinkIpamToCustomer(ipamTok, {
+    recordType: unmatchedRec.recordType, recordId: unmatchedRec.recordId,
+    customerId: ipCustB.customerId, action: 'link', applyToSameRawName: true, syncToCustomer: true
+  });
+  assert.strictEqual(linkBatchRes.success, true);
+  assert.strictEqual(linkBatchRes.alsoLinked, 2, 'Batch link must also link the other 2 IPs sharing CV Pelanggan Baru Misterius');
+
+  // Reverse lookup for IP inside customer's /29 returns containing subnet + customer + DC/Switch/Port/VLAN!
+  const lookupRes = ipamBox.apiLookupIpam(ipamTok, '203.0.113.3');
+  assert.ok(lookupRes.containingSubnets.some(s => s.CIDR === '203.0.113.0/29' && s.CUSTOMER_CONTEXT && s.CUSTOMER_CONTEXT.customerId === ipCustA.customerId && s.CUSTOMER_CONTEXT.connections.length === 1 && s.CUSTOMER_CONTEXT.connections[0].switchHostname === 'SW-IPAM-CORE-01'), 'Reverse lookup must resolve IP inside /29 to CIS customer & Switch/Port/VLAN');
+
+  // Customer Detail must expose ipamAllocations
+  const custDetWithIpam = ipamBox.apiGetCustomerDetail(ipamTok, ipCustA.customerId);
+  assert.ok(custDetWithIpam.ipamAllocations && custDetWithIpam.ipamAllocations.subnets.length >= 1 && custDetWithIpam.ipamAllocations.addresses.length >= 1, 'apiGetCustomerDetail must include ipamAllocations');
+
+  // Live Discovery ingest (updates Online + MAC & flags unrecorded active host)
+  const discRes = ipamBox.apiIngestIpamDiscoverySnapshot_({
+    subnetId: rootSub.subnetId,
+    recordUnregistered: true,
+    hosts: [
+      { ip: '203.0.113.10', alive: true, mac: 'aa:bb:cc:11:22:33', source: 'SNMP ARP' },
+      { ip: '203.0.113.99', alive: true, mac: 'de:ad:be:ef:00:01', source: 'SNMP ARP' }
+    ]
+  }, '');
+  assert.strictEqual(discRes.updatedCount, 1);
+  assert.strictEqual(discRes.rogueDetected, 1);
+  ipamOv = ipamBox.apiGetIpamOverview(ipamTok, {});
+  assert.ok(ipamOv.audit.liveAudit.some(l => l.ipAddress === '203.0.113.99' && l.macAddress === 'DE:AD:BE:EF:00:01'), 'Unrecorded live host 203.0.113.99 must appear in liveAudit');
+
+  // IPAM Excel Template Download (.xlsx) + Round-Trip Multi-Sheet Import + Focused Excel Export (.xlsx)
+  const ipamTpl = ipamBox.apiDownloadImportTemplate(ipamTok, 'ipam');
+  assert.strictEqual(ipamTpl.success, true);
+  assert.strictEqual(ipamTpl.sheetCount, 3);
+  const ipamExp = ipamBox.apiExportFocusedExcel(ipamTok, 'ipam');
+  assert.strictEqual(ipamExp.success, true);
+  assert.strictEqual(ipamExp.sheetCount, 3);
+  const ipamZipFiles = unzipAndVerifyXlsx(ipamExp.base64Content);
+  assert.ok(ipamZipFiles['xl/workbook.xml'].includes('IPAM Subnets') && ipamZipFiles['xl/workbook.xml'].includes('IPAM Addresses'));
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
