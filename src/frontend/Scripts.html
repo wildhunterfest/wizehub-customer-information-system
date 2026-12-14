@@ -2883,14 +2883,50 @@ function detectSwitchHardwareSpec(vendor, model, hostname) {
     prefix = /CE68|S67/.test(upper) ? '10GE1/0/' : 'GE0/0/';
     portType = /CE68|S67/.test(upper) ? '10G SFP+' : '1G Copper';
     secondaryType = /CQ|6C|40G|100G/.test(upper) ? '100G QSFP28' : '10G SFP+';
-  } else if (/JUNIPER|EX\d{4}|QFX\d{4}/.test(upper)) {
-    prefix = /QFX/.test(upper) ? 'xe-0/0/' : 'ge-0/0/';
-    portType = /QFX/.test(upper) ? '10G SFP+' : '1G Copper';
+  } else if (/JUNIPER|EX\d{4}|QFX\d{4}|ACX\d{4}/.test(upper)) {
+    prefix = /QFX|ACX/.test(upper) ? 'xe-0/0/' : 'ge-0/0/';
+    portType = /QFX|ACX/.test(upper) ? '10G SFP+' : '1G Copper';
     secondaryType = '40G QSFP+';
-  } else if (/TP-?LINK|SG\d|UNIFI|UBIQUITI|USW/.test(upper)) {
-    prefix = 'Port ';
-    portType = /XG|USW-PRO|AGG/.test(upper) ? '10G SFP+' : '1G Copper';
+  } else if (/ZTE|ZXR10/.test(upper)) {
+    prefix = /5960|10G/.test(upper) ? 'xgei-0/1/0/' : 'gei-0/1/0/';
+    portType = /5960|10G/.test(upper) ? '10G SFP+' : '1G Copper';
+    secondaryType = /5960/.test(upper) ? '100G QSFP28' : '10G SFP+';
+  } else if (/BDCOM/.test(upper)) {
+    prefix = /S56\d{2}|10G/.test(upper) ? 'TGigaEthernet0/' : 'GigaEthernet0/';
+    portType = /S56\d{2}|10G/.test(upper) ? '10G SFP+' : '1G Copper';
+    secondaryType = /S56\d{2}/.test(upper) ? '40G QSFP+' : '10G SFP+';
+  } else if (/DELL|FORCE10|S[45]\d{3}F|Z9\d{3}|N32\d{2}/.test(upper)) {
+    prefix = 'ethernet1/1/';
+    portType = /S52\d{2}|Z9\d{3}/.test(upper) ? (/S5232|Z9/.test(upper) ? '100G QSFP28' : '25G SFP28') : (/S4\d{3}/.test(upper) ? '10G SFP+' : '1G Copper');
+    secondaryType = /S52|S41/.test(upper) ? '100G QSFP28' : '10G SFP+';
+  } else if (/H3C|COMWARE|S68\d{2}|S5560|S5130/.test(upper)) {
+    prefix = /S68\d{2}/.test(upper) ? 'Ten-GigabitEthernet1/0/' : 'GigabitEthernet1/0/';
+    portType = /S68\d{2}/.test(upper) ? '10G SFP+' : '1G Copper';
+    secondaryType = /S6850/.test(upper) ? '100G QSFP28' : (/S68\d{2}/.test(upper) ? '40G QSFP+' : '10G SFP+');
+  } else if (/ARUBA|HPE|PROCURVE|JL\d{3}A|832[05]|6300/.test(upper)) {
+    prefix = /832[05]|6300/.test(upper) ? '1/1/' : 'Port ';
+    portType = /8325/.test(upper) ? '25G SFP28' : (/8320/.test(upper) ? '10G SFP+' : '1G Copper');
+    secondaryType = /8325/.test(upper) ? '100G QSFP28' : (/8320/.test(upper) ? '40G QSFP+' : '10G SFP+');
+  } else if (/EXTREME|X670|X460|BROCADE|RUCKUS|ICX\d{4}|SLX\d{4}|NOKIA|7210|7250|ALCATEL|OS6\d{3}/.test(upper)) {
+    prefix = /X670|X460/.test(upper) ? '1:' : '1/1/';
+    portType = /SLX9150/.test(upper) ? '25G SFP28' : (/X670|ICX7750|OS6900|7250/.test(upper) ? '10G SFP+' : '1G Copper');
+    secondaryType = /SLX9150|OS6900|7250/.test(upper) ? '100G QSFP28' : (/X670|ICX7750/.test(upper) ? '40G QSFP+' : '10G SFP+');
+  } else if (/NVIDIA|MELLANOX|CUMULUS|SN\d{4}|EDGECORE|AS7726|AS5812/.test(upper)) {
+    prefix = /AS\d{4}|EDGECORE/.test(upper) ? 'Ethernet' : 'swp';
+    portType = /SN2700|SN3700|AS7726/.test(upper) ? '100G QSFP28' : (/SN2410/.test(upper) ? '25G SFP28' : '10G SFP+');
+    secondaryType = /SN2410/.test(upper) ? '100G QSFP28' : '40G QSFP+';
+  } else if (/FORTINET|FORTISWITCH|FS-\d{3,4}/.test(upper)) {
+    prefix = 'port';
+    portType = /FS-1048/.test(upper) ? '10G SFP+' : '1G Copper';
+    secondaryType = /FS-1048/.test(upper) ? '100G QSFP28' : '10G SFP+';
+  } else if (/ALLIED|X530/.test(upper)) {
+    prefix = 'port1.0.';
+    portType = '1G Copper';
     secondaryType = '10G SFP+';
+  } else if (/D-?LINK|D[GX]S-\d{4}|NETGEAR|M4300|ZYXEL|XGS2220|TP-?LINK|SG\d|SX\d|UNIFI|UBIQUITI|USW|ES-\d/.test(upper)) {
+    prefix = /D[GX]S-/.test(upper) ? 'eth1/0/' : (/M4300/.test(upper) ? '1/0/' : 'Port ');
+    portType = /XG|DXS-|SX3\d{3}|USW-PRO-AGG|AGG/.test(upper) ? '10G SFP+' : '1G Copper';
+    secondaryType = /USW-PRO-AGG/.test(upper) ? '25G SFP28' : '10G SFP+';
   }
 
   let startNumber = 1;
@@ -2936,6 +2972,12 @@ function detectSwitchHardwareSpec(vendor, model, hostname) {
       { count: 48, portType: '25G SFP28', prefix: 'TF0/' },
       { count: 8, portType: '100G QSFP28', prefix: 'Hu0/' }
     ];
+  } else if (/CRS354/.test(upper)) {
+    portCount = 54; secondaryCount = 6; prefix = 'ether';
+    banks = [{ count: 48, portType: '1G Copper' }, { count: 4, portType: '10G SFP+' }, { count: 2, portType: '40G QSFP+' }];
+  } else if (/CCR2216/.test(upper)) {
+    portCount = 14; secondaryCount = 2; prefix = 'sfp28-'; portType = '25G SFP28';
+    banks = [{ count: 12, portType: '25G SFP28' }, { count: 2, portType: '100G QSFP28' }];
   } else if (/RG-S5750.*28|S5750C-28/.test(upper)) {
     portCount = 28; secondaryCount = 4; prefix = 'Gi0/';
     banks = [
@@ -2943,7 +2985,7 @@ function detectSwitchHardwareSpec(vendor, model, hostname) {
       { count: 4, portType: '10G SFP+', prefix: 'Te0/' }
     ];
   } else {
-    const aristaMatch = upper.match(/DCS-\d+\w*-(\d+)(?:-|$)/);
+    const aristaMatch = upper.match(/DCS-\d+[A-Z0-9]*-(\d+)(?=[-\s]|$)/);
     if (aristaMatch) {
       const arNum = parseInt(aristaMatch[1], 10);
       if (arNum === 52) {
@@ -3094,7 +3136,7 @@ function isBondingPortClient(p) {
   if (p.IS_BONDING) return true;
   const pt = String(p.PORT_TYPE || '').toLowerCase();
   if (pt.includes('lag') || pt.includes('bonding') || pt.includes('port-channel') || pt.includes('eth-trunk') || pt.includes('aggregate')) return true;
-  return /^(?:Po\d+|Port-?Channel\s*\d+|Ag\d+|AggregatePort\s*\d+|Eth-?Trunk\s*\d+|ae\d+|BAGG\d+|Bridge-?Aggregation\s*\d+|Trk\d+|lag\s*\d+|bonding[a-z0-9_-]*|LAG\s*\d+)$/i.test(String(p.PORT_NAME || '').trim());
+  return /^(?:Po\d+|Port-?Channel\s*\d+|Port-?aggregator\s*\d+|Ag\d+|AggregatePort\s*\d+|Eth-?Trunk\s*\d+|ae\d+|BAGG\d+|Bridge-?Aggregation\s*\d+|Trk\d+|lag-?\s*\d+|bonding[a-z0-9_-]*|bond\d+|smartgroup\s*\d+|sa\d+|LAG\s*\d+)$/i.test(String(p.PORT_NAME || '').trim());
 }
 
 function parsePortSpeedGbpsClient(portType) {
@@ -3111,6 +3153,8 @@ function formatCompactBondingTag(lagName) {
   if (/^Eth-Trunk(\d+)$/i.test(s)) return 'ET' + s.replace(/^Eth-Trunk/i, '');
   if (/^Bridge-Aggregation(\d+)$/i.test(s)) return 'BG' + s.replace(/^Bridge-Aggregation/i, '');
   if (/^BAGG(\d+)$/i.test(s)) return 'BG' + s.replace(/^BAGG/i, '');
+  if (/^Port-aggregator(\d+)$/i.test(s)) return 'PA' + s.replace(/^Port-aggregator/i, '');
+  if (/^smartgroup(\d+)$/i.test(s)) return 'SG' + s.replace(/^smartgroup/i, '');
   if (/^bonding(\d+)$/i.test(s)) return 'B' + s.replace(/^bonding/i, '');
   return s.slice(0, 5);
 }
@@ -3149,8 +3193,20 @@ function detectSwitchBondingSpecClient(vendor, model, hostname, swPorts) {
       spec = { prefix: 'BAGG', label: 'Bridge-Aggregation / BAGG (H3C)', sectionTitle: 'BRIDGE-AGGREGATION / BAGG', startNumber: 1 };
     } else if (/ARUBA|PROCURVE|2930|6300|8320|8360|8400/.test(upper)) {
       spec = { prefix: 'lag', label: 'LAG / Trk (Aruba / HP)', sectionTitle: 'LAG / Trk', startNumber: 1 };
-    } else if (/ARISTA|DCS-|EOS|CISCO|NEXUS|N9K|N3K|CATALYST|C9\d{3}|WS-C|DELL|OS10/.test(upper)) {
-      spec = { prefix: 'Po', label: 'Port-Channel / Po (Arista / Cisco)', sectionTitle: 'PORT-CHANNEL / Po', startNumber: 1 };
+    } else if (/ARISTA|DCS-|EOS|CISCO|NEXUS|N9K|N3K|CATALYST|C9\d{3}|WS-C|DELL|OS10|FORCE10/.test(upper)) {
+      spec = { prefix: 'Po', label: 'Port-Channel / Po (Arista / Cisco / Dell)', sectionTitle: 'PORT-CHANNEL / Po', startNumber: 1 };
+    } else if (/ZTE|ZXR10/.test(upper)) {
+      spec = { prefix: 'smartgroup', label: 'smartgroup (ZTE ZXR10)', sectionTitle: 'SMARTGROUP', startNumber: 1 };
+    } else if (/BDCOM/.test(upper)) {
+      spec = { prefix: 'Port-aggregator', label: 'Port-aggregator (BDCOM)', sectionTitle: 'PORT-AGGREGATOR', startNumber: 1 };
+    } else if (/ALLIED|X530/.test(upper)) {
+      spec = { prefix: 'sa', label: 'Static Aggregate / sa (Allied Telesis)', sectionTitle: 'STATIC AGGREGATE / sa', startNumber: 1 };
+    } else if (/NOKIA|TIMETRA|7210|7250|7750/.test(upper)) {
+      spec = { prefix: 'lag-', label: 'LAG (Nokia SR OS)', sectionTitle: 'LAG', startNumber: 1 };
+    } else if (/CUMULUS|MELLANOX|NVIDIA|SN\d{4}/.test(upper)) {
+      spec = { prefix: 'bond', label: 'bond (NVIDIA / Cumulus)', sectionTitle: 'BOND', startNumber: 1 };
+    } else if (/BROCADE|RUCKUS|ICX|EXTREME|ALCATEL|OMNISWITCH|FORTINET|NETGEAR|UBIQUITI/.test(upper)) {
+      spec = { prefix: 'lag', label: 'LAG / Trunk', sectionTitle: 'LAG / Trunk', startNumber: 1 };
     } else {
       spec = { prefix: 'Po', label: 'Port-Channel / LAG', sectionTitle: 'PORT-CHANNEL / LAG', startNumber: 1 };
     }
@@ -3387,12 +3443,12 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
     const pt = String((p && p.PORT_TYPE) || '').trim();
     if (/^(?:FourHundredGig|400GE)/i.test(nm)) return 8;
     if (/^(?:TwoHundredGig|200GE)/i.test(nm)) return 7;
-    if (/^(?:HundredGig|100GE|Hu\s*\d|qsfp28)/i.test(nm)) return 6;
-    if (/^(?:FortyGig|40GE|Fo\s*\d|qsfpplus|qsfp(?!28))/i.test(nm)) return 5;
-    if (/^(?:Twenty-?FiveGig|TFGig|25GE|TF\s*\d|sfp28)/i.test(nm)) return 4;
-    if (/^(?:Ten-?Gig|XGigabit|XGE|XG\s*\d|10GE|Te\s*\d|xe-|sfp-?sfpplus)/i.test(nm)) return 3;
+    if (/^(?:HundredGig|100GE|Hu\s*\d|cgei-|qsfp28)/i.test(nm)) return 6;
+    if (/^(?:FortyGig|40GE|Fo\s*\d|xlgei-|qsfpplus|qsfp(?!28))/i.test(nm)) return 5;
+    if (/^(?:Twenty-?FiveGig|TFGig|25GE|TF\s*\d|xxvgei-|sfp28)/i.test(nm)) return 4;
+    if (/^(?:Ten-?Gig|XGigabit|TGigaEthernet|XGE|XG\s*\d|10GE|Te\s*\d|xe-|xgei-|sfp-?sfpplus)/i.test(nm)) return 3;
     if (/^(?:Multi-?Gig|MultiGE|mge)/i.test(nm)) return 2.5;
-    if (/^(?:GigabitEthernet|GigE|Gi\s*\d|GE\s*\d|ge-|sfp(?!28|-?sfpplus)|combo)/i.test(nm)) return 2;
+    if (/^(?:GigabitEthernet|GigaEthernet|GigE|Gi\s*\d|GE\s*\d|ge-|gei-|sfp(?!28|-?sfpplus)|combo)/i.test(nm)) return 2;
     if (/^(?:FastEthernet|Fa\s*\d|ether\d)/i.test(nm)) return 1;
     const gbps = parsePortSpeedGbpsClient(pt);
     if (gbps >= 400) return 8;
@@ -3574,7 +3630,7 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   }
 
   const trailingPrefMatch = trailingPorts.length
-    ? String(trailingPorts[0].PORT_NAME || '').match(/^((?:400GE|200GE|100GE|40GE|25GE|10GE|FourHundredGig[A-Za-z-]*|TwoHundredGig[A-Za-z-]*|HundredGig[A-Za-z-]*|FortyGig[A-Za-z-]*|Twenty-?FiveGig[A-Za-z-]*|TFGig[A-Za-z-]*|Ten-?Gig[A-Za-z-]*|XGigabitEthernet|XGE|Fo|Hu|TF|Te|xe-|et-)\s*\d+\/(?:\d+\/)?|(?:qsfp28|qsfpplus|qsfp|sfp28|sfp-?sfpplus))/i)
+    ? String(trailingPorts[0].PORT_NAME || '').match(/^((?:400GE|200GE|100GE|40GE|25GE|10GE|FourHundredGig[A-Za-z-]*|TwoHundredGig[A-Za-z-]*|HundredGig[A-Za-z-]*|FortyGig[A-Za-z-]*|Twenty-?FiveGig[A-Za-z-]*|TFGig[A-Za-z-]*|Ten-?Gig[A-Za-z-]*|XGigabitEthernet|TGigaEthernet|XGE|Fo|Hu|TF|Te|xe-|et-|cgei-|xlgei-|xxvgei-|xgei-)\s*\d+\/(?:\d+\/)*(?:\d+\/)?|(?:qsfp28|qsfpplus|qsfp|sfp28|sfp-?sfpplus))/i)
     : null;
   const trailingUniqueRates = [];
   trailingPorts.forEach(p => {
@@ -3932,7 +3988,7 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                         ${snmpPillLabel ? `<span class="badge ${snmpBadgeCls}" title="${escapeHtml(snmpReason || 'Status SNMP')}"><span class="w-1.5 h-1.5 rounded-full ${liveDotCls} inline-block"></span> ${escapeHtml(snmpPillLabel)}</span>` : ''}
                         ${physTotal ? `<span class="text-[10px] font-mono text-slate-500 font-semibold">${upPct}% isi</span>` : ''}
                       </div>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span> · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${(!isSnmpIssue && snmpReason && snmpState === 'connected') ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(snmpReason) + '</span>' : ''}${(!isSnmpIssue && snmpCheckedAt) ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(snmpCheckedAt)) + ')</span>' : ''}</div>
+                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span>${snmpActive ? ' · <span class="font-mono text-slate-500">SNMP ' + escapeHtml(sw.SNMP_VERSION || 'v2c') + '</span>' : ''} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${(!isSnmpIssue && snmpReason && snmpState === 'connected') ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(snmpReason) + '</span>' : ''}${(!isSnmpIssue && snmpCheckedAt) ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(snmpCheckedAt)) + ')</span>' : ''}</div>
                       ${isSnmpIssue ? `
                         <div class="mt-1.5 rounded-lg border px-2.5 py-1 text-[10.5px] flex flex-wrap items-center justify-between gap-2 ${issueBannerCls}">
                           <span><b>${issueIcon} ${escapeHtml(snmpPillLabel)}:</b> ${escapeHtml(snmpReason || 'Periksa IP, SNMP Community, atau konektivitas port UDP 161.')}</span>
@@ -5505,8 +5561,13 @@ function toggleSwitchInitPortsBox() {
 function onSwitchSnmpInput() {
   const hasIp = !!valueOf('mSwIp');
   const hasComm = !!valueOf('mSwSnmpCommunity');
+  const verVal = valueOf('mSwSnmpVersion') || 'v2c';
+  const verLabel = verVal === 'v1' ? 'SNMP v1' : (verVal === 'auto' ? 'SNMP Auto (v2c → v1)' : 'SNMP v2c');
   const hint = document.getElementById('mSwSnmpAutoHint');
-  if (hint) hint.classList.toggle('hidden', !(hasIp && hasComm));
+  if (hint) {
+    hint.textContent = `⚡ Mode ${verLabel} Aktif: Hostname, Vendor/Tipe Switch, seluruh Port, Rate, LAG & VLAN akan dideteksi dan dipetakan otomatis.`;
+    hint.classList.toggle('hidden', !(hasIp && hasComm));
+  }
   const isCreate = !valueOf('mSwId');
   const genChk = document.getElementById('mSwAutoGeneratePorts');
   if (isCreate && genChk && hasIp && hasComm) {
@@ -5606,6 +5667,11 @@ async function openMasterSwitchModal(swId = '', presetRackId = '') {
   document.getElementById('mSwHybrid').checked = item ? isTruthy(item.SUPPORTS_HYBRID) : true;
   const snmpComm = document.getElementById('mSwSnmpCommunity');
   if (snmpComm) snmpComm.value = (item && item.SNMP_COMMUNITY) ? item.SNMP_COMMUNITY : '';
+  const snmpVer = document.getElementById('mSwSnmpVersion');
+  if (snmpVer) {
+    const rawVer = String((item && item.SNMP_VERSION) || 'v2c').trim().toLowerCase();
+    snmpVer.value = (rawVer === 'v1' || rawVer === 'auto') ? rawVer : 'v2c';
+  }
   const initSec = document.getElementById('mSwInitPortsSection');
   if (initSec) initSec.classList.toggle('hidden', !!item);
   document.getElementById('mSwDeleteBtn')?.classList.toggle('hidden', !item || !state.permissions['master:manage']);
@@ -5646,6 +5712,7 @@ async function submitMasterSwitch(e, confirmImpact = false) {
       managementIp: valueOf('mSwIp'),
       status: valueOf('mSwStatus'),
       supportsHybrid: document.getElementById('mSwHybrid').checked,
+      snmpVersion: valueOf('mSwSnmpVersion') || 'v2c',
       snmpCommunity: valueOf('mSwSnmpCommunity'),
       initialPortCount: shouldInitPorts ? (parseInt(valueOf('mSwInitPortCount'), 10) || 24) : 0,
       portPrefix: shouldInitPorts ? (document.getElementById('mSwInitPortPrefix').value || 'Ethernet1/') : '',

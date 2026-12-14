@@ -11,7 +11,7 @@ function normalizePortRole_(role) {
 function isBondingPortName_(name) {
   var s = clean_(name);
   if (!s) return false;
-  return /^(?:Po\d+|Port-?Channel\s*\d+|Ag\d+|AggregatePort\s*\d+|Eth-?Trunk\s*\d+|ae\d+|BAGG\d+|Bridge-?Aggregation\s*\d+|Trk\d+|lag\s*\d+|bonding[a-z0-9_-]*|LAG\s*\d+)$/i.test(s);
+  return /^(?:Po\d+|Port-?Channel\s*\d+|Port-?aggregator\s*\d+|Ag\d+|AggregatePort\s*\d+|Eth-?Trunk\s*\d+|ae\d+|BAGG\d+|Bridge-?Aggregation\s*\d+|Trk\d+|lag-?\s*\d+|bonding[a-z0-9_-]*|bond\d+|smartgroup\s*\d+|sa\d+|LAG\s*\d+)$/i.test(s);
 }
 
 function normalizeBondingName_(rawName, fallbackPrefix) {
@@ -19,14 +19,18 @@ function normalizeBondingName_(rawName, fallbackPrefix) {
   if (!s) return "";
   var m;
   if ((m = s.match(/^(?:Port-?Channel|Po)\s*(\d+)$/i))) return "Po" + parseInt(m[1], 10);
+  if ((m = s.match(/^Port-?aggregator\s*(\d+)$/i))) return "Port-aggregator" + parseInt(m[1], 10);
   if ((m = s.match(/^(?:AggregatePort|Ag)\s*(\d+)$/i))) return "Ag" + parseInt(m[1], 10);
   if ((m = s.match(/^Eth-?Trunk\s*(\d+)$/i))) return "Eth-Trunk" + parseInt(m[1], 10);
   if ((m = s.match(/^ae\s*(\d+)$/i))) return "ae" + parseInt(m[1], 10);
   if ((m = s.match(/^(?:Bridge-?Aggregation|BAGG)\s*(\d+)$/i))) return "BAGG" + parseInt(m[1], 10);
   if ((m = s.match(/^Trk\s*(\d+)$/i))) return "Trk" + parseInt(m[1], 10);
-  if ((m = s.match(/^lag\s*(\d+)$/i))) {
+  if ((m = s.match(/^smartgroup\s*(\d+)$/i))) return "smartgroup" + parseInt(m[1], 10);
+  if ((m = s.match(/^sa\s*(\d+)$/i))) return "sa" + parseInt(m[1], 10);
+  if ((m = s.match(/^bond\s*(\d+)$/i))) return "bond" + parseInt(m[1], 10);
+  if ((m = s.match(/^lag-?\s*(\d+)$/i))) {
     var pref = clean_(fallbackPrefix);
-    return (pref && pref.toLowerCase() === "lag" ? pref : "lag") + parseInt(m[1], 10);
+    return (pref && /^lag-?$/i.test(pref) ? pref : "lag") + parseInt(m[1], 10);
   }
   if ((m = s.match(/^bonding[\s_-]*([a-z0-9_-]+)$/i))) return "bonding" + m[1];
   if (/^\d+$/.test(s) && clean_(fallbackPrefix)) return clean_(fallbackPrefix) + parseInt(s, 10);
@@ -104,8 +108,10 @@ function detectSwitchBondingSpec_(vendor, model, hostname, existingSwPorts) {
       spec = { prefix: "BAGG", fullPrefix: "Bridge-Aggregation", label: "Bridge-Aggregation / BAGG (H3C)", cliKind: "bagg", startNumber: 1, detectedFrom: "vendor" };
     } else if (/ARUBA|PROCURVE|2930|6300|8320|8360|8400/.test(upper)) {
       spec = { prefix: "lag", fullPrefix: "lag", label: "LAG / Trk (Aruba / HP)", cliKind: "lag", startNumber: 1, detectedFrom: "vendor" };
-    } else if (/ARISTA|DCS-|EOS|CISCO|NEXUS|N9K|N3K|CATALYST|C9\d{3}|WS-C|DELL|OS10/.test(upper)) {
-      spec = { prefix: "Po", fullPrefix: "Port-Channel", label: "Port-Channel / Po (Arista / Cisco)", cliKind: "po", startNumber: 1, detectedFrom: "vendor" };
+    } else if (/ARISTA|DCS-|EOS|CISCO|NEXUS|N9K|N3K|CATALYST|C9\d{3}|WS-C|DELL|OS10|FORCE10/.test(upper)) {
+      spec = { prefix: "Po", fullPrefix: "Port-Channel", label: "Port-Channel / Po (Arista / Cisco / Dell)", cliKind: "po", startNumber: 1, detectedFrom: "vendor" };
+    } else if (typeof detectSwitchBondingFromCatalog_ === "function" && detectSwitchBondingFromCatalog_(upper)) {
+      spec = detectSwitchBondingFromCatalog_(upper);
     } else {
       spec = { prefix: "Po", fullPrefix: "Port-Channel", label: "Port-Channel / LAG", cliKind: "po", startNumber: 1, detectedFrom: "default" };
     }
@@ -127,12 +133,12 @@ function detectSwitchBondingSpec_(vendor, model, hostname, existingSwPorts) {
 function portPrefixTierRank_(portName) {
   var s = clean_(portName);
   if (/^(?:FastEthernet|Fa\s*\d|ether\d)/i.test(s)) return 1;
-  if (/^(?:GigabitEthernet|GigE|Gi\s*\d|GE\s*\d|ge-|sfp(?!28|-?sfpplus)|combo)/i.test(s)) return 2;
+  if (/^(?:GigabitEthernet|GigaEthernet|GigE|Gi\s*\d|GE\s*\d|ge-|gei-|sfp(?!28|-?sfpplus)|combo)/i.test(s)) return 2;
   if (/^(?:Multi-?Gig|MultiGE|mge)/i.test(s)) return 2.5;
-  if (/^(?:Ten-?Gig(?:abit)?E|XGigabitEthernet|XGE|XG\s*\d|10GE|Te\s*\d|xe-|sfp-?sfpplus)/i.test(s)) return 3;
-  if (/^(?:Twenty-?FiveGig|TFGig|25GE|TF\s*\d|sfp28)/i.test(s)) return 4;
-  if (/^(?:FortyGig|40GE|Fo\s*\d|qsfpplus|qsfp(?!28))/i.test(s)) return 5;
-  if (/^(?:HundredGig|100GE|Hu\s*\d|et-|qsfp28)/i.test(s)) return 6;
+  if (/^(?:Ten-?Gig(?:abit)?E|XGigabitEthernet|TGigaEthernet|XGE|XG\s*\d|10GE|Te\s*\d|xe-|xgei-|sfp-?sfpplus)/i.test(s)) return 3;
+  if (/^(?:Twenty-?FiveGig|TFGig|25GE|TF\s*\d|xxvgei-|sfp28)/i.test(s)) return 4;
+  if (/^(?:FortyGig|40GE|Fo\s*\d|xlgei-|qsfpplus|qsfp(?!28))/i.test(s)) return 5;
+  if (/^(?:HundredGig|100GE|Hu\s*\d|et-|cgei-|qsfp28)/i.test(s)) return 6;
   if (/^(?:TwoHundredGig|200GE)/i.test(s)) return 7;
   if (/^(?:FourHundredGig|400GE)/i.test(s)) return 8;
   return 0;
@@ -708,7 +714,13 @@ function detectSwitchPortSpec_(vendor, model, hostname) {
     secondaryType = "10G SFP+";
   }
 
-  // Datasheet-Verified Hardware Family Models (checked BEFORE generic suffix regexes so "-32S" or "28SFP4XS" is exact)
+  // Datasheet-Verified Hardware Catalog (80+ models across 30+ switch vendors)
+  if (typeof lookupSwitchModelCatalog_ === "function") {
+    var catalogHit = lookupSwitchModelCatalog_(upper);
+    if (catalogHit) return catalogHit;
+  }
+
+  // Fallback Family Detection (Arista generic DCS-*-52/64/32, Huawei/Cisco/Ruijie generic suffix patterns)
   var startNumber = 1;
   if (/QFX|EX\d{4}|JUNIPER/i.test(upper)) startNumber = 0;
 
