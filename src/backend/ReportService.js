@@ -1414,25 +1414,89 @@ function apiGetInventoryOverview(sessionToken) {
     if (!portsBySw[sid]) portsBySw[sid] = [];
     portsBySw[sid].push(p);
   });
+  var swPortMetricsMap = {};
   var switches = readObjects_(DB.SWITCH).map(function(sw) {
     var masked = maskSwitchForAuth_(auth, sw);
     masked.DETECTED_PORT_SPEC = detectSwitchPortSpec_(masked.VENDOR, masked.MODEL, masked.HOSTNAME);
     masked.BONDING_SPEC = detectSwitchBondingSpec_(masked.VENDOR, masked.MODEL, masked.HOSTNAME, portsBySw[clean_(masked.SWITCH_ID)] || []);
     masked.SNMP_HEALTH = typeof computeSwitchSnmpHealth_ === "function" ? computeSwitchSnmpHealth_(sw) : null;
+    var rawTel = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, null);
+    if (rawTel && typeof rawTel === "object") {
+      if (rawTel.ports && typeof rawTel.ports === "object") {
+        swPortMetricsMap[clean_(sw.SWITCH_ID)] = rawTel.ports;
+      }
+      masked.SNMP_TELEMETRY = {
+        uptimeSeconds: rawTel.uptimeSeconds || 0,
+        cpuPct: rawTel.cpuPct !== undefined && rawTel.cpuPct !== null ? rawTel.cpuPct : null,
+        memPct: rawTel.memPct !== undefined && rawTel.memPct !== null ? rawTel.memPct : null,
+        tempC: rawTel.tempC !== undefined && rawTel.tempC !== null ? rawTel.tempC : null,
+        psuAlert: clean_(rawTel.psuAlert),
+        fanAlert: clean_(rawTel.fanAlert),
+        lldpCount: rawTel.lldpCount || 0,
+        opticAlertCount: rawTel.opticAlertCount || 0,
+        errorPortCount: rawTel.errorPortCount || 0,
+        polledTier: clean_(rawTel.polledTier),
+        updatedAt: clean_(rawTel.updatedAt)
+      };
+    } else {
+      masked.SNMP_TELEMETRY = null;
+    }
+    delete masked.SNMP_TELEMETRY_JSON;
     return masked;
+  });
+  ports.forEach(function(p) {
+    var mMap = swPortMetricsMap[clean_(p.SWITCH_ID)];
+    p.SNMP_METRICS = (mMap && mMap[clean_(p.PORT_ID)]) ? mMap[clean_(p.PORT_ID)] : null;
   });
   var vlans = readObjects_(DB.VLAN).map(toClientObject_);
   var allTraps = readObjects_(DB.SNMP_TRAPS);
   var settings = getSettingsMap_();
   var trapCountBySw = {};
   var linkDownCount = 0;
+  var snmpDownCount = 0;
   allTraps.forEach(function(t) {
     var sid = clean_(t.SWITCH_ID);
     if (sid) trapCountBySw[sid] = (trapCountBySw[sid] || 0) + 1;
-    if (clean_(t.TRAP_TYPE) === "linkDown") linkDownCount++;
+    var tt = clean_(t.TRAP_TYPE);
+    if (tt === "linkDown") linkDownCount++;
+    else if (tt === "snmpDown") snmpDownCount++;
   });
+  var swById = {};
   switches.forEach(function(sw) {
     sw.TRAP_COUNT = trapCountBySw[clean_(sw.SWITCH_ID)] || 0;
+    swById[clean_(sw.SWITCH_ID)] = sw;
+  });
+  var auditSummary = {
+    offlineSwitches: 0,
+    unbilledPorts: 0,
+    downActiveClients: 0,
+    opticWarnings: 0,
+    errorPorts: 0
+  };
+  switches.forEach(function(sw) {
+    var st = sw.SNMP_HEALTH && sw.SNMP_HEALTH.state;
+    if (st === "disconnected" || st === "auth_error" || st === "stale" || st === "error") {
+      auditSummary.offlineSwitches++;
+    }
+  });
+  ports.forEach(function(p) {
+    if (p.IS_BONDING) return;
+    var swObj = swById[clean_(p.SWITCH_ID)];
+    var isConnected = swObj && swObj.SNMP_HEALTH && swObj.SNMP_HEALTH.state === "connected";
+    var isDown = ["down", "inactive", "faulty"].indexOf(clean_(p.OPERATIONAL_STATUS).toLowerCase()) !== -1;
+    var m = p.SNMP_METRICS || null;
+    if (isConnected && !isDown && !p.IS_OCCUPIED && p.PORT_ROLE !== "Uplink") {
+      auditSummary.unbilledPorts++;
+    }
+    if (isConnected && isDown && p.ACTIVE_COUNT > 0) {
+      auditSummary.downActiveClients++;
+    }
+    if (m && (m.opticStatus === "warn" || m.opticStatus === "crit")) {
+      auditSummary.opticWarnings++;
+    }
+    if (m && ((Number(m.errDelta) || 0) > 0 || ((Number(m.inErr) || 0) + (Number(m.outErr) || 0)) >= 100)) {
+      auditSummary.errorPorts++;
+    }
   });
 
   return {
@@ -1441,12 +1505,14 @@ function apiGetInventoryOverview(sessionToken) {
     switches: switches,
     ports: ports,
     vlans: vlans,
+    snmpAuditSummary: auditSummary,
     snmpStatus: {
       trapEnabled: settings.SNMP_TRAP_ENABLED === undefined ? true : isTrue_(settings.SNMP_TRAP_ENABLED),
       autoUpdatePort: settings.SNMP_AUTO_UPDATE_PORT === undefined ? true : isTrue_(settings.SNMP_AUTO_UPDATE_PORT),
       udpPort: clean_(settings.SNMP_TRAP_PORT) || "1162",
       totalTraps: allTraps.length,
-      linkDownCount: linkDownCount
+      linkDownCount: linkDownCount,
+      snmpDownCount: snmpDownCount
     }
   };
 }

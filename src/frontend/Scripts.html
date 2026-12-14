@@ -2738,6 +2738,38 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
         ? 'bg-indigo-50 border-indigo-200 text-indigo-700 font-semibold'
         : 'bg-slate-50 border-slate-200 text-slate-600';
 
+      const m = p.SNMP_METRICS || null;
+      const fmtBps = bps => {
+        const v = Number(bps || 0);
+        if (!v || v < 1000) return v ? `${Math.round(v)} bps` : '';
+        if (v >= 1e9) return `${(v / 1e9).toFixed(v >= 1e10 ? 1 : 2)}G`;
+        if (v >= 1e6) return `${(v / 1e6).toFixed(v >= 1e7 ? 1 : 2)}M`;
+        return `${Math.round(v / 1e3)}K`;
+      };
+      const telBits = [];
+      if (m && (m.inBps || m.outBps)) {
+        telBits.push(`<span class="font-mono text-[10px] text-slate-700">↓${fmtBps(m.inBps) || '0'} · ↑${fmtBps(m.outBps) || '0'}</span>`);
+      }
+      if (m && m.rxDbm !== undefined && m.rxDbm !== null && !isNaN(Number(m.rxDbm))) {
+        const optCls = m.opticStatus === 'crit'
+          ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold'
+          : (m.opticStatus === 'warn' ? 'bg-amber-50 border-amber-200 text-amber-700 font-bold' : 'bg-emerald-50 border-emerald-200 text-emerald-700');
+        const txStr = (m.txDbm !== undefined && m.txDbm !== null && !isNaN(Number(m.txDbm))) ? ` / Tx ${Number(m.txDbm).toFixed(1)}` : '';
+        telBits.push(`<span class="px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${optCls}" title="Optik DDM/DOM: Rx ${Number(m.rxDbm).toFixed(1)} dBm${txStr}">Rx ${Number(m.rxDbm).toFixed(1)} dBm</span>`);
+      }
+      if (m && ((Number(m.errDelta) || 0) > 0 || (Number(m.inErr) || 0) + (Number(m.outErr) || 0) > 0)) {
+        const totErr = (Number(m.inErr) || 0) + (Number(m.outErr) || 0);
+        const errCls = (Number(m.errDelta) || 0) > 0 || totErr >= 100 ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold' : 'bg-amber-50 border-amber-200 text-amber-700';
+        telBits.push(`<span class="px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${errCls}">⚠ ${totErr} err${Number(m.errDelta) > 0 ? ` (+${m.errDelta})` : ''}</span>`);
+      }
+      if (m && m.lldpNeighbor) {
+        telBits.push(`<span class="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 font-mono text-[9.5px]" title="LLDP/CDP Neighbor">⇄ ${escapeHtml(m.lldpNeighbor)}</span>`);
+      }
+      if (m && Number(m.macCount) > 0) {
+        telBits.push(`<span class="text-[9.5px] font-mono text-slate-500">${m.macCount} MAC</span>`);
+      }
+      const telCellHtml = telBits.length ? `<div class="flex flex-wrap items-center gap-1">${telBits.join('')}</div>` : '<span class="text-slate-300 text-[10px]">—</span>';
+
       return `
         <tr data-port-row="1" data-port-state="${pState}" data-port-role="${pRole}" data-port-search="${escapeHtml(searchHay)}" class="${isVisible ? '' : 'hidden'}">
           <td>
@@ -2767,6 +2799,7 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
           <td class="whitespace-nowrap">
             <span class="px-1.5 py-0.5 rounded border font-mono text-[10.5px] ${rateCls}">${escapeHtml(rateStr)}</span>
           </td>
+          <td class="min-w-[140px]">${telCellHtml}</td>
           <td class="text-right whitespace-nowrap">
             ${canAddClient ? `<button type="button" class="btn-ghost !px-1.5 text-brand" onclick="openConnectionWithPort('${escapeHtml(p.PORT_ID)}')">＋ Client</button>` : ''}
             ${canManage ? (p.IS_BONDING
@@ -2783,12 +2816,13 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
             <th>Status</th>
             <th>Data VLAN</th>
             <th>Rate Port</th>
+            <th>Telemetri (Traffic / Optik / LLDP)</th>
             <th class="text-right">Aksi</th>
           </tr>
         </thead>
         <tbody id="swPortTableBody-${escapeHtml(swId)}">
           ${rowsHtml}
-          <tr id="swPortNoMatch-${escapeHtml(swId)}" class="${visibleCount ? 'hidden' : ''}"><td colspan="5" class="text-center text-xs text-slate-400 py-4">Tidak ada port yang cocok dengan filter aktif.</td></tr>
+          <tr id="swPortNoMatch-${escapeHtml(swId)}" class="${visibleCount ? 'hidden' : ''}"><td colspan="6" class="text-center text-xs text-slate-400 py-4">Tidak ada port yang cocok dengan filter aktif.</td></tr>
         </tbody>
       </table>`;
   }
@@ -3364,6 +3398,26 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   if (portVlans.length) tooltipParts.push(`Data VLAN: ${portVlans.join(', ')}`);
   tooltipParts.push(`${p.PORT_ROLE_LABEL || (isUplink ? 'Port Uplink' : 'Port Arah Client')} · ${p.ASSIGNMENT_POLICY || 'Dedicated'}`);
   if (lagMeta) tooltipParts.push(`Bonding / LAG: ${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}`);
+  const pm = p.SNMP_METRICS || null;
+  if (pm) {
+    const fmtTipBps = v => {
+      const n = Number(v || 0);
+      if (n >= 1e9) return (n / 1e9).toFixed(2) + ' Gbps';
+      if (n >= 1e6) return (n / 1e6).toFixed(1) + ' Mbps';
+      if (n >= 1e3) return Math.round(n / 1e3) + ' Kbps';
+      return n ? Math.round(n) + ' bps' : '0 bps';
+    };
+    if (pm.inBps || pm.outBps) tooltipParts.push(`Traffic: ↓ ${fmtTipBps(pm.inBps)} · ↑ ${fmtTipBps(pm.outBps)}`);
+    if (pm.rxDbm !== undefined && pm.rxDbm !== null && !isNaN(Number(pm.rxDbm))) {
+      const txPart = (pm.txDbm !== undefined && pm.txDbm !== null && !isNaN(Number(pm.txDbm))) ? ` · Tx ${Number(pm.txDbm).toFixed(1)} dBm` : '';
+      tooltipParts.push(`Optik SFP: Rx ${Number(pm.rxDbm).toFixed(1)} dBm${txPart}${pm.opticStatus === 'crit' ? ' [KRITIS]' : (pm.opticStatus === 'warn' ? ' [LEMAH]' : '')}`);
+    }
+    if ((Number(pm.inErr) || 0) + (Number(pm.outErr) || 0) > 0) {
+      tooltipParts.push(`CRC / Errors: In ${pm.inErr || 0} / Out ${pm.outErr || 0}${Number(pm.errDelta) > 0 ? ' (+' + pm.errDelta + ')' : ''}`);
+    }
+    if (pm.lldpNeighbor) tooltipParts.push(`LLDP/CDP Neighbor: ${pm.lldpNeighbor}`);
+    if (Number(pm.macCount) > 0) tooltipParts.push(`MAC Aktif: ${pm.macCount}`);
+  }
   if (p.NOTES) tooltipParts.push(p.NOTES);
 
   const canManage = !!state.permissions['master:manage'];
@@ -3995,8 +4049,39 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                 : 'border-amber-200 bg-amber-50 text-amber-700';
               const issueIcon = (snmpState === 'disconnected' || snmpState === 'auth_error') ? '✕' : '⚠';
 
+              const swTel = sw.SNMP_TELEMETRY || null;
+              const swTelChips = [];
+              if (swTel && Number(swTel.uptimeSeconds) > 0) {
+                const sec = Number(swTel.uptimeSeconds);
+                const days = Math.floor(sec / 86400);
+                const hrs = Math.floor((sec % 86400) / 3600);
+                const mins = Math.floor((sec % 3600) / 60);
+                const upLbl = days > 0 ? `${days}d ${hrs}h` : (hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`);
+                swTelChips.push(`<span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[9.5px]">⏱ Up ${upLbl}</span>`);
+              }
+              if (swTel && swTel.cpuPct !== null && swTel.cpuPct !== undefined) {
+                const cCls = swTel.cpuPct >= 85 ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold' : (swTel.cpuPct >= 65 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-slate-100 border-slate-200 text-slate-600');
+                swTelChips.push(`<span class="px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${cCls}">CPU ${swTel.cpuPct}%</span>`);
+              }
+              if (swTel && swTel.memPct !== null && swTel.memPct !== undefined) {
+                swTelChips.push(`<span class="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-600 font-mono text-[9.5px]">Mem ${swTel.memPct}%</span>`);
+              }
+              if (swTel && swTel.tempC !== null && swTel.tempC !== undefined) {
+                const tCls = swTel.tempC >= 68 ? 'bg-rose-50 border-rose-200 text-rose-700 font-bold' : (swTel.tempC >= 55 ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-slate-100 border-slate-200 text-slate-600');
+                swTelChips.push(`<span class="px-1.5 py-0.5 rounded border font-mono text-[9.5px] ${tCls}">🌡 ${swTel.tempC}°C</span>`);
+              }
+              if (swTel && Number(swTel.lldpCount) > 0) {
+                swTelChips.push(`<span class="px-1.5 py-0.5 rounded bg-violet-50 border border-violet-200 text-violet-700 font-mono text-[9.5px]">⇄ ${swTel.lldpCount} LLDP</span>`);
+              }
+              if (swTel && Number(swTel.opticAlertCount) > 0) {
+                swTelChips.push(`<button type="button" onclick="openSnmpAuditCenter()" class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 text-amber-800 font-mono text-[9.5px] font-bold hover:bg-amber-100">🟠 ${swTel.opticAlertCount} Optik Lemah</button>`);
+              }
+              if (swTel && Number(swTel.errorPortCount) > 0) {
+                swTelChips.push(`<button type="button" onclick="openSnmpAuditCenter()" class="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200 text-rose-700 font-mono text-[9.5px] font-bold hover:bg-rose-100">⚠ ${swTel.errorPortCount} Port Error</button>`);
+              }
+
               return `
-                <div class="bg-white rounded-xl border border-slate-200 p-3 text-[11px] space-y-2.5">
+                <div id="swCard-${escapeHtml(sw.SWITCH_ID)}" class="bg-white rounded-xl border border-slate-200 p-3 text-[11px] space-y-2.5">
                   <div class="flex justify-between items-start gap-2">
                     <div class="min-w-0">
                       <div class="flex flex-wrap items-center gap-1.5">
@@ -4006,6 +4091,7 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                         ${physTotal ? `<span class="text-[10px] font-mono text-slate-500 font-semibold">${upPct}% isi</span>` : ''}
                       </div>
                       <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span>${snmpActive ? ' · <span class="font-mono text-slate-500">SNMP ' + escapeHtml(sw.SNMP_VERSION || 'v2c') + '</span>' : ''} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${(!isSnmpIssue && snmpReason && snmpState === 'connected') ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(snmpReason) + '</span>' : ''}${(!isSnmpIssue && snmpCheckedAt) ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(snmpCheckedAt)) + ')</span>' : ''}</div>
+                      ${swTelChips.length ? `<div class="flex flex-wrap items-center gap-1 mt-1">${swTelChips.join('')}</div>` : ''}
                       ${isSnmpIssue ? `
                         <div class="mt-1.5 rounded-lg border px-2.5 py-1 text-[10.5px] flex flex-wrap items-center justify-between gap-2 ${issueBannerCls}">
                           <span><b>${issueIcon} ${escapeHtml(snmpPillLabel)}:</b> ${escapeHtml(snmpReason || 'Periksa IP, SNMP Community, atau konektivitas port UDP 161.')}</span>
@@ -4517,15 +4603,233 @@ async function archiveConnection(connectionId) {
 
 function setQualityTab(tab) {
   state.qualityTab = tab;
-  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved'].forEach(t => {
-    document.getElementById('dqTab-' + t).classList.toggle('active', t === tab);
+  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'snmp_audit'].forEach(t => {
+    const el = document.getElementById('dqTab-' + t);
+    if (el) el.classList.toggle('active', t === tab);
   });
-  loadQualityIssues();
+  const isSnmpAudit = tab === 'snmp_audit';
+  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit);
+  document.getElementById('dqSnmpAuditSection')?.classList.toggle('hidden', !isSnmpAudit);
+  if (isSnmpAudit) loadSnmpAuditPanel();
+  else loadQualityIssues();
+}
+
+async function openSnmpAuditCenter() {
+  switchView('quality');
+  setQualityTab('snmp_audit');
+}
+
+function setSnmpEventCategory(cat) {
+  state.snmpEventCategory = cat || 'all';
+  loadSnmpAuditPanel();
+}
+
+async function clearSnmpEventLogsAction() {
+  const ok = await showConfirmDialog('Bersihkan Log Event SNMP?', 'Semua riwayat log port mati/pulih dan SNMP putus di tabel log akan dihapus permanen.', '', 'Ya, Bersihkan', true);
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiClearSnmpTraps', '');
+    showToast(res.message || 'Log SNMP dibersihkan.');
+    loadSnmpAuditPanel();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function jumpToSwitchInInventory(switchId) {
+  if (!switchId) return;
+  switchView('connections');
+  switchConnectionTab('inventory');
+  const inv = await ensureMasterAdminData();
+  const sw = (inv.switches || []).find(s => s.SWITCH_ID === switchId);
+  if (sw) {
+    const rk = (inv.racks || []).find(r => r.RACK_ID === sw.RACK_ID);
+    if (rk && rk.DC_ID) state.expandedDataCenters[rk.DC_ID] = true;
+    state.expandedSwitches[sw.SWITCH_ID] = true;
+    renderDcInventoryView();
+    setTimeout(() => {
+      document.getElementById('swCard-' + sw.SWITCH_ID)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 120);
+  }
+}
+
+function formatBpsShort(bps) {
+  const v = Number(bps || 0);
+  if (!v) return '0 bps';
+  if (v >= 1e9) return (v / 1e9).toFixed(2) + ' Gbps';
+  if (v >= 1e6) return (v / 1e6).toFixed(1) + ' Mbps';
+  if (v >= 1e3) return Math.round(v / 1e3) + ' Kbps';
+  return Math.round(v) + ' bps';
+}
+
+async function loadSnmpAuditPanel() {
+  const container = document.getElementById('snmpAuditContainer');
+  if (!container) return;
+  const cat = state.snmpEventCategory || 'all';
+  const qVal = state.snmpLogQuery || '';
+  try {
+    const data = await apiCall('apiGetSnmpInventoryAudit', { category: cat, query: qVal });
+    const sum = data.summary || {};
+    const canManage = !!state.permissions['master:manage'];
+    const canConnect = !!state.permissions['interconnection:manage'];
+
+    const evBadge = ev => {
+      const t = String(ev.TRAP_TYPE || '');
+      if (t === 'linkDown') return '<span class="badge badge-red">🔴 Port Mati</span>';
+      if (t === 'snmpDown') return '<span class="badge badge-red">🔴 SNMP Putus</span>';
+      if (t === 'linkUp') return '<span class="badge badge-green">🟢 Port Pulih</span>';
+      if (t === 'snmpUp') return '<span class="badge badge-green">🟢 SNMP Pulih</span>';
+      if (t === 'switchReboot') return '<span class="badge badge-yellow">⚠ Reboot</span>';
+      if (t === 'opticWarn') return '<span class="badge badge-yellow">🟠 Optik Lemah</span>';
+      if (t === 'portErrors') return '<span class="badge badge-yellow">🟠 CRC / Error</span>';
+      return `<span class="badge badge-gray">${escapeHtml(t || 'Event')}</span>`;
+    };
+
+    const events = data.recentEvents || [];
+    const offlineRows = data.offlineSwitches || [];
+    const downClientRows = data.downActiveClients || [];
+    const unbilledRows = data.unbilledPorts || [];
+    const opticRows = data.opticWarnings || [];
+    const errRows = data.errorPorts || [];
+
+    container.innerHTML = `
+      <div class="grid grid-cols-2 lg:grid-cols-5 gap-3 mb-4">
+        <div class="card p-3.5"><div class="eyebrow">SNMP Offline</div><div class="font-display text-2xl font-extrabold mt-1 ${sum.offlineSwitches ? 'text-rose-700' : 'text-emerald-700'}">${sum.offlineSwitches || 0}</div></div>
+        <div class="card p-3.5"><div class="eyebrow">Client Active Port Down</div><div class="font-display text-2xl font-extrabold mt-1 ${sum.downActiveClients ? 'text-rose-700' : 'text-emerald-700'}">${sum.downActiveClients || 0}</div></div>
+        <div class="card p-3.5"><div class="eyebrow">Port Up Belum Diinput</div><div class="font-display text-2xl font-extrabold mt-1 ${sum.unbilledPorts ? 'text-amber-600' : 'text-slate-700'}">${sum.unbilledPorts || 0}</div></div>
+        <div class="card p-3.5"><div class="eyebrow">Optik Lemah (DDM)</div><div class="font-display text-2xl font-extrabold mt-1 ${sum.opticWarnings ? 'text-amber-600' : 'text-emerald-700'}">${sum.opticWarnings || 0}</div></div>
+        <div class="card p-3.5"><div class="eyebrow">Port Error / CRC</div><div class="font-display text-2xl font-extrabold mt-1 ${sum.errorPorts ? 'text-rose-600' : 'text-emerald-700'}">${sum.errorPorts || 0}</div></div>
+      </div>
+
+      <!-- LOG EVENT SNMP & PORT -->
+      <div class="card overflow-hidden mb-4">
+        <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-display font-bold text-[13px]">📜 Log Event SNMP &amp; Port (${sum.recentEvents || 0})</div>
+            <div class="text-[10.5px] text-slate-400">Riwayat otomatis setiap port mati/pulih, SNMP putus/pulih, switch reboot, optik lemah &amp; lonjakan CRC.</div>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <input type="search" value="${escapeHtml(qVal)}" placeholder="Cari switch, port, pelanggan..." class="field !w-48 !py-1 !text-[11px]" oninput="state.snmpLogQuery = this.value" onkeydown="if(event.key==='Enter')loadSnmpAuditPanel()">
+            <button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="loadSnmpAuditPanel()">↻ Refresh</button>
+            ${canManage && events.length ? '<button type="button" class="btn-ghost !text-rose-600 !text-[11px]" onclick="clearSnmpEventLogsAction()">Bersihkan Log</button>' : ''}
+          </div>
+        </div>
+        <div class="px-5 py-2 border-b border-slate-100 bg-slate-50/70 flex flex-wrap gap-1.5">
+          ${[
+            ['all', 'Semua'],
+            ['port_down', '🔴 Port Mati'],
+            ['snmp_down', '🔴 SNMP Putus'],
+            ['recovery', '🟢 Pulih'],
+            ['optic_error', '🟠 Optik & Error'],
+            ['reboot', '⚠ Reboot']
+          ].map(([k, lbl]) => `<button type="button" class="sw-filter-pill ${cat === k ? 'active' : ''}" onclick="setSnmpEventCategory('${k}')">${lbl}</button>`).join('')}
+        </div>
+        <div class="table-wrap max-h-[360px] overflow-y-auto">
+          ${events.length ? `
+            <table>
+              <thead><tr><th>Waktu</th><th>Event</th><th>Switch / Port</th><th>Transisi</th><th>Ringkasan &amp; Dampak Pelanggan</th><th>Prioritas</th></tr></thead>
+              <tbody>
+                ${events.map(ev => `
+                  <tr>
+                    <td class="whitespace-nowrap text-[11px] font-mono text-slate-500">${escapeHtml(formatDate(ev.RECEIVED_AT))}</td>
+                    <td class="whitespace-nowrap">${evBadge(ev)}</td>
+                    <td class="whitespace-nowrap">
+                      <button type="button" class="font-bold text-slate-800 hover:text-brand text-left" onclick="jumpToSwitchInInventory('${escapeHtml(ev.SWITCH_ID)}')">${escapeHtml(ev.HOSTNAME || ev.SOURCE_IP || '-')}</button>
+                      ${ev.PORT_NAME ? `<div class="text-[10px] font-mono text-slate-500">${escapeHtml(ev.PORT_NAME)}</div>` : ''}
+                    </td>
+                    <td class="whitespace-nowrap text-[11px] font-mono">${ev.PREV_PORT_STATUS || ev.NEW_PORT_STATUS ? `${escapeHtml(ev.PREV_PORT_STATUS || '-')} → <b>${escapeHtml(ev.NEW_PORT_STATUS || '-')}</b>` : '—'}</td>
+                    <td class="text-[11.5px] whitespace-normal max-w-[380px]">${escapeHtml(ev.SUMMARY || '-')}</td>
+                    <td class="whitespace-nowrap">${severityBadge(ev.SEVERITY || 'Info')}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>` : '<div class="empty-state !py-8 text-xs">Belum ada log event SNMP pada filter ini.</div>'}
+        </div>
+      </div>
+
+      <!-- AUDIT ANOMALI INVENTORI -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="card overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-rose-700">🔴 Switch SNMP Offline (${offlineRows.length})</div>
+          <div class="table-wrap max-h-[260px] overflow-y-auto">
+            ${offlineRows.length ? `
+              <table><thead><tr><th>Switch</th><th>Status</th><th>Kendala</th><th class="text-right">Aksi</th></tr></thead><tbody>
+                ${offlineRows.map(s => `
+                  <tr>
+                    <td><div class="font-bold text-slate-800">${escapeHtml(s.hostname)}</div><div class="text-[10px] font-mono text-slate-400">${escapeHtml(s.dcCode)} · ${escapeHtml(s.managementIp)} (${escapeHtml(s.snmpVersion)})</div></td>
+                    <td><span class="badge badge-red">${escapeHtml(s.label)}</span></td>
+                    <td class="text-[11px] text-slate-600 whitespace-normal max-w-[200px]">${escapeHtml(s.reason)}</td>
+                    <td class="text-right whitespace-nowrap"><button type="button" class="btn-ghost text-indigo-700" onclick="jumpToSwitchInInventory('${escapeHtml(s.switchId)}')">Buka</button></td>
+                  </tr>`).join('')}
+              </tbody></table>` : '<div class="empty-state !py-6 text-xs">Semua switch SNMP aktif terhubung normal.</div>'}
+          </div>
+        </div>
+
+        <div class="card overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-rose-700">⚠ Client Active Tapi Port Fisik Down (${downClientRows.length})</div>
+          <div class="table-wrap max-h-[260px] overflow-y-auto">
+            ${downClientRows.length ? `
+              <table><thead><tr><th>Switch / Port</th><th>Pelanggan</th><th class="text-right">Aksi</th></tr></thead><tbody>
+                ${downClientRows.map(p => `
+                  <tr>
+                    <td><div class="font-bold text-slate-800">${escapeHtml(p.hostname)}</div><div class="text-[10px] font-mono text-rose-700">${escapeHtml(p.portName)}${p.lastChangeAt ? ' · sejak ' + escapeHtml(formatDate(p.lastChangeAt)) : ''}</div></td>
+                    <td class="text-[11px] whitespace-normal">${escapeHtml(p.connectedSummary || p.notes || '-')}</td>
+                    <td class="text-right whitespace-nowrap">${p.primaryCustomerId ? `<button type="button" class="btn-ghost text-brand" onclick="viewCustomerDetail('${escapeHtml(p.primaryCustomerId)}')">Detail</button>` : ''}</td>
+                  </tr>`).join('')}
+              </tbody></table>` : '<div class="empty-state !py-6 text-xs">Tidak ada port pelanggan aktif yang Down.</div>'}
+          </div>
+        </div>
+
+        <div class="card overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-amber-700">🟡 Port Up di Switch Tapi Kosong di CIS (${unbilledRows.length})</div>
+          <div class="table-wrap max-h-[280px] overflow-y-auto">
+            ${unbilledRows.length ? `
+              <table><thead><tr><th>Switch / Port</th><th>Traffic / MAC / Deskripsi</th><th class="text-right">Aksi</th></tr></thead><tbody>
+                ${unbilledRows.map(p => `
+                  <tr>
+                    <td><div class="font-bold text-slate-800">${escapeHtml(p.hostname)}</div><div class="text-[10px] font-mono text-emerald-700">${escapeHtml(p.portName)} (${escapeHtml(p.portType)})</div></td>
+                    <td class="text-[11px] whitespace-normal">
+                      ${(p.inBps || p.outBps) ? `<span class="font-mono font-semibold text-slate-700">↓${formatBpsShort(p.inBps)} / ↑${formatBpsShort(p.outBps)}</span> · ` : ''}
+                      ${p.macCount ? `<span class="font-mono text-indigo-700">${p.macCount} MAC</span> · ` : ''}
+                      <span class="text-slate-500">${escapeHtml(p.notes || 'Belum ada deskripsi')}</span>
+                    </td>
+                    <td class="text-right whitespace-nowrap">
+                      ${canConnect ? `<button type="button" class="btn-ghost text-brand font-bold" onclick="openConnectionWithPort('${escapeHtml(p.portId)}')">＋ Input Client</button>` : `<button type="button" class="btn-ghost" onclick="jumpToSwitchInInventory('${escapeHtml(p.switchId)}')">Lihat</button>`}
+                    </td>
+                  </tr>`).join('')}
+              </tbody></table>` : '<div class="empty-state !py-6 text-xs">Seluruh port client yang Up sudah terpetakan ke pelanggan.</div>'}
+          </div>
+        </div>
+
+        <div class="card overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-100 font-display font-bold text-[12.5px] text-amber-700">🟠 Optik Lemah &amp; Port Error/CRC (${opticRows.length + errRows.length})</div>
+          <div class="table-wrap max-h-[280px] overflow-y-auto">
+            ${(opticRows.length || errRows.length) ? `
+              <table><thead><tr><th>Switch / Port</th><th>Indikator</th><th>Pelanggan / Uplink</th></tr></thead><tbody>
+                ${opticRows.map(p => `
+                  <tr>
+                    <td><div class="font-bold text-slate-800">${escapeHtml(p.hostname)}</div><div class="text-[10px] font-mono text-slate-500">${escapeHtml(p.portName)}</div></td>
+                    <td><span class="badge ${p.opticStatus === 'crit' ? 'badge-red' : 'badge-yellow'} font-mono">Rx ${Number(p.rxDbm).toFixed(1)} dBm</span></td>
+                    <td class="text-[11px] whitespace-normal">${escapeHtml(p.connectedSummary || p.notes || '-')}</td>
+                  </tr>`).join('')}
+                ${errRows.map(p => `
+                  <tr>
+                    <td><div class="font-bold text-slate-800">${escapeHtml(p.hostname)}</div><div class="text-[10px] font-mono text-slate-500">${escapeHtml(p.portName)}</div></td>
+                    <td><span class="badge badge-red font-mono">${p.totalErr} err${p.errDelta ? ` (+${p.errDelta})` : ''}</span></td>
+                    <td class="text-[11px] whitespace-normal">${escapeHtml(p.connectedSummary || p.notes || '-')}</td>
+                  </tr>`).join('')}
+              </tbody></table>` : '<div class="empty-state !py-6 text-xs">Optik SFP dan error counter semua port dalam batas normal.</div>'}
+          </div>
+        </div>
+      </div>`;
+  } catch (err) {
+    container.innerHTML = `<div class="card p-5 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
 }
 
 async function loadQuality() {
   try {
-    const [dash] = await Promise.all([apiCall('apiGetDashboardData'), loadQualityIssues()]);
+    const isSnmpTab = state.qualityTab === 'snmp_audit';
+    const [dash] = await Promise.all([apiCall('apiGetDashboardData'), isSnmpTab ? loadSnmpAuditPanel() : loadQualityIssues()]);
     const s = dash.summary || {};
     document.getElementById('dqComplete').textContent = s.complete ?? 0;
     document.getElementById('dqIncomplete').textContent = s.incomplete ?? 0;
@@ -4620,6 +4924,51 @@ function toggleNotifications() {
   if (!p.classList.contains('hidden')) loadNotifications();
 }
 
+function setNotificationFilter(filterKey) {
+  state.notificationFilter = filterKey || 'all';
+  ['all', 'snmp', 'issue'].forEach(k => {
+    document.getElementById('ntfFilter-' + k)?.classList.toggle('active', k === state.notificationFilter);
+  });
+  renderNotificationsList();
+}
+
+function renderNotificationsList() {
+  const list = document.getElementById('notificationList');
+  if (!list) return;
+  const fKey = state.notificationFilter || 'all';
+  const filtered = (state.notifications || []).filter(n => {
+    const isSnmpNtf = /^TRP-/.test(String(n.RELATED_ISSUE_ID || '')) || /SNMP|Port Mati|Port Pulih|Switch Reboot|Optik|Error\/CRC/i.test(String(n.TITLE || ''));
+    if (fKey === 'snmp') return isSnmpNtf;
+    if (fKey === 'issue') return !isSnmpNtf;
+    return true;
+  });
+  if (!filtered.length) {
+    list.innerHTML = '<div class="empty-state !py-6 text-xs">Tidak ada notifikasi pada filter ini</div>';
+    return;
+  }
+  list.innerHTML = filtered.slice(0, 40).map(n => {
+    const ttl = String(n.TITLE || '');
+    const isCrit = /Port Mati|SNMP Putus|Optik Kritis/i.test(ttl);
+    const isRec = /Pulih/i.test(ttl);
+    const iconCls = isCrit
+      ? 'bg-rose-50 text-rose-600'
+      : (isRec ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600');
+    const iconTxt = isCrit ? '✕' : (isRec ? '✓' : '!');
+    return `
+      <div class="notification-item ${isTruthy(n.IS_READ) ? 'opacity-60' : ''}" onclick="openNotification('${escapeHtml(n.NOTIFICATION_ID)}', '${escapeHtml(n.TARGET_RECORD_ID)}')">
+        <div class="flex items-start gap-2.5">
+          <div class="w-6 h-6 rounded-lg ${iconCls} grid place-items-center shrink-0 text-xs font-bold">${iconTxt}</div>
+          <div class="min-w-0 flex-1">
+            <div class="text-[11.5px] font-bold text-slate-800">${escapeHtml(ttl)}</div>
+            <div class="text-[11px] text-slate-500 mt-0.5 leading-snug">${escapeHtml(n.MESSAGE)}</div>
+            <div class="text-[9.5px] text-slate-400 mt-1">${formatDate(n.CREATED_AT)}</div>
+          </div>
+          ${!isTruthy(n.IS_READ) ? '<span class="w-2 h-2 rounded-full bg-brand mt-1.5 shrink-0"></span>' : ''}
+        </div>
+      </div>`;
+  }).join('');
+}
+
 async function loadNotifications() {
   try {
     const items = await apiCall('apiGetNotifications', false);
@@ -4629,33 +4978,23 @@ async function loadNotifications() {
     badge.textContent = unread > 99 ? '99+' : unread;
     badge.classList.toggle('hidden', unread === 0);
     document.getElementById('notificationSub').textContent = `${unread} belum dibaca`;
-
-    const list = document.getElementById('notificationList');
-    if (!state.notifications.length) {
-      list.innerHTML = '<div class="empty-state !py-6 text-xs">Tidak ada notifikasi</div>';
-      return;
-    }
-    list.innerHTML = state.notifications.slice(0, 25).map(n => `
-      <div class="notification-item ${isTruthy(n.IS_READ) ? 'opacity-60' : ''}" onclick="openNotification('${escapeHtml(n.NOTIFICATION_ID)}', '${escapeHtml(n.TARGET_RECORD_ID)}')">
-        <div class="flex items-start gap-2.5">
-          <div class="w-6 h-6 rounded-lg bg-amber-50 text-amber-600 grid place-items-center shrink-0 text-xs font-bold">!</div>
-          <div class="min-w-0 flex-1">
-            <div class="text-[11.5px] font-bold text-slate-800">${escapeHtml(n.TITLE)}</div>
-            <div class="text-[11px] text-slate-500 mt-0.5 leading-snug">${escapeHtml(n.MESSAGE)}</div>
-            <div class="text-[9.5px] text-slate-400 mt-1">${formatDate(n.CREATED_AT)}</div>
-          </div>
-          ${!isTruthy(n.IS_READ) ? '<span class="w-2 h-2 rounded-full bg-brand mt-1.5 shrink-0"></span>' : ''}
-        </div>
-      </div>`).join('');
+    renderNotificationsList();
   } catch (e) {}
 }
 
-async function openNotification(notificationId, customerId) {
+async function openNotification(notificationId, targetRecordId) {
   try {
     await apiCall('apiMarkNotificationRead', notificationId);
     document.getElementById('notificationPanel').classList.add('hidden');
     loadNotifications();
-    if (customerId) viewCustomerDetail(customerId);
+    const tid = String(targetRecordId || '').trim();
+    if (/^SW-/i.test(tid)) {
+      jumpToSwitchInInventory(tid);
+    } else if (/^TRP-/i.test(tid)) {
+      openSnmpAuditCenter();
+    } else if (tid) {
+      viewCustomerDetail(tid);
+    }
   } catch (err) {
     showToast(err.message, 'error');
   }

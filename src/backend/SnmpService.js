@@ -209,14 +209,115 @@ function resolvePortForSnmpTrap_(sw, swPorts, payload) {
   return null;
 }
 
-function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor) {
-  if (trapRec.SEVERITY !== "High" && trapRec.SEVERITY !== "Warning") return;
+function buildPortImpactContext_(port, connsByPort, custMap) {
+  var pid = port ? clean_(port.PORT_ID) : "";
+  var conns = (pid && connsByPort && connsByPort[pid]) ? connsByPort[pid] : [];
+  if (!conns.length && pid && !connsByPort) {
+    conns = readObjects_(DB.CONNECTIONS).filter(function(c) {
+      return !isTrue_(c.IS_DELETED) &&
+        ["active", "pending"].indexOf(clean_(c.CONNECTION_STATUS).toLowerCase()) !== -1 &&
+        clean_(c.PORT_ID) === pid;
+    });
+  }
+  if (conns.length > 0) {
+    var cMap = custMap;
+    if (!cMap) {
+      cMap = {};
+      readObjects_(DB.CUSTOMERS).forEach(function(cu) {
+        if (!isTrue_(cu.IS_DELETED)) cMap[clean_(cu.CUSTOMER_ID)] = cu;
+      });
+    }
+    var names = [];
+    var primaryCustId = "";
+    conns.forEach(function(c) {
+      var cid = clean_(c.CUSTOMER_ID);
+      if (!primaryCustId && cid) primaryCustId = cid;
+      var cu = cMap[cid];
+      var nm = cu ? (clean_(cu.CUSTOMER_NAME) || clean_(cu.COMPANY_NAME) || cid) : cid;
+      var vlanTag = clean_(c.VLAN_ID || c.ALLOWED_VLANS);
+      var lbl = nm + (vlanTag ? " (VLAN " + vlanTag + ")" : "");
+      if (lbl && names.indexOf(lbl) === -1) names.push(lbl);
+    });
+    return {
+      isCritical: true,
+      customerId: primaryCustId,
+      customerCount: conns.length,
+      label: "Pelanggan terdampak: " + names.slice(0, 3).join(", ") + (names.length > 3 ? " (+" + (names.length - 3) + ")" : "")
+    };
+  }
+  if (port && clean_(port.PORT_ROLE) === "Uplink") {
+    var target = clean_(port.UPLINK_TARGET);
+    return {
+      isCritical: true,
+      customerId: "",
+      customerCount: 0,
+      label: target ? ("↑ Uplink → " + target) : "↑ Port Uplink"
+    };
+  }
+  return { isCritical: false, customerId: "", customerCount: 0, label: "" };
+}
+
+function dispatchOutboundSnmpAlertIfConfigured_(title, message, severity) {
+  if (severity !== "High") return;
+  try {
+    var settings = getSettingsMap_();
+    var tgToken = clean_(settings.SNMP_ALERT_TELEGRAM_TOKEN);
+    var tgChat = clean_(settings.SNMP_ALERT_TELEGRAM_CHAT_ID);
+    var hookUrl = clean_(settings.SNMP_ALERT_WEBHOOK_URL);
+    if (!hookUrl && !(tgToken && tgChat)) return;
+
+    var textBody = title + "\n" + message;
+    var postJson = function(url, payloadObj) {
+      var bodyStr = JSON.stringify(payloadObj);
+      if (typeof UrlFetchApp !== "undefined" && UrlFetchApp && typeof UrlFetchApp.fetch === "function") {
+        UrlFetchApp.fetch(url, {
+          method: "post",
+          contentType: "application/json",
+          payload: bodyStr,
+          muteHttpExceptions: true
+        });
+      } else if (typeof fetch === "function") {
+        fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: bodyStr
+        }).catch(function() {});
+      }
+    };
+
+    if (tgToken && tgChat) {
+      postJson("https://api.telegram.org/bot" + tgToken + "/sendMessage", {
+        chat_id: tgChat,
+        text: textBody
+      });
+    }
+    if (hookUrl) {
+      postJson(hookUrl, {
+        event: "wizehub_snmp_alert",
+        severity: severity,
+        title: title,
+        message: message,
+        text: textBody,
+        timestamp: new Date().toISOString()
+      });
+    }
+  } catch (_alertErr) {
+    // Outbound alert dispatch must never fail SNMP ingestion
+  }
+}
+
+function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor, overrideTitle, overrideMessage, targetRecordOverride) {
+  var isRecoveryInfo = clean_(trapRec.TRAP_TYPE) === "linkUp" || clean_(trapRec.TRAP_TYPE) === "snmpUp";
+  if (trapRec.SEVERITY !== "High" && trapRec.SEVERITY !== "Warning" && !isRecoveryInfo) return;
   var admins = readObjects_(DB.USERS).filter(function(u) {
     var role = clean_(u.ROLE);
     return clean_(u.STATUS).toLowerCase() === "active" &&
       (role === ROLES.SUPER_ADMIN || role === ROLES.ADMIN);
   });
   if (!admins.length) return;
+
+  var impact = port ? buildPortImpactContext_(port) : { isCritical: false, customerId: "", label: "" };
+  if (isRecoveryInfo && clean_(trapRec.TRAP_TYPE) === "linkUp" && !impact.isCritical && !overrideTitle) return;
 
   var now = new Date();
   var notifs = readObjects_(DB.NOTIFICATIONS);
@@ -226,8 +327,27 @@ function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor) {
     if (m) nextSeq = Math.max(nextSeq, parseInt(m[1], 10));
   });
 
-  var title = "SNMP " + trapRec.TRAP_TYPE + ": " + (sw ? sw.HOSTNAME : (trapRec.HOSTNAME || trapRec.SOURCE_IP || "Switch"));
-  if (trapRec.PORT_NAME) title += " (" + trapRec.PORT_NAME + ")";
+  var hostLbl = sw ? clean_(sw.HOSTNAME) : (clean_(trapRec.HOSTNAME) || clean_(trapRec.SOURCE_IP) || "Switch");
+  var portSuffix = clean_(trapRec.PORT_NAME) ? (" (" + clean_(trapRec.PORT_NAME) + ")") : "";
+  var title = clean_(overrideTitle);
+  if (!title) {
+    var tt = clean_(trapRec.TRAP_TYPE);
+    if (tt === "linkDown") title = "🔴 Port Mati: " + hostLbl + portSuffix;
+    else if (tt === "linkUp") title = "🟢 Port Pulih: " + hostLbl + portSuffix;
+    else if (tt === "snmpDown") title = "🔴 SNMP Putus: " + hostLbl;
+    else if (tt === "snmpUp") title = "🟢 SNMP Pulih: " + hostLbl;
+    else if (tt === "switchReboot") title = "⚠ Switch Reboot: " + hostLbl;
+    else if (tt === "opticWarn") title = "🟠 Optik Lemah: " + hostLbl + portSuffix;
+    else if (tt === "portErrors") title = "🟠 Error/CRC Port: " + hostLbl + portSuffix;
+    else title = "SNMP " + tt + ": " + hostLbl + portSuffix;
+  }
+
+  var msg = clean_(overrideMessage) || clean_(trapRec.SUMMARY);
+  if (impact.label && msg.indexOf(impact.label) === -1) {
+    msg = msg ? (msg + " · " + impact.label) : impact.label;
+  }
+  var targetRecId = clean_(targetRecordOverride) || impact.customerId || (sw ? clean_(sw.SWITCH_ID) : (port ? clean_(port.PORT_ID) : clean_(trapRec.TRAP_ID)));
+
   var toInsert = [];
   admins.forEach(function(adm) {
     nextSeq++;
@@ -238,8 +358,8 @@ function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor) {
       USER_ID: adm.USER_ID,
       RELATED_ISSUE_ID: trapRec.TRAP_ID,
       TITLE: title,
-      MESSAGE: trapRec.SUMMARY,
-      TARGET_RECORD_ID: sw ? sw.SWITCH_ID : (port ? port.PORT_ID : trapRec.TRAP_ID),
+      MESSAGE: msg,
+      TARGET_RECORD_ID: targetRecId,
       IS_READ: false,
       CREATED_AT: now
     });
@@ -247,6 +367,49 @@ function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor) {
   if (toInsert.length) {
     appendObjectsBatch_(DB.NOTIFICATIONS, toInsert);
   }
+  dispatchOutboundSnmpAlertIfConfigured_(title, msg, trapRec.SEVERITY);
+}
+
+function recordSnmpEventAndNotify_(spec) {
+  var sw = spec.sw || null;
+  var port = spec.port || null;
+  var nowIso = clean_(spec.receivedAt) || new Date().toISOString();
+  var allTraps = readObjects_(DB.SNMP_TRAPS, true);
+  var trapId = generateSequentialId_("TRP", allTraps, "TRAP_ID", 5);
+  var trapRecord = {
+    TRAP_ID: trapId,
+    SWITCH_ID: sw ? clean_(sw.SWITCH_ID) : clean_(spec.switchId),
+    SOURCE_IP: stripCidrSuffix_(spec.sourceIp || (sw ? sw.MANAGEMENT_IP : "")),
+    HOSTNAME: sw ? clean_(sw.HOSTNAME) : clean_(spec.hostname),
+    SNMP_VERSION: clean_(spec.version || (sw ? sw.SNMP_VERSION : "") || "v2c"),
+    COMMUNITY: "",
+    TRAP_OID: clean_(spec.trapOid),
+    TRAP_TYPE: clean_(spec.trapType) || "snmpEvent",
+    SEVERITY: clean_(spec.severity) || "Info",
+    PORT_ID: port ? clean_(port.PORT_ID) : clean_(spec.portId),
+    PORT_NAME: port ? clean_(port.PORT_NAME) : clean_(spec.portName),
+    IF_INDEX: clean_(spec.ifIndex),
+    PREV_PORT_STATUS: clean_(spec.prevStatus),
+    NEW_PORT_STATUS: clean_(spec.newStatus),
+    AUTO_UPDATED: spec.autoUpdated !== undefined ? !!spec.autoUpdated : true,
+    SUMMARY: clean_(spec.summary),
+    VARBINDS_JSON: spec.meta ? JSON.stringify(spec.meta) : "[]",
+    RECEIVED_AT: nowIso
+  };
+  appendObject_(DB.SNMP_TRAPS, trapRecord);
+  trimSnmpTrapsRetention_();
+  if (spec.notify) {
+    buildSnmpNotificationsIfNeeded_(
+      trapRecord,
+      sw,
+      port,
+      spec.actor || "SNMP_POLLER",
+      spec.notifTitle,
+      spec.notifMessage,
+      spec.targetRecordId
+    );
+  }
+  return trapRecord;
 }
 
 function trimSnmpTrapsRetention_() {
@@ -417,7 +580,9 @@ function apiGetSnmpTraps(sessionToken, filters) {
   filters = filters || {};
   var swFilter = clean_(filters.switchId);
   var typeFilter = clean_(filters.trapType).toLowerCase();
-  var limit = Math.min(200, Math.max(10, parseInt(filters.limit, 10) || 100));
+  var catFilter = clean_(filters.category).toLowerCase();
+  var qFilter = clean_(filters.query).toLowerCase();
+  var limit = Math.min(250, Math.max(10, parseInt(filters.limit, 10) || 100));
 
   var rows = readObjects_(DB.SNMP_TRAPS);
   if (swFilter) {
@@ -425,6 +590,23 @@ function apiGetSnmpTraps(sessionToken, filters) {
   }
   if (typeFilter) {
     rows = rows.filter(function(r) { return clean_(r.TRAP_TYPE).toLowerCase() === typeFilter; });
+  }
+  if (catFilter && catFilter !== "all") {
+    rows = rows.filter(function(r) {
+      var tt = clean_(r.TRAP_TYPE).toLowerCase();
+      if (catFilter === "port_down") return tt === "linkdown";
+      if (catFilter === "snmp_down") return tt === "snmpdown" || tt === "authenticationfailure";
+      if (catFilter === "recovery") return tt === "linkup" || tt === "snmpup";
+      if (catFilter === "optic_error") return tt === "opticwarn" || tt === "porterrors";
+      if (catFilter === "reboot") return tt === "switchreboot" || tt === "coldstart" || tt === "warmstart";
+      return true;
+    });
+  }
+  if (qFilter) {
+    rows = rows.filter(function(r) {
+      var hay = [r.HOSTNAME, r.PORT_NAME, r.TRAP_TYPE, r.SUMMARY, r.SEVERITY].join(" ").toLowerCase();
+      return hay.indexOf(qFilter) !== -1;
+    });
   }
 
   rows.sort(function(a, b) {
@@ -709,8 +891,21 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   );
 
   var nowIso = new Date().toISOString();
+  var prevTrapType = clean_(sw.LAST_TRAP_TYPE);
+  var prevTelemetry = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, {});
+  var prevPortMetrics = (prevTelemetry && prevTelemetry.ports && typeof prevTelemetry.ports === "object") ? prevTelemetry.ports : {};
+  var nextPortMetrics = {};
+
   var swPorts = readObjects_(DB.PORT, true).filter(function(p) {
     return clean_(p.SWITCH_ID) === clean_(sw.SWITCH_ID);
+  });
+  var activeConnsByPort = {};
+  readObjects_(DB.CONNECTIONS).forEach(function(c) {
+    if (!isTrue_(c.IS_DELETED) && ["active", "pending"].indexOf(clean_(c.CONNECTION_STATUS).toLowerCase()) !== -1 && clean_(c.PORT_ID)) {
+      var pidKey = clean_(c.PORT_ID);
+      if (!activeConnsByPort[pidKey]) activeConnsByPort[pidKey] = [];
+      activeConnsByPort[pidKey].push(c);
+    }
   });
   var ifMap = parseJsonSafe_(sw.SNMP_IFINDEX_MAP_JSON, {});
   var polledPorts = Array.isArray(payload.ports) ? payload.ports : [];
@@ -726,12 +921,17 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   var createdPorts = 0;
   var prunedPorts = 0;
   var statusChanges = [];
+  var opticAlerts = [];
+  var errorAlerts = [];
   var upCount = 0;
   var downCount = 0;
   var newPortsBatch = [];
   var allPortsForId = null;
   var seenPortIds = {};
   var manageablePolledCount = 0;
+  var lldpNeighborCount = 0;
+  var opticAlertCount = 0;
+  var errorPortCount = 0;
 
   polledPorts.forEach(function(item) {
     if (!item || typeof item !== "object") return;
@@ -756,6 +956,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     var isBond = ifType === 161 || isBondingPortName_(pName);
     var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "", ifType, detectedHwSpec, oper);
     var aliasText = clean_(item.ifAlias);
+    var lldpText = clean_(item.lldpNeighbor);
     var vlanModeHint = clean_(item.vlanMode);
     var rawVlanTag = clean_(item.vlanSummary || item.allowedVlans || (item.pvid ? ("VLAN " + item.pvid) : ""));
     var vlanHint = (vlanModeHint && rawVlanTag && rawVlanTag.toLowerCase().indexOf(vlanModeHint.toLowerCase()) === -1)
@@ -764,9 +965,14 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     var bondingGrp = isBond
       ? normalizeBondingName_(pName)
       : (clean_(item.bondingGroup) ? normalizeBondingName_(item.bondingGroup) : "");
-    var isLikelyUplink = /uplink|trunk|core|peer|transit|backbone|metro|ptp|\bix\b|to[\s_-]+(?:sw|rtr|core|pop|dc)/i.test(aliasText);
+    var hasClientConn = !!(matched && activeConnsByPort[clean_(matched.PORT_ID)] && activeConnsByPort[clean_(matched.PORT_ID)].length > 0);
+    var isLikelyUplink = (!hasClientConn && !!lldpText) ||
+      /uplink|trunk|core|peer|transit|backbone|metro|ptp|\bix\b|to[\s_-]+(?:sw|rtr|core|pop|dc)/i.test(aliasText);
+    var uplinkLabelCandidate = lldpText || aliasText;
 
+    var resolvedPortObj = null;
     if (matched) {
+      resolvedPortObj = matched;
       seenPortIds[clean_(matched.PORT_ID)] = true;
       var changed = false;
       var prevOp = clean_(matched.OPERATIONAL_STATUS);
@@ -776,6 +982,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         statusChanges.push({
           portId: matched.PORT_ID,
           portName: matched.PORT_NAME,
+          portObj: matched,
+          ifIndex: ifIdx,
           from: prevOp || "-",
           to: oper
         });
@@ -793,13 +1001,19 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         matched.BONDING_GROUP = "";
         changed = true;
       }
-      if (isLikelyUplink && clean_(matched.PORT_ROLE) !== "Uplink") {
+      if (isLikelyUplink && !hasClientConn && clean_(matched.PORT_ROLE) !== "Uplink") {
         matched.PORT_ROLE = "Uplink";
         changed = true;
       }
-      if (clean_(matched.PORT_ROLE) === "Uplink" && aliasText && !clean_(matched.UPLINK_TARGET)) {
-        matched.UPLINK_TARGET = aliasText;
-        changed = true;
+      if (clean_(matched.PORT_ROLE) === "Uplink" && uplinkLabelCandidate) {
+        var curUpTarget = clean_(matched.UPLINK_TARGET);
+        if (!curUpTarget || (lldpText && curUpTarget.indexOf("[LLDP]") === 0)) {
+          var nextUpTarget = lldpText ? ("[LLDP] " + lldpText) : aliasText;
+          if (curUpTarget !== nextUpTarget) {
+            matched.UPLINK_TARGET = nextUpTarget;
+            changed = true;
+          }
+        }
       }
       var curNotes = clean_(matched.NOTES);
       var desiredNote = aliasText;
@@ -833,17 +1047,72 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         PORT_NAME: pName,
         PORT_TYPE: rateLabel,
         PORT_ROLE: isLikelyUplink ? "Uplink" : "Client",
-        UPLINK_TARGET: isLikelyUplink ? aliasText : "",
+        UPLINK_TARGET: isLikelyUplink ? (lldpText ? ("[LLDP] " + lldpText) : aliasText) : "",
         BONDING_GROUP: bondingGrp,
         STATUS: "Active",
         OPERATIONAL_STATUS: oper || "Up",
         NOTES: noteVal
       };
+      resolvedPortObj = newPortObj;
       newPortsBatch.push(newPortObj);
       allPortsForId.push(newPortObj);
       swPorts.push(newPortObj);
       createdPorts++;
       if (ifIdx) ifMap[ifIdx] = newPortId;
+    }
+
+    // Merge live port telemetry (traffic bps, CRC/errors, DDM optics, LLDP neighbor, MAC count, lastChangeAt)
+    if (resolvedPortObj && clean_(resolvedPortObj.PORT_ID)) {
+      var rPid = clean_(resolvedPortObj.PORT_ID);
+      var prevM = prevPortMetrics[rPid] || {};
+      var m = {};
+      var setNumIfProvided = function(key, val, fallback) {
+        if (val !== undefined && val !== null && val !== "" && !isNaN(Number(val))) {
+          m[key] = Number(val);
+        } else if (fallback !== undefined && fallback !== null) {
+          m[key] = fallback;
+        }
+      };
+      setNumIfProvided("inBps", item.inBps, prevM.inBps);
+      setNumIfProvided("outBps", item.outBps, prevM.outBps);
+      setNumIfProvided("inErr", item.inErr, prevM.inErr);
+      setNumIfProvided("outErr", item.outErr, prevM.outErr);
+      setNumIfProvided("inDisc", item.inDisc, prevM.inDisc);
+      setNumIfProvided("errDelta", item.errDelta, 0);
+      setNumIfProvided("rxDbm", item.rxDbm, prevM.rxDbm);
+      setNumIfProvided("txDbm", item.txDbm, prevM.txDbm);
+      setNumIfProvided("opticTempC", item.opticTempC, prevM.opticTempC);
+      setNumIfProvided("macCount", item.macCount, prevM.macCount);
+      if (lldpText) m.lldpNeighbor = lldpText;
+      else if (payload.polledTier === "fast" && prevM.lldpNeighbor) m.lldpNeighbor = prevM.lldpNeighbor;
+      if (clean_(item.lastChangeAt)) m.lastChangeAt = clean_(item.lastChangeAt);
+      else if (prevM.lastChangeAt) m.lastChangeAt = prevM.lastChangeAt;
+
+      if (m.rxDbm !== undefined && m.rxDbm !== null && !isNaN(m.rxDbm) && m.rxDbm > -60 && m.rxDbm < 15) {
+        m.opticStatus = m.rxDbm <= -26 ? "crit" : (m.rxDbm <= -22 ? "warn" : "ok");
+      } else if (prevM.opticStatus && payload.polledTier === "fast") {
+        m.opticStatus = prevM.opticStatus;
+      }
+
+      if (m.lldpNeighbor) lldpNeighborCount++;
+      if (m.opticStatus === "warn" || m.opticStatus === "crit") {
+        opticAlertCount++;
+        var prevOptSt = prevM.opticStatus || "ok";
+        if (oper === "Up" && (prevOptSt === "ok" || (prevOptSt === "warn" && m.opticStatus === "crit"))) {
+          opticAlerts.push({ portObj: resolvedPortObj, ifIndex: ifIdx, rxDbm: m.rxDbm, txDbm: m.txDbm, level: m.opticStatus });
+        }
+      }
+      var errDeltaNum = Number(m.errDelta || 0);
+      var totalErrNum = Number(m.inErr || 0) + Number(m.outErr || 0);
+      if (errDeltaNum > 0 || totalErrNum >= 100) {
+        errorPortCount++;
+        if (oper === "Up" && errDeltaNum >= 50 && Number(prevM.errDelta || 0) < 50) {
+          errorAlerts.push({ portObj: resolvedPortObj, ifIndex: ifIdx, errDelta: errDeltaNum, totalErr: totalErrNum });
+        }
+      }
+      if (Object.keys(m).length > 0) {
+        nextPortMetrics[rPid] = m;
+      }
     }
   });
 
@@ -935,6 +1204,24 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     invalidateSheetCache_(DB.VLAN);
   }
 
+  var inTel = (payload.telemetry && typeof payload.telemetry === "object") ? payload.telemetry : {};
+  var prevUptime = Number(prevTelemetry.uptimeSeconds || 0);
+  var nextUptime = (inTel.uptimeSeconds !== undefined && inTel.uptimeSeconds !== null) ? Number(inTel.uptimeSeconds) : prevUptime;
+  var nextTelemetry = {
+    uptimeSeconds: nextUptime || 0,
+    cpuPct: (inTel.cpuPct !== undefined && inTel.cpuPct !== null) ? Number(inTel.cpuPct) : (prevTelemetry.cpuPct !== undefined ? prevTelemetry.cpuPct : null),
+    memPct: (inTel.memPct !== undefined && inTel.memPct !== null) ? Number(inTel.memPct) : (prevTelemetry.memPct !== undefined ? prevTelemetry.memPct : null),
+    tempC: (inTel.tempC !== undefined && inTel.tempC !== null) ? Number(inTel.tempC) : (prevTelemetry.tempC !== undefined ? prevTelemetry.tempC : null),
+    psuAlert: inTel.psuAlert !== undefined ? clean_(inTel.psuAlert) : clean_(prevTelemetry.psuAlert),
+    fanAlert: inTel.fanAlert !== undefined ? clean_(inTel.fanAlert) : clean_(prevTelemetry.fanAlert),
+    lldpCount: lldpNeighborCount,
+    opticAlertCount: opticAlertCount,
+    errorPortCount: errorPortCount,
+    polledTier: clean_(payload.polledTier) || "full",
+    updatedAt: nowIso,
+    ports: nextPortMetrics
+  };
+
   var totalPolled = manageablePolledCount;
   var summaryText = (totalPolled > 0)
     ? (upCount + " Up · " + downCount + " Down" + (polledVlans.length ? (" · " + polledVlans.length + " VLAN") : ""))
@@ -945,9 +1232,137 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     sw.LAST_TRAP_TYPE = "SNMP Poll";
     sw.LAST_TRAP_SUMMARY = summaryText;
     sw.SNMP_IFINDEX_MAP_JSON = JSON.stringify(ifMap);
+    sw.SNMP_TELEMETRY_JSON = JSON.stringify(nextTelemetry);
     writeObject_(DB.SWITCH, sw._row, sw);
     invalidateSheetCache_(DB.SWITCH);
   }
+
+  // Event Log & Notification Center alerts for SNMP recovery, switch reboot, port Down/Up, optic attenuation & CRC spikes
+  var custMapForAlert = null;
+  var getCustMap = function() {
+    if (!custMapForAlert) {
+      custMapForAlert = {};
+      readObjects_(DB.CUSTOMERS).forEach(function(cu) {
+        if (!isTrue_(cu.IS_DELETED)) custMapForAlert[clean_(cu.CUSTOMER_ID)] = cu;
+      });
+    }
+    return custMapForAlert;
+  };
+
+  if (prevTrapType === "SNMP Disconnected" || prevTrapType === "SNMP Auth Error" || prevTrapType === "SNMP Error") {
+    recordSnmpEventAndNotify_({
+      sw: sw,
+      trapType: "snmpUp",
+      severity: "Info",
+      prevStatus: prevTrapType,
+      newStatus: "Connected",
+      summary: "Koneksi SNMP " + sw.HOSTNAME + " (" + stripCidrSuffix_(sw.MANAGEMENT_IP) + ") kembali pulih (" + summaryText + ").",
+      notifTitle: "🟢 SNMP Pulih: " + sw.HOSTNAME,
+      notify: true,
+      actor: actor,
+      receivedAt: nowIso
+    });
+  }
+
+  if (prevUptime > 300 && nextUptime > 0 && (nextUptime + 60) < prevUptime) {
+    recordSnmpEventAndNotify_({
+      sw: sw,
+      trapType: "switchReboot",
+      severity: "Warning",
+      prevStatus: Math.round(prevUptime / 60) + "m",
+      newStatus: Math.round(nextUptime / 60) + "m",
+      summary: "Terdeteksi restart/reboot pada " + sw.HOSTNAME + " (uptime turun dari " + Math.round(prevUptime / 60) + " menit menjadi " + Math.round(nextUptime / 60) + " menit).",
+      notifTitle: "⚠ Switch Reboot: " + sw.HOSTNAME,
+      notify: true,
+      actor: actor,
+      receivedAt: nowIso
+    });
+  }
+
+  if (statusChanges.length > 0) {
+    var cMap = getCustMap();
+    var massChange = statusChanges.length > 15;
+    var downChanges = statusChanges.filter(function(sc) { return sc.to === "Down"; });
+    statusChanges.forEach(function(sc) {
+      var impact = buildPortImpactContext_(sc.portObj, activeConnsByPort, cMap);
+      var isGoingDown = sc.to === "Down";
+      var evSummary = (isGoingDown ? "Port mati (Up → Down)" : "Port pulih (Down → Up)") +
+        " · " + sw.HOSTNAME + " " + sc.portName +
+        (impact.label ? (" · " + impact.label) : "");
+      recordSnmpEventAndNotify_({
+        sw: sw,
+        port: sc.portObj,
+        ifIndex: sc.ifIndex,
+        trapType: isGoingDown ? "linkDown" : "linkUp",
+        severity: isGoingDown ? (impact.isCritical ? "High" : "Warning") : "Info",
+        prevStatus: sc.from,
+        newStatus: sc.to,
+        summary: evSummary,
+        notifTitle: (isGoingDown ? "🔴 Port Mati: " : "🟢 Port Pulih: ") + sw.HOSTNAME + " (" + sc.portName + ")",
+        notifMessage: evSummary,
+        targetRecordId: impact.customerId || sw.SWITCH_ID,
+        notify: !massChange && (isGoingDown || impact.isCritical),
+        actor: actor,
+        receivedAt: nowIso
+      });
+    });
+    if (massChange && downChanges.length > 0) {
+      recordSnmpEventAndNotify_({
+        sw: sw,
+        trapType: "linkDown",
+        severity: "High",
+        prevStatus: "Up",
+        newStatus: "Down",
+        summary: downChanges.length + " port pada " + sw.HOSTNAME + " berubah Down bersamaan (" + downChanges.slice(0, 6).map(function(x) { return x.portName; }).join(", ") + (downChanges.length > 6 ? ", ..." : "") + ").",
+        notifTitle: "🔴 " + downChanges.length + " Port Mati Massal: " + sw.HOSTNAME,
+        notify: true,
+        actor: actor,
+        receivedAt: nowIso
+      });
+    }
+  }
+
+  opticAlerts.slice(0, 6).forEach(function(oa) {
+    var impact = buildPortImpactContext_(oa.portObj, activeConnsByPort, getCustMap());
+    var isCrit = oa.level === "crit";
+    var oMsg = "Redaman optik " + (isCrit ? "KRITIS" : "tinggi") + " pada " + oa.portObj.PORT_NAME +
+      " (Rx: " + oa.rxDbm.toFixed(1) + " dBm" + (oa.txDbm !== undefined ? (", Tx: " + oa.txDbm.toFixed(1) + " dBm") : "") + ")" +
+      (impact.label ? (" · " + impact.label) : "");
+    recordSnmpEventAndNotify_({
+      sw: sw,
+      port: oa.portObj,
+      ifIndex: oa.ifIndex,
+      trapType: "opticWarn",
+      severity: isCrit ? "High" : "Warning",
+      summary: oMsg,
+      notifTitle: (isCrit ? "🔴 Optik Kritis: " : "🟠 Optik Lemah: ") + sw.HOSTNAME + " (" + oa.portObj.PORT_NAME + ")",
+      notifMessage: oMsg,
+      targetRecordId: impact.customerId || sw.SWITCH_ID,
+      notify: true,
+      actor: actor,
+      receivedAt: nowIso
+    });
+  });
+
+  errorAlerts.slice(0, 6).forEach(function(ea) {
+    var impact = buildPortImpactContext_(ea.portObj, activeConnsByPort, getCustMap());
+    var eMsg = "Lonjakan error/CRC (+" + ea.errDelta + " error, total " + ea.totalErr + ") pada " + ea.portObj.PORT_NAME +
+      (impact.label ? (" · " + impact.label) : "");
+    recordSnmpEventAndNotify_({
+      sw: sw,
+      port: ea.portObj,
+      ifIndex: ea.ifIndex,
+      trapType: "portErrors",
+      severity: impact.isCritical ? "High" : "Warning",
+      summary: eMsg,
+      notifTitle: "🟠 Error/CRC Port: " + sw.HOSTNAME + " (" + ea.portObj.PORT_NAME + ")",
+      notifMessage: eMsg,
+      targetRecordId: impact.customerId || sw.SWITCH_ID,
+      notify: true,
+      actor: actor,
+      receivedAt: nowIso
+    });
+  });
 
   if (statusChanges.length > 0 || createdPorts > 0 || newVlansBatch.length > 0 || switchMetaChanged) {
     logAction_(
@@ -973,7 +1388,18 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     createdPorts: createdPorts,
     updatedVlans: updatedVlans,
     createdVlans: newVlansBatch.length,
-    statusChanges: statusChanges,
+    statusChanges: statusChanges.map(function(sc) {
+      return { portId: sc.portId, portName: sc.portName, from: sc.from, to: sc.to };
+    }),
+    telemetry: {
+      uptimeSeconds: nextTelemetry.uptimeSeconds,
+      cpuPct: nextTelemetry.cpuPct,
+      memPct: nextTelemetry.memPct,
+      tempC: nextTelemetry.tempC,
+      lldpCount: lldpNeighborCount,
+      opticAlertCount: opticAlertCount,
+      errorPortCount: errorPortCount
+    },
     summary: summaryText,
     message: "SNMP Sync " + sw.HOSTNAME + " selesai: " + summaryText + "."
   };
@@ -1043,6 +1469,23 @@ function recordSnmpPollFailureInternal_(actor, switchId, errorMessage, forcedTyp
       sw.SWITCH_ID,
       sw.HOSTNAME + " [" + nextType + "]: " + nextSummary
     );
+    // Log SNMP outage into SNMP_TRAPS & push Notification Center alert on state transition (skip GAS collector hint)
+    if (nextType !== "SNMP Collector" && prevType !== nextType) {
+      recordSnmpEventAndNotify_({
+        sw: sw,
+        trapType: "snmpDown",
+        severity: "High",
+        prevStatus: prevType || "Connected",
+        newStatus: nextType,
+        summary: sw.HOSTNAME + " (" + stripCidrSuffix_(sw.MANAGEMENT_IP) + ") · " + nextType + ": " + nextSummary,
+        notifTitle: "🔴 SNMP Putus: " + sw.HOSTNAME,
+        notifMessage: (stripCidrSuffix_(sw.MANAGEMENT_IP) ? (stripCidrSuffix_(sw.MANAGEMENT_IP) + " · ") : "") + nextType + " — " + nextSummary,
+        targetRecordId: sw.SWITCH_ID,
+        notify: true,
+        actor: actor || "SNMP_POLLER",
+        receivedAt: nowIso
+      });
+    }
   }
   return {
     switchId: sw.SWITCH_ID,
@@ -1175,4 +1618,133 @@ function apiSyncSwitchSnmpNow(sessionToken, switchId) {
     recordSnmpPollFailureInternal_(auth.actor, swId, gasMsg, "SNMP Collector");
   });
   throw new Error(gasMsg);
+}
+
+function apiGetSnmpInventoryAudit(sessionToken, filters) {
+  var auth = requireAuth_(sessionToken, "master:view");
+  filters = filters || {};
+  var inv = apiGetInventoryOverview(sessionToken);
+  var canViewMgmt = !!auth.permissions["sensitive:view_mgmt_ip"];
+  var dcById = {};
+  (inv.dataCenters || []).forEach(function(d) { dcById[clean_(d.DC_ID)] = d; });
+  var rackById = {};
+  (inv.racks || []).forEach(function(r) { rackById[clean_(r.RACK_ID)] = r; });
+  var swById = {};
+  (inv.switches || []).forEach(function(sw) { swById[clean_(sw.SWITCH_ID)] = sw; });
+
+  var offlineSwitches = [];
+  var unbilledPorts = [];
+  var downActiveClients = [];
+  var opticWarnings = [];
+  var errorPorts = [];
+
+  (inv.switches || []).forEach(function(sw) {
+    var h = sw.SNMP_HEALTH || {};
+    var rk = rackById[clean_(sw.RACK_ID)] || null;
+    var dc = rk ? (dcById[clean_(rk.DC_ID)] || null) : null;
+    if (h.state === "disconnected" || h.state === "auth_error" || h.state === "stale" || h.state === "error") {
+      offlineSwitches.push({
+        switchId: sw.SWITCH_ID,
+        hostname: sw.HOSTNAME,
+        vendor: sw.VENDOR,
+        model: sw.MODEL,
+        managementIp: canViewMgmt ? sw.MANAGEMENT_IP : "Restricted",
+        snmpVersion: sw.SNMP_VERSION || "v2c",
+        dcCode: dc ? dc.DC_CODE : "",
+        rackName: rk ? rk.RACK_NAME : "",
+        state: h.state,
+        label: h.label,
+        reason: h.reason,
+        lastCheckedAt: h.lastCheckedAt || ""
+      });
+    }
+  });
+
+  (inv.ports || []).forEach(function(p) {
+    if (p.IS_BONDING) return;
+    var sw = swById[clean_(p.SWITCH_ID)];
+    if (!sw) return;
+    var rk = rackById[clean_(sw.RACK_ID)] || null;
+    var dc = rk ? (dcById[clean_(rk.DC_ID)] || null) : null;
+    var isConnected = sw.SNMP_HEALTH && sw.SNMP_HEALTH.state === "connected";
+    var isDown = ["down", "inactive", "faulty"].indexOf(clean_(p.OPERATIONAL_STATUS).toLowerCase()) !== -1;
+    var m = p.SNMP_METRICS || {};
+    var inBps = Number(m.inBps || 0);
+    var outBps = Number(m.outBps || 0);
+    var totalBps = inBps + outBps;
+    var macCount = Number(m.macCount || 0);
+    var errDelta = Number(m.errDelta || 0);
+    var totalErr = Number(m.inErr || 0) + Number(m.outErr || 0);
+    var baseItem = {
+      portId: p.PORT_ID,
+      switchId: sw.SWITCH_ID,
+      hostname: sw.HOSTNAME,
+      dcCode: dc ? dc.DC_CODE : "",
+      rackName: rk ? rk.RACK_NAME : "",
+      portName: p.PORT_NAME,
+      portType: p.PORT_TYPE,
+      portRole: p.PORT_ROLE,
+      operStatus: p.OPERATIONAL_STATUS,
+      notes: p.NOTES || "",
+      connectedSummary: p.CONNECTED_SUMMARY || "",
+      primaryCustomerId: (Array.isArray(p.ACTIVE_ALLOCATIONS) && p.ACTIVE_ALLOCATIONS[0]) ? p.ACTIVE_ALLOCATIONS[0].customerId : "",
+      inBps: inBps,
+      outBps: outBps,
+      macCount: macCount,
+      rxDbm: m.rxDbm !== undefined ? m.rxDbm : null,
+      txDbm: m.txDbm !== undefined ? m.txDbm : null,
+      opticStatus: m.opticStatus || "",
+      errDelta: errDelta,
+      totalErr: totalErr,
+      lldpNeighbor: m.lldpNeighbor || "",
+      lastChangeAt: m.lastChangeAt || ""
+    };
+
+    if (isConnected && !isDown && !p.IS_OCCUPIED && p.PORT_ROLE !== "Uplink") {
+      unbilledPorts.push(baseItem);
+    }
+    if (isConnected && isDown && p.ACTIVE_COUNT > 0) {
+      downActiveClients.push(baseItem);
+    }
+    if (m.opticStatus === "warn" || m.opticStatus === "crit") {
+      opticWarnings.push(baseItem);
+    }
+    if (errDelta > 0 || totalErr >= 100) {
+      errorPorts.push(baseItem);
+    }
+  });
+
+  unbilledPorts.sort(function(a, b) {
+    return ((b.inBps + b.outBps) - (a.inBps + a.outBps)) || (b.macCount - a.macCount);
+  });
+  opticWarnings.sort(function(a, b) {
+    return (Number(a.rxDbm || 0) - Number(b.rxDbm || 0));
+  });
+  errorPorts.sort(function(a, b) {
+    return (b.errDelta - a.errDelta) || (b.totalErr - a.totalErr);
+  });
+
+  var trapFeed = apiGetSnmpTraps(sessionToken, {
+    switchId: clean_(filters.switchId),
+    category: clean_(filters.category) || "all",
+    query: clean_(filters.query),
+    limit: 120
+  });
+
+  return {
+    summary: {
+      offlineSwitches: offlineSwitches.length,
+      unbilledPorts: unbilledPorts.length,
+      downActiveClients: downActiveClients.length,
+      opticWarnings: opticWarnings.length,
+      errorPorts: errorPorts.length,
+      recentEvents: trapFeed.totalCount
+    },
+    offlineSwitches: offlineSwitches,
+    unbilledPorts: unbilledPorts.slice(0, 120),
+    downActiveClients: downActiveClients.slice(0, 120),
+    opticWarnings: opticWarnings.slice(0, 100),
+    errorPorts: errorPorts.slice(0, 100),
+    recentEvents: trapFeed.traps || []
+  };
 }

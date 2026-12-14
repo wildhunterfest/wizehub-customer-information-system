@@ -201,6 +201,7 @@ function apiSaveSwitch(sessionToken, payload) {
         existing.LAST_TRAP_AT = "";
         existing.LAST_TRAP_TYPE = "";
         existing.LAST_TRAP_SUMMARY = "";
+        existing.SNMP_TELEMETRY_JSON = "{}";
       }
       existing.SUPPORTS_HYBRID = supportsHybrid;
       existing.STATUS = status;
@@ -258,7 +259,8 @@ function apiSaveSwitch(sessionToken, payload) {
         LAST_TRAP_AT: "",
         LAST_TRAP_TYPE: "",
         LAST_TRAP_SUMMARY: "",
-        SNMP_IFINDEX_MAP_JSON: "{}"
+        SNMP_IFINDEX_MAP_JSON: "{}",
+        SNMP_TELEMETRY_JSON: "{}"
       };
       appendObject_(DB.SWITCH, createdSw);
       logAction_(auth.actor, "CREATE", "MASTER_SWITCH", newId, "Menambahkan Switch " + hostname + " di Rack " + rack.RACK_NAME);

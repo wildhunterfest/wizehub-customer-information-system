@@ -3656,6 +3656,85 @@ function runTests() {
   lagPorts = lagInv.ports.filter(p => p.SWITCH_ID === lagSw.switchId);
   assert.strictEqual(lagPorts.find(p => p.PORT_NAME === 'Ethernet2/1').BONDING_GROUP, '', 'Removed bonding member must clear stale BONDING_GROUP when hasLagTelemetry is true');
 
+  // 25l. Full NOC Telemetry (Traffic, Optics DDM, CRC, LLDP Auto-Uplink, Health), Port/SNMP Down Logging to Notification Center & SNMP Audit
+  const nocSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, hostname: 'SW-NOC-AUDIT-01', vendor: 'Huawei', model: 'CE6881-48S6CQ',
+    managementIp: '198.51.100.230', snmpCommunity: 'noc-ro', status: 'Active'
+  });
+  const nocP1 = snmpBox.apiSavePort(snmpTok, { switchId: nocSw.switchId, portName: '10GE1/0/1', portType: '10G SFP+', operationalStatus: 'Up', portRole: 'Client' });
+  const nocP2 = snmpBox.apiSavePort(snmpTok, { switchId: nocSw.switchId, portName: '10GE1/0/2', portType: '10G SFP+', operationalStatus: 'Up', portRole: 'Client' });
+  const nocP3 = snmpBox.apiSavePort(snmpTok, { switchId: nocSw.switchId, portName: '100GE1/0/1', portType: '100G QSFP28', operationalStatus: 'Up', portRole: 'Client' });
+  const nocCust = snmpBox.apiAddCustomer(snmpTok, { customerName: 'PT NOC Alert Client', customerType: 'Local Loop', phone: '081100220033', city: 'Bandung' });
+  snmpBox.apiAddInterconnection(snmpTok, {
+    customerId: nocCust.customerId, dataCenterId: 'DC-ALPHA', rackId: snmpRack.rackId, switchId: nocSw.switchId, portId: nocP1.portId,
+    vlanMode: 'Access', vlanId: '2815', connectionStatus: 'Active'
+  });
+
+  // Initial healthy poll with telemetry, LLDP neighbor on 100GE1/0/1, unbilled traffic on 10GE1/0/2, critical optic on 10GE1/0/1
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: nocSw.switchId, sourceIp: '198.51.100.230', community: 'noc-ro', sysName: 'SW-NOC-AUDIT-01',
+    polledTier: 'full',
+    telemetry: { uptimeSeconds: 86400, cpuPct: 24, memPct: 48, tempC: 41 },
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', ifType: 6, operStatus: 'Up', speedMbps: 10000, inBps: 1500000000, outBps: 900000000, rxDbm: -27.2, txDbm: -3.1, inErr: 120, outErr: 5, errDelta: 65, macCount: 3 },
+      { ifIndex: '2', portName: '10GE1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000, inBps: 500000000, outBps: 250000000, macCount: 8, ifAlias: 'UNBILLED-CLIENT-X' },
+      { ifIndex: '101', portName: '100GE1/0/1', ifType: 6, operStatus: 'Up', speedMbps: 100000, lldpNeighbor: 'SW-CORE-JKT (100GE1/0/2)' }
+    ], vlans: []
+  }, 'SecretHook42!');
+
+  const nocInv1 = snmpBox.apiGetInventoryOverview(snmpTok);
+  const nocSwObj = nocInv1.switches.find(s => s.SWITCH_ID === nocSw.switchId);
+  assert.strictEqual(nocSwObj.SNMP_TELEMETRY.cpuPct, 24);
+  assert.strictEqual(nocSwObj.SNMP_TELEMETRY.tempC, 41);
+  const nocPort3 = nocInv1.ports.find(p => p.PORT_ID === nocP3.portId);
+  assert.strictEqual(nocPort3.PORT_ROLE, 'Uplink', 'LLDP neighbor on unoccupied port must auto-promote port to Uplink');
+  assert.ok(nocPort3.UPLINK_TARGET.includes('SW-CORE-JKT'), 'LLDP neighbor must populate UPLINK_TARGET');
+
+  // Next poll: customer port 10GE1/0/1 goes DOWN + switch reboot (uptime drops 86400 -> 120) -> must log & push Notification Center with Customer Name!
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: nocSw.switchId, sourceIp: '198.51.100.230', community: 'noc-ro', sysName: 'SW-NOC-AUDIT-01',
+    polledTier: 'fast',
+    telemetry: { uptimeSeconds: 120 },
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', ifType: 6, operStatus: 'Down', speedMbps: 0 },
+      { ifIndex: '2', portName: '10GE1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000 }
+    ], vlans: []
+  }, 'SecretHook42!');
+
+  // SNMP goes Disconnected -> logs snmpDown & notifies ONCE (second timeout must NOT duplicate notification!)
+  snmpBox.recordSnmpPollFailureInternal_('SNMP_POLLER', nocSw.switchId, 'SNMP v2c timeout ke 198.51.100.230:161 (4000ms)');
+  const ntfsAfterSnmpDown1 = snmpBox.apiGetNotifications(snmpTok, false);
+  const snmpDownNtfs1 = ntfsAfterSnmpDown1.filter(n => n.TITLE.includes('SNMP Putus: SW-NOC-AUDIT-01'));
+  assert.strictEqual(snmpDownNtfs1.length, 1, 'SNMP Disconnected transition must push 1 Notification Center alert');
+  snmpBox.recordSnmpPollFailureInternal_('SNMP_POLLER', nocSw.switchId, 'SNMP v2c timeout ke 198.51.100.230:161 (4000ms)');
+  const snmpDownNtfs2 = snmpBox.apiGetNotifications(snmpTok, false).filter(n => n.TITLE.includes('SNMP Putus: SW-NOC-AUDIT-01'));
+  assert.strictEqual(snmpDownNtfs2.length, 1, 'Repeated SNMP timeout must NOT spam duplicate notifications');
+
+  assert.ok(ntfsAfterSnmpDown1.some(n => n.TITLE.includes('Port Mati: SW-NOC-AUDIT-01 (10GE1/0/1)') && n.MESSAGE.includes('PT NOC Alert Client') && n.TARGET_RECORD_ID === nocCust.customerId), 'Port Down alert must include affected Customer Name and target customerId');
+  assert.ok(ntfsAfterSnmpDown1.some(n => n.TITLE.includes('Switch Reboot: SW-NOC-AUDIT-01')), 'Uptime drop must alert Switch Reboot in Notification Center');
+  assert.ok(ntfsAfterSnmpDown1.some(n => n.TITLE.includes('Optik Kritis: SW-NOC-AUDIT-01 (10GE1/0/1)')), 'Critical Rx -27.2 dBm must alert in Notification Center');
+  assert.ok(ntfsAfterSnmpDown1.some(n => n.TITLE.includes('Error/CRC Port: SW-NOC-AUDIT-01 (10GE1/0/1)')), 'CRC error spike must alert in Notification Center');
+
+  // Verify SNMP recovery logs snmpUp & audit returns unbilled port + down client + optic + errors + recentEvents
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: nocSw.switchId, sourceIp: '198.51.100.230', community: 'noc-ro', sysName: 'SW-NOC-AUDIT-01',
+    polledTier: 'fast',
+    telemetry: { uptimeSeconds: 240 },
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', ifType: 6, operStatus: 'Down', speedMbps: 0 },
+      { ifIndex: '2', portName: '10GE1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000 }
+    ], vlans: []
+  }, 'SecretHook42!');
+  const ntfsAfterRec = snmpBox.apiGetNotifications(snmpTok, false);
+  assert.ok(ntfsAfterRec.some(n => n.TITLE.includes('SNMP Pulih: SW-NOC-AUDIT-01')), 'SNMP recovery must alert SNMP Pulih in Notification Center');
+
+  const snmpAuditRes = snmpBox.apiGetSnmpInventoryAudit(snmpTok, { switchId: nocSw.switchId });
+  assert.ok(snmpAuditRes.unbilledPorts.some(p => p.portId === nocP2.portId), 'Audit must flag Up unoccupied client port 10GE1/0/2 as unbilled');
+  assert.ok(snmpAuditRes.downActiveClients.some(p => p.portId === nocP1.portId && p.primaryCustomerId === nocCust.customerId), 'Audit must flag Active customer port 10GE1/0/1 that is Down');
+  assert.ok(snmpAuditRes.opticWarnings.some(p => p.portId === nocP1.portId && p.opticStatus === 'crit'), 'Audit must list critical optic Rx port');
+  assert.ok(snmpAuditRes.errorPorts.some(p => p.portId === nocP1.portId), 'Audit must list high-error port');
+  assert.ok(snmpAuditRes.recentEvents.some(e => e.TRAP_TYPE === 'snmpDown') && snmpAuditRes.recentEvents.some(e => e.TRAP_TYPE === 'linkDown') && snmpAuditRes.recentEvents.some(e => e.TRAP_TYPE === 'snmpUp'), 'Recent events log must contain snmpDown, linkDown, and snmpUp');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 
