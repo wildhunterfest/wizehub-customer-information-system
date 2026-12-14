@@ -565,10 +565,25 @@ function detectSwitchVendorAndModelFromSnmp_(payload) {
   };
 }
 
-function inferSnmpPortTypeRate_(speedMbps, portName, currentType, ifType, hwSpec) {
+function inferSnmpPortTypeRate_(speedMbps, portName, currentType, ifType, hwSpec, operStatus) {
   var mbps = Number(speedMbps) || 0;
   var name = clean_(portName);
+  var isLinkUp = normalizeSnmpOperStatus_(operStatus) === "Up";
   if (Number(ifType) === 161 || isBondingPortName_(name)) return "LAG / Bonding";
+
+  // Hardware cage speed declared directly in interface name (e.g. Huawei 100GE1/0/1, 10GE1/0/1; Ruijie Fo0/1; Cisco Hu1/0/1)
+  var cageRate = "";
+  if (/^(?:Hu|HundredGig|100GE)/i.test(name)) cageRate = "100G QSFP28";
+  else if (/^(?:Fo|FortyGig|40GE)/i.test(name)) cageRate = "40G QSFP+";
+  else if (/^(?:TF|TwentyFiveGig|25GE)/i.test(name)) cageRate = "25G SFP28";
+  else if (/^(?:Te|TenGig|XG|XGE|10GE|xe-|sfp-sfpplus)/i.test(name)) cageRate = "10G SFP+";
+  else if (/^et-/i.test(name)) cageRate = (hwSpec && hwSpec.portType) ? hwSpec.portType : "100G QSFP28";
+  else if (/^(?:Gi|Gig|ge-|GE|sfp)/i.test(name)) cageRate = "1G SFP";
+  else if (/^(?:Fa|Fast|ether)/i.test(name)) cageRate = "1G Copper";
+
+  // When a port is Down (unplugged), trust its native hardware cage rate rather than vendor idle speed defaults (e.g., Huawei 10GE reporting 1G or 100GE reporting 40G when Down)
+  if (!isLinkUp && cageRate) return cageRate;
+
   if (mbps >= 100000) return "100G QSFP28";
   if (mbps >= 40000) return "40G QSFP+";
   if (mbps >= 25000) return "25G SFP28";
@@ -578,15 +593,14 @@ function inferSnmpPortTypeRate_(speedMbps, portName, currentType, ifType, hwSpec
     return "1G SFP";
   }
   if (mbps > 0 && mbps < 1000) return "1G Copper";
+  return cageRate || clean_(currentType) || (hwSpec && hwSpec.portType) || "1G SFP";
+}
 
-  // Infer from interface name when link is Down (ifHighSpeed / ifSpeed may report 0)
-  if (/^(?:Hu|HundredGig|100GE|et-)/i.test(name)) return /et-/i.test(name) ? (hwSpec && hwSpec.portType ? hwSpec.portType : "100G QSFP28") : "100G QSFP28";
-  if (/^(?:Fo|FortyGig|40GE)/i.test(name)) return "40G QSFP+";
-  if (/^(?:TF|TwentyFiveGig|25GE)/i.test(name)) return "25G SFP28";
-  if (/^(?:Te|TenGig|XG|XGE|10GE|xe-|sfp-sfpplus)/i.test(name)) return "10G SFP+";
-  if (/^(?:Gi|Gig|ge-|GE|sfp)/i.test(name)) return "1G SFP";
-  if (/^(?:Fa|Fast|ether)/i.test(name)) return "1G Copper";
-  return clean_(currentType) || (hwSpec && hwSpec.portType) || "1G SFP";
+function isDefaultAutoVlanName_(vid, vName) {
+  var idStr = String(parseInt(clean_(vid), 10) || clean_(vid));
+  var nm = clean_(vName);
+  if (!nm) return true;
+  return new RegExp("^VLAN\\s*0*" + idStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i").test(nm);
 }
 
 function normalizeSnmpOperStatus_(raw) {
@@ -670,19 +684,20 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
 
   var updatedPorts = 0;
   var createdPorts = 0;
+  var prunedPorts = 0;
   var statusChanges = [];
   var upCount = 0;
   var downCount = 0;
   var newPortsBatch = [];
   var allPortsForId = null;
+  var seenPortIds = {};
+  var manageablePolledCount = 0;
 
   polledPorts.forEach(function(item) {
     if (!item || typeof item !== "object") return;
     var pName = clean_(item.portName || item.ifName || item.ifDescr);
     var ifIdx = clean_(item.ifIndex);
     var oper = normalizeSnmpOperStatus_(item.operStatus);
-    if (oper === "Up") upCount++;
-    else if (oper === "Down") downCount++;
 
     var matched = resolvePortForSnmpTrap_(sw, swPorts, {
       portId: item.portId,
@@ -690,10 +705,16 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       portName: pName
     });
 
+    var manageable = !!matched || (!!pName && isManageableSnmpInterfaceName_(pName));
+    if (!manageable) return;
+    manageablePolledCount++;
+    if (oper === "Up") upCount++;
+    else if (oper === "Down") downCount++;
+
     var speedMbps = Number(item.speedMbps || 0);
     var ifType = Number(item.ifType || 0);
     var isBond = ifType === 161 || isBondingPortName_(pName);
-    var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "", ifType, detectedHwSpec);
+    var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "", ifType, detectedHwSpec, oper);
     var aliasText = clean_(item.ifAlias);
     var vlanModeHint = clean_(item.vlanMode);
     var rawVlanTag = clean_(item.vlanSummary || item.allowedVlans || (item.pvid ? ("VLAN " + item.pvid) : ""));
@@ -706,6 +727,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     var isLikelyUplink = /uplink|trunk|core|peer|transit|backbone|metro|ptp|\bix\b|to[\s_-]+(?:sw|rtr|core|pop|dc)/i.test(aliasText);
 
     if (matched) {
+      seenPortIds[clean_(matched.PORT_ID)] = true;
       var changed = false;
       var prevOp = clean_(matched.OPERATIONAL_STATUS);
       if (autoUpdateEnabled && oper && prevOp !== oper) {
@@ -718,7 +740,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
           to: oper
         });
       }
-      if (rateLabel && clean_(matched.PORT_TYPE) !== rateLabel && (speedMbps > 0 || isBond || !clean_(matched.PORT_TYPE))) {
+      if (rateLabel && clean_(matched.PORT_TYPE) !== rateLabel && (speedMbps > 0 || isBond || !clean_(matched.PORT_TYPE) || oper === "Down")) {
         if (!isBondingPortRow_(matched) || rateLabel === "LAG / Bonding") {
           matched.PORT_TYPE = rateLabel;
           changed = true;
@@ -757,6 +779,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     } else if (pName && isManageableSnmpInterfaceName_(pName)) {
       if (!allPortsForId) allPortsForId = readObjects_(DB.PORT, true).concat(newPortsBatch);
       var newPortId = generateSequentialId_("PRT", allPortsForId, "PORT_ID", 5);
+      seenPortIds[newPortId] = true;
       var noteVal = aliasText || "";
       if (vlanHint && (!noteVal || noteVal.toLowerCase().indexOf("vlan") === -1)) {
         noteVal = noteVal ? (noteVal + " · " + vlanHint) : vlanHint;
@@ -784,7 +807,27 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   if (newPortsBatch.length) {
     appendObjectsBatch_(DB.PORT, newPortsBatch);
   }
-  if (updatedPorts > 0 || newPortsBatch.length > 0) {
+
+  // On a full SNMP walk (>= 12 manageable ports), prune un-polled empty placeholder ports (e.g., fake 100GE1/0/49..54 when real hardware has 100GE1/0/1..6)
+  if (manageablePolledCount >= 12) {
+    var activeConnPortIds = {};
+    readObjects_(DB.CONNECTIONS).forEach(function(c) {
+      if (!isTrue_(c.IS_DELETED) && clean_(c.PORT_ID)) activeConnPortIds[clean_(c.PORT_ID)] = true;
+    });
+    var staleIds = {};
+    swPorts.forEach(function(p) {
+      var pid = clean_(p.PORT_ID);
+      if (!pid || seenPortIds[pid] || activeConnPortIds[pid]) return;
+      if (isBondingPortRow_(p) || clean_(p.UPLINK_TARGET) || clean_(p.NOTES)) return;
+      staleIds[pid] = true;
+    });
+    if (Object.keys(staleIds).length > 0) {
+      prunedPorts = deleteRowsPermanentByPredicate_(DB.PORT, function(r) {
+        return clean_(r.SWITCH_ID) === clean_(sw.SWITCH_ID) && !!staleIds[clean_(r.PORT_ID)];
+      });
+    }
+  }
+  if (updatedPorts > 0 || newPortsBatch.length > 0 || prunedPorts > 0) {
     invalidateSheetCache_(DB.PORT);
   }
 
@@ -793,17 +836,20 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   var swVlans = allVlans.filter(function(v) { return clean_(v.SWITCH_ID) === clean_(sw.SWITCH_ID); });
   var newVlansBatch = [];
   var updatedVlans = 0;
+  var prunedVlans = 0;
+  var polledVlanIdSet = {};
 
   polledVlans.forEach(function(vItem) {
     if (!vItem || typeof vItem !== "object") return;
     var vid = clean_(vItem.vlanId || vItem.id);
     if (!vid || vid === "1") return;
+    polledVlanIdSet[String(parseInt(vid, 10) || vid)] = true;
     var vName = clean_(vItem.vlanName || vItem.name) || ("VLAN " + vid);
     var vMode = clean_(vItem.modeAllowed || vItem.mode) || "Trunk";
     var existingV = swVlans.find(function(x) { return clean_(x.VLAN_ID) === vid; });
     if (existingV) {
       var curVName = clean_(existingV.VLAN_NAME);
-      if (vName && (!curVName || curVName === ("VLAN " + vid)) && curVName !== vName && existingV._row) {
+      if (vName && (!curVName || isDefaultAutoVlanName_(vid, curVName)) && curVName !== vName && existingV._row) {
         existingV.VLAN_NAME = vName;
         writeObject_(DB.VLAN, existingV._row, existingV);
         updatedVlans++;
@@ -826,11 +872,26 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   if (newVlansBatch.length) {
     appendObjectsBatch_(DB.VLAN, newVlansBatch);
   }
-  if (updatedVlans > 0 || newVlansBatch.length > 0) {
+  if (isTrue_(payload.pruneUnusedDefaultVlans) && Object.keys(polledVlanIdSet).length > 0) {
+    var usedConnVlans = {};
+    readObjects_(DB.CONNECTIONS).forEach(function(c) {
+      if (isTrue_(c.IS_DELETED) || clean_(c.SWITCH_ID) !== clean_(sw.SWITCH_ID)) return;
+      [clean_(c.VLAN_ID), clean_(c.ALLOWED_VLANS), clean_(c.S_VLAN), clean_(c.C_VLAN)].join(",").split(/[^0-9]+/).forEach(function(tok) {
+        if (tok) usedConnVlans[String(parseInt(tok, 10) || tok)] = true;
+      });
+    });
+    prunedVlans = deleteRowsPermanentByPredicate_(DB.VLAN, function(r) {
+      if (clean_(r.SWITCH_ID) !== clean_(sw.SWITCH_ID)) return false;
+      var k = String(parseInt(clean_(r.VLAN_ID), 10) || clean_(r.VLAN_ID));
+      if (!k || polledVlanIdSet[k] || usedConnVlans[k]) return false;
+      return isDefaultAutoVlanName_(k, r.VLAN_NAME);
+    });
+  }
+  if (updatedVlans > 0 || newVlansBatch.length > 0 || prunedVlans > 0) {
     invalidateSheetCache_(DB.VLAN);
   }
 
-  var totalPolled = polledPorts.length;
+  var totalPolled = manageablePolledCount;
   var summaryText = (totalPolled > 0)
     ? (upCount + " Up · " + downCount + " Down" + (polledVlans.length ? (" · " + polledVlans.length + " VLAN") : ""))
     : ("SNMP reachable (" + clean_(payload.sysName || sw.HOSTNAME) + ")");

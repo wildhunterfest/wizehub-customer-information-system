@@ -3389,6 +3389,60 @@ function runTests() {
   assert.strictEqual(ztLag.IS_BONDING, true);
   assert.strictEqual(ztLag.PORT_TYPE, 'LAG / Bonding');
 
+  // 25h. Huawei CE6881-48S6CQ full walk: Down 100GE reporting 40G stays 100G QSFP28, stale placeholders pruned, empty default VLANs pruned, SNMP-live Up port renders slot-up
+  const ceSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA',
+    rackId: snmpRack.rackId,
+    hostname: 'SW-CE6881-DEMO',
+    vendor: 'Huawei',
+    model: 'CE6881-48S6CQ',
+    managementIp: '198.51.100.186',
+    snmpCommunity: 'ce-ro',
+    initialPortCount: 2,
+    portPrefix: '100GE1/0/',
+    startNumber: 49,
+    status: 'Active'
+  });
+  // Seed a stale default VLAN 0002 & an active named VLAN 2815
+  snmpBox.apiSaveVlanPolicy(snmpTok, { switchId: ceSw.switchId, vlanId: 2, vlanName: 'VLAN 0002', modeAllowed: 'Trunk', status: 'Active' });
+  snmpBox.apiSaveVlanPolicy(snmpTok, { switchId: ceSw.switchId, vlanId: 2815, vlanName: 'CUST-TASIK', modeAllowed: 'Access', status: 'Active' });
+
+  const cePortsSnap = [];
+  for (let i = 1; i <= 12; i++) {
+    cePortsSnap.push({ ifIndex: String(i), portName: '10GE1/0/' + i, ifType: 6, operStatus: i <= 4 ? 'Up' : 'Down', speedMbps: i <= 4 ? 10000 : 1000 });
+  }
+  for (let i = 1; i <= 6; i++) {
+    cePortsSnap.push({ ifIndex: String(100 + i), portName: '100GE1/0/' + i, ifType: 6, operStatus: (i === 1 || i === 4) ? 'Up' : 'Down', speedMbps: (i === 1 || i === 4) ? 100000 : 40000 });
+  }
+  cePortsSnap.push({ ifIndex: '999', portName: 'NULL0', ifType: 1, operStatus: 'Up', speedMbps: 0 });
+
+  const cePoll = snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: ceSw.switchId,
+    sourceIp: '198.51.100.186',
+    community: 'ce-ro',
+    sysName: 'SW-CE6881-DEMO',
+    pruneUnusedDefaultVlans: true,
+    ports: cePortsSnap,
+    vlans: [{ vlanId: '2815', vlanName: 'CUST-TASIK', modeAllowed: 'Access' }]
+  }, 'SecretHook42!');
+  assert.strictEqual(cePoll.upCount, 6); // 4x 10GE + 2x 100GE (excludes NULL0)
+  assert.strictEqual(cePoll.downCount, 12);
+
+  const ceInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  const ceSwObj = ceInv.switches.find(s => s.SWITCH_ID === ceSw.switchId);
+  const cePortsNow = ceInv.ports.filter(p => p.SWITCH_ID === ceSw.switchId && !p.IS_BONDING);
+  assert.strictEqual(cePortsNow.length, 18, 'Stale placeholder 100GE1/0/49..50 must be pruned cleanly');
+  assert.ok(!cePortsNow.some(p => p.PORT_TYPE === '40G QSFP+'), 'Down 100GE cages reporting 40000 Mbps must stay 100G QSFP28');
+  assert.ok(!cePortsNow.some(p => p.PORT_TYPE === '1G SFP'), 'Down 10GE cages reporting 1000 Mbps must stay 10G SFP+');
+  const ceVlansNow = ceInv.vlans.filter(v => v.SWITCH_ID === ceSw.switchId);
+  assert.strictEqual(ceVlansNow.some(v => String(v.VLAN_ID) === '2'), false, 'Unused default Huawei VLAN 0002 must be pruned');
+  assert.strictEqual(ceVlansNow.some(v => String(v.VLAN_ID) === '2815'), true, 'Active VLAN 2815 must remain');
+
+  // Verify frontend renders SNMP-live Up 100GE1/0/1 (even without IS_OCCUPIED) as green slot-up inside .sw-uplink-group
+  const cePanelHtml = renderPortsPanelFn(ceSwObj, cePortsNow, { mode: 'inventory' });
+  assert.ok(cePanelHtml.includes('sw-uplink-group') && cePanelHtml.includes('100G QSFP28 (100GE1/0/)'), '100GE ports must group cleanly in right high-speed section');
+  assert.ok(/data-port-state="up"[^>]*data-port-search="100ge1\/0\/1\b[^>]*class="sw-slot slot-up\b/.test(cePanelHtml), 'SNMP-live Up 100GE1/0/1 must render green slot-up even when IS_OCCUPIED is false');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

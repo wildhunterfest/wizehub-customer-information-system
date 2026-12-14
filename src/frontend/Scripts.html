@@ -2683,6 +2683,7 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
     const swId = String((opts && opts.switchId) || (ports[0] && ports[0].SWITCH_ID) || '');
     const statusFilter = String((opts && opts.statusFilter) || 'all');
     const qLower = String((opts && opts.query) || '').trim().toLowerCase();
+    const isSnmpLive = !!(opts && opts.isSnmpLive);
     const vlanNameMap = {};
     (Array.isArray(opts && opts.swVlans) ? opts.swVlans : []).forEach(v => {
       if (v && v.VLAN_ID != null) vlanNameMap[String(v.VLAN_ID)] = String(v.VLAN_NAME || '').trim();
@@ -2691,7 +2692,10 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
     const rowsHtml = ports.map(p => {
       const isUplink = p.PORT_ROLE === 'Uplink';
       const isDown = isPortDownStatus(p.OPERATIONAL_STATUS);
-      const pState = isDown ? 'down' : (p.IS_OCCUPIED ? 'up' : 'empty');
+      const isDownAlert = isSnmpLive ? (isDown && (!!p.IS_OCCUPIED || isUplink)) : isDown;
+      const pState = isSnmpLive
+        ? (!isDown ? 'up' : (isDownAlert ? 'down' : 'empty'))
+        : (isDown ? 'down' : (p.IS_OCCUPIED ? 'up' : 'empty'));
       const pRole = isUplink ? 'uplink' : 'client';
       const vlans = extractPortVlanDisplay(p);
       const searchHay = [
@@ -3264,8 +3268,10 @@ function buildPortJackSvg(posType, isUplink) {
 function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   const isDown = isPortDownStatus(p.OPERATIONAL_STATUS);
   const isUplink = p.PORT_ROLE === 'Uplink';
-  const isUp = !isDown && !!p.IS_OCCUPIED;
-  const slotCls = isDown ? 'slot-down' : (isUp ? 'slot-up' : 'slot-empty');
+  const isSnmpLive = !!(opts && opts.isSnmpLive);
+  const isUp = isSnmpLive ? !isDown : (!isDown && !!p.IS_OCCUPIED);
+  const isDownAlert = isSnmpLive ? (isDown && (!!p.IS_OCCUPIED || isUplink)) : isDown;
+  const slotCls = isDownAlert ? 'slot-down' : (isUp ? 'slot-up' : 'slot-empty');
   const selCls = (opts.selectedPortId && opts.selectedPortId === p.PORT_ID) ? ' slot-selected' : '';
   const numText = escapeHtml(getChassisPortNumber(p.PORT_NAME, idx));
   const jackSvg = buildPortJackSvg(posType, isUplink);
@@ -3276,8 +3282,8 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
     : `${jackSvg}<span class="sw-slot-num">${numText}</span>`;
 
   const statusText = isDown
-    ? `Status: Down (${p.OPERATIONAL_STATUS})`
-    : (isUp ? `Status: Up / Terisi (${p.CONNECTED_SUMMARY || p.ASSIGNMENT_STATUS})` : 'Status: Up / Kosong (Available)');
+    ? (isDownAlert ? `Status: Down (${p.OPERATIONAL_STATUS})` : 'Status: Down (Tidak Terhubung / Kosong)')
+    : (p.IS_OCCUPIED ? `Status: Up / Terisi (${p.CONNECTED_SUMMARY || p.ASSIGNMENT_STATUS})` : (isSnmpLive ? 'Status: Up (Link Aktif)' : 'Status: Up / Kosong (Available)'));
   const portVlans = extractPortVlanDisplay(p);
   const tooltipParts = [
     `${p.PORT_NAME} · Rate: ${p.PORT_TYPE || '-'}`,
@@ -3294,7 +3300,7 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
     ? (!isPickerDisabled ? `onclick="pickPortInForm('${escapeHtml(opts.pickerPrefix || 'c')}', '${escapeHtml(p.PORT_ID)}')"` : '')
     : (canManage ? `onclick="openMasterPortModal('${escapeHtml(p.PORT_ID)}')"` : '');
 
-  const pState = isDown ? 'down' : (isUp ? 'up' : 'empty');
+  const pState = isDownAlert ? 'down' : (isUp ? 'up' : 'empty');
   const pRole = isUplink ? 'uplink' : 'client';
   const searchHay = [
     p.PORT_NAME, p.PORT_TYPE, p.BONDING_GROUP, p.CONNECTED_SUMMARY, p.UPLINK_TARGET, p.NOTES,
@@ -3378,14 +3384,19 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const allSwPorts = swPorts || [];
   const ports = allSwPorts.filter(p => !isBondingPortClient(p));
   const total = ports.length;
-  const upCnt = ports.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS) && p.IS_OCCUPIED).length;
-  const downCnt = ports.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS)).length;
-  const emptyCnt = ports.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS) && !p.IS_OCCUPIED).length;
+  const isSnmpLive = (sw && sw.SNMP_HEALTH && sw.SNMP_HEALTH.state === 'connected') || String((sw && sw.LAST_TRAP_TYPE) || '') === 'SNMP Poll';
+  const upCnt = isSnmpLive
+    ? ports.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS)).length
+    : ports.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS) && p.IS_OCCUPIED).length;
+  const downCnt = isSnmpLive
+    ? ports.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS) && (p.IS_OCCUPIED || p.PORT_ROLE === 'Uplink')).length
+    : ports.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS)).length;
+  const emptyCnt = Math.max(0, total - upCnt - downCnt);
   const uplinkCnt = ports.filter(p => p.PORT_ROLE === 'Uplink').length;
   const viewMode = opts.compact ? 'graphic' : ((state.switchPortViewMode && state.switchPortViewMode[sw.SWITCH_ID]) || 'graphic');
   const statusFilter = (state.switchPortStatusFilter && state.switchPortStatusFilter[sw.SWITCH_ID]) || 'all';
   const portQuery = (state.switchPortQuery && state.switchPortQuery[sw.SWITCH_ID]) || '';
-  const slotOpts = Object.assign({}, opts, { statusFilter, query: portQuery });
+  const slotOpts = Object.assign({}, opts, { statusFilter, query: portQuery, isSnmpLive });
   const canManage = !!state.permissions['master:manage'];
   const detectedSpec = sw.DETECTED_PORT_SPEC || detectSwitchHardwareSpec(sw.VENDOR, sw.MODEL, sw.HOSTNAME);
   const bondingSpec = (sw.BONDING_SPEC && sw.BONDING_SPEC.prefix)
@@ -3458,6 +3469,7 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const nmsTableHtml = (!opts.compact && (viewMode === 'table' || viewMode === 'both'))
     ? `<div class="sw-nms-table-wrap">${renderPortsDetailTableHtml(allSwPorts, null, false, {
         nmsMode: true,
+        isSnmpLive,
         switchId: sw.SWITCH_ID,
         statusFilter,
         query: portQuery,
@@ -3470,17 +3482,23 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
     return `${headerHtml}${filterBarHtml}${nmsTableHtml}${bondingStripHtml}`;
   }
 
-  // Group trailing secondary-rate / high-speed ports (e.g. Ruijie Fo0/ 40G QSFP+, Huawei 40G/100G, Arista 2x 10G SFP+) cleanly on the right
-  let trailingRateCnt = 0;
-  if (ports.length >= 6) {
+  // Separate high-speed QSFP/QSFP28 cages (e.g., Huawei 100GE1/0/1..6, Ruijie Fo0/1..6, Arista 40G/100G) cleanly on the right
+  const isHighSpeedCage = p => /^(?:100GE|40GE|Hu|HundredGig|Fo|FortyGig)/i.test(String(p.PORT_NAME || '')) || /(?:40G|100G)/i.test(String(p.PORT_TYPE || ''));
+  const highSpeedPorts = ports.filter(isHighSpeedCage);
+  const nonHighSpeedPorts = ports.filter(p => !isHighSpeedCage(p));
+  let mainPorts = ports;
+  let trailingPorts = [];
+  if (highSpeedPorts.length >= 1 && highSpeedPorts.length <= 12 && nonHighSpeedPorts.length >= 4) {
+    mainPorts = nonHighSpeedPorts;
+    trailingPorts = highSpeedPorts;
+  } else if (ports.length >= 6) {
     const lastRate = ports[ports.length - 1].PORT_TYPE;
     const prevDifferentIdx = ports.slice().reverse().findIndex(p => p.PORT_TYPE !== lastRate);
     if (prevDifferentIdx >= 1 && prevDifferentIdx <= 8 && (ports.length - prevDifferentIdx) >= 4) {
-      trailingRateCnt = prevDifferentIdx;
+      mainPorts = ports.slice(0, ports.length - prevDifferentIdx);
+      trailingPorts = ports.slice(ports.length - prevDifferentIdx);
     }
   }
-  const mainPorts = trailingRateCnt ? ports.slice(0, ports.length - trailingRateCnt) : ports;
-  const trailingPorts = trailingRateCnt ? ports.slice(ports.length - trailingRateCnt) : [];
 
   const banksHtml = [];
   for (let i = 0; i < mainPorts.length; i += 12) {
@@ -3489,12 +3507,13 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
     banksHtml.push(`<div class="sw-group">${slots}</div>`);
   }
 
-  const trailingPrefixTag = trailingPorts.length && /^(Fo|Hu|TF|Te)\d/i.test(String(trailingPorts[0].PORT_NAME || ''))
-    ? ' (' + String(trailingPorts[0].PORT_NAME).match(/^([A-Za-z]+\d+\/)/)[1] + ')'
-    : '';
+  const trailingPrefMatch = trailingPorts.length
+    ? String(trailingPorts[0].PORT_NAME || '').match(/^((?:100GE|40GE|25GE|10GE|Fo|Hu|TF|Te)\d+\/(?:\d+\/)?)/i)
+    : null;
+  const trailingPrefixTag = trailingPrefMatch ? ' (' + trailingPrefMatch[1] + ')' : '';
   const trailingHtml = trailingPorts.length
     ? `<div class="sw-uplink-group">
-         <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml((trailingPorts[0].PORT_TYPE || 'SFP+') + trailingPrefixTag)}</span>
+         <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml((trailingPorts[0].PORT_TYPE || 'QSFP') + trailingPrefixTag)}</span>
          <div class="sw-uplink-slots">${trailingPorts.map((p, idx) => renderChassisPortSlotHtml(p, mainPorts.length + idx, slotOpts, 'uplink', lagMetaMap)).join('')}</div>
        </div>`
     : '';
@@ -3790,15 +3809,20 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
               const swPorts = ports.filter(p => p.SWITCH_ID === sw.SWITCH_ID);
               const swPhys = swPorts.filter(p => !p.IS_BONDING);
               const swVlans = vlans.filter(v => v.SWITCH_ID === sw.SWITCH_ID);
-              const upCnt = swPhys.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS) && p.IS_OCCUPIED).length;
-              const downCnt = swPhys.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS)).length;
+              const snmpH = sw.SNMP_HEALTH || null;
+              const isSnmpLive = (snmpH && snmpH.state === 'connected') || String(sw.LAST_TRAP_TYPE || '') === 'SNMP Poll';
+              const upCnt = isSnmpLive
+                ? swPhys.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS)).length
+                : swPhys.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS) && p.IS_OCCUPIED).length;
+              const downCnt = isSnmpLive
+                ? swPhys.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS) && (p.IS_OCCUPIED || p.PORT_ROLE === 'Uplink')).length
+                : swPhys.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS)).length;
               const emptyCnt = Math.max(0, swPhys.length - upCnt - downCnt);
               const lagNames = new Set();
               swPorts.forEach(p => { if (p.BONDING_GROUP) lagNames.add(p.BONDING_GROUP); });
               const lagPref = (sw.BONDING_SPEC && sw.BONDING_SPEC.prefix) || 'LAG';
               const swDefaultOpen = !!sw._autoOpen;
               const isSwExpanded = expSwMap[sw.SWITCH_ID] !== undefined ? !!expSwMap[sw.SWITCH_ID] : swDefaultOpen;
-              const snmpH = sw.SNMP_HEALTH || null;
               const hasSnmpComm = !!String(sw.SNMP_COMMUNITY || '').trim();
               const snmpEnabled = sw.SNMP_ENABLED === undefined || sw.SNMP_ENABLED === '' ? hasSnmpComm : isTruthy(sw.SNMP_ENABLED);
               const snmpActive = snmpH ? !!snmpH.active : (hasSnmpComm && snmpEnabled && !!String(sw.MANAGEMENT_IP || '').trim());
