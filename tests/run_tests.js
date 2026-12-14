@@ -3299,6 +3299,46 @@ function runTests() {
   const nmsVlans = nmsInv.vlans.filter(v => v.SWITCH_ID === nmsSw.switchId);
   assert.ok(nmsVlans.some(v => String(v.VLAN_ID) === '3010' && /^VLP-/.test(v.VLAN_POLICY_ID)));
 
+  // 25f. SNMP Health Indicators: pending -> connected -> disconnected -> auth_error -> GAS collector -> reset on IP edit
+  assert.strictEqual(nmsSwObj.SNMP_HEALTH.state, 'connected');
+  assert.strictEqual(nmsSwObj.SNMP_HEALTH.label, 'SNMP Connected');
+
+  snmpBox.recordSnmpPollFailureInternal_('SNMP_POLLER', nmsSw.switchId, 'SNMP timeout ke 198.51.100.88:161 (2500ms)');
+  let hInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  let hSw = hInv.switches.find(s => s.SWITCH_ID === nmsSw.switchId);
+  assert.strictEqual(hSw.SNMP_HEALTH.state, 'disconnected');
+  assert.strictEqual(hSw.SNMP_HEALTH.label, 'SNMP Disconnected');
+  assert.ok(hSw.SNMP_HEALTH.reason.includes('timeout'));
+
+  snmpBox.recordSnmpPollFailureInternal_('SNMP_POLLER', nmsSw.switchId, 'SNMP Community tidak cocok');
+  hInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  hSw = hInv.switches.find(s => s.SWITCH_ID === nmsSw.switchId);
+  assert.strictEqual(hSw.SNMP_HEALTH.state, 'auth_error');
+  assert.strictEqual(hSw.SNMP_HEALTH.label, 'SNMP Auth Error');
+
+  assert.throws(() => snmpBox.apiSyncSwitchSnmpNow(snmpTok, nmsSw.switchId), /Google Apps Script|Node\.js/);
+  hInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  hSw = hInv.switches.find(s => s.SWITCH_ID === nmsSw.switchId);
+  assert.strictEqual(hSw.SNMP_HEALTH.state, 'error');
+  assert.ok(hSw.SNMP_HEALTH.label.includes('Collector'));
+
+  // Updating SNMP Community resets status back to pending ("Menunggu Sync SNMP")
+  snmpBox.apiSaveSwitch(snmpTok, {
+    switchId: nmsSw.switchId,
+    dcId: 'DC-ALPHA',
+    rackId: snmpRack.rackId,
+    hostname: 'SW-NMS-POLL-01',
+    vendor: 'Ruijie',
+    model: 'RG-S6220-48XS6QXS-H',
+    managementIp: '198.51.100.88',
+    snmpCommunity: 'new-comm-ro',
+    status: 'Active'
+  });
+  hInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  hSw = hInv.switches.find(s => s.SWITCH_ID === nmsSw.switchId);
+  assert.strictEqual(hSw.SNMP_HEALTH.state, 'pending');
+  assert.strictEqual(hSw.SNMP_HEALTH.label, 'Menunggu Sync SNMP');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 
