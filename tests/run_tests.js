@@ -3443,6 +3443,127 @@ function runTests() {
   assert.ok(cePanelHtml.includes('sw-uplink-group') && cePanelHtml.includes('100G QSFP28 (100GE1/0/)'), '100GE ports must group cleanly in right high-speed section');
   assert.ok(/data-port-state="up"[^>]*data-port-search="100ge1\/0\/1\b[^>]*class="sw-slot slot-up\b/.test(cePanelHtml), 'SNMP-live Up 100GE1/0/1 must render green slot-up even when IS_OCCUPIED is false');
 
+  // 25i. Universal multi-vendor SNMP auto-discovery & faceplate mapping (Cisco Catalyst, Arista EOS, Juniper QFX/EX, Ruijie, H3C, MikroTik)
+  // 1) Cisco Catalyst C9200L-24T-4X: 1G access + 10G SFP+ uplinks, saturated 32-bit ifSpeed (4295 Mbps), Cisco reserved VLANs 1002..1005 ignored, OOB/Null0/Stack excluded
+  const ciscoSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, managementIp: '198.51.100.201', snmpCommunity: 'cisco-ro', status: 'Active'
+  });
+  const ciscoSnapPorts = [];
+  for (let i = 1; i <= 12; i++) {
+    ciscoSnapPorts.push({ ifIndex: String(10100 + i), portName: 'Gi1/0/' + i, ifType: 6, operStatus: i <= 3 ? 'Up' : 'Down', speedMbps: i <= 3 ? 1000 : 0 });
+  }
+  for (let i = 1; i <= 4; i++) {
+    // Te1/0/1 UP with saturated 32-bit ifSpeed=4295 Mbps; Te1/0/2..4 Down with 0 Mbps -> ALL must stay 10G SFP+!
+    ciscoSnapPorts.push({ ifIndex: String(10200 + i), portName: 'Te1/0/' + i, ifType: 6, operStatus: i === 1 ? 'Up' : 'Down', speedMbps: i === 1 ? 4295 : 0 });
+  }
+  ciscoSnapPorts.push(
+    { ifIndex: '1', portName: 'Vlan1', ifType: 53, operStatus: 'Up', speedMbps: 1000 },
+    { ifIndex: '2', portName: 'Nu0', ifType: 1, operStatus: 'Up', speedMbps: 0 },
+    { ifIndex: '3', portName: 'StackPort1', ifType: 1, operStatus: 'Up', speedMbps: 0 },
+    { ifIndex: '4', portName: 'Gi1/0/1.100', ifType: 135, operStatus: 'Up', speedMbps: 1000 },
+    { ifIndex: '5', portName: 'Po1', ifType: 161, operStatus: 'Up', speedMbps: 20000 }
+  );
+  const ciscoPoll = snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: ciscoSw.switchId, sourceIp: '198.51.100.201', community: 'cisco-ro',
+    sysName: 'SW-CISCO-ACC-01.corp', sysObjectID: '1.3.6.1.4.1.9.1.2694',
+    sysDescr: 'Cisco IOS Software [Amsterdam], Catalyst L3 Switch Software (CAT9K_LITE_IOSXE), C9200L-24T-4X',
+    ports: ciscoSnapPorts,
+    vlans: [
+      { vlanId: '100', vlanName: 'MGMT-100', modeAllowed: 'Trunk' },
+      { vlanId: '1002', vlanName: 'fddi-default', modeAllowed: 'Trunk' },
+      { vlanId: '1005', vlanName: 'trnet-default', modeAllowed: 'Trunk' }
+    ]
+  }, 'SecretHook42!');
+  assert.strictEqual(ciscoPoll.vendor, 'Cisco');
+  assert.strictEqual(ciscoPoll.model, 'C9200L-24T-4X');
+  assert.strictEqual(ciscoPoll.hostname, 'SW-CISCO-ACC-01');
+  const mvInv1 = snmpBox.apiGetInventoryOverview(snmpTok);
+  const ciscoPortsNow = mvInv1.ports.filter(p => p.SWITCH_ID === ciscoSw.switchId);
+  const ciscoPhys = ciscoPortsNow.filter(p => !p.IS_BONDING);
+  assert.strictEqual(ciscoPhys.length, 16, 'Cisco virtual/Null0/Stack/subif interfaces must be excluded');
+  assert.ok(ciscoPhys.filter(p => /^Te1\/0\//.test(p.PORT_NAME)).every(p => p.PORT_TYPE === '10G SFP+'), 'Cisco Te ports with saturated 4295 Mbps or Down must stay 10G SFP+');
+  const ciscoVlansNow = mvInv1.vlans.filter(v => v.SWITCH_ID === ciscoSw.switchId);
+  assert.strictEqual(ciscoVlansNow.some(v => Number(v.VLAN_ID) >= 1002 && Number(v.VLAN_ID) <= 1005), false, 'Cisco reserved VLANs 1002..1005 must be skipped');
+  const ciscoPanelHtml = renderPortsPanelFn(mvInv1.switches.find(s => s.SWITCH_ID === ciscoSw.switchId), ciscoPortsNow, { mode: 'inventory' });
+  assert.ok(ciscoPanelHtml.includes('sw-uplink-group') && ciscoPanelHtml.includes('10G SFP+ (Te1/0/)'), '1G Cisco Catalyst must separate 10G Te1/0/ uplinks into right bay');
+  // Verify natural sorting: Gi1/0/2 appears before Gi1/0/10!
+  assert.ok(ciscoPanelHtml.indexOf('data-port-search="gi1/0/2 ') < ciscoPanelHtml.indexOf('data-port-search="gi1/0/10 '), 'Natural numeric sorting must place Gi1/0/2 before Gi1/0/10');
+
+  // 2) Arista EOS DCS-7050S-64: generic Ethernet1..48 (10G) + Ethernet49/1..52/1 (40G) Down bank rate + Management1 excluded
+  const aristaSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, managementIp: '198.51.100.202', snmpCommunity: 'arista-ro', status: 'Active'
+  });
+  const aristaSnap = [
+    { ifIndex: '1000', portName: 'Management1', ifType: 6, operStatus: 'Up', speedMbps: 1000 },
+    { ifIndex: '1', portName: 'Ethernet1', ifType: 6, operStatus: 'Down', speedMbps: 0 },
+    { ifIndex: '2', portName: 'Ethernet2', ifType: 6, operStatus: 'Up', speedMbps: 10000 },
+    { ifIndex: '10', portName: 'Ethernet10', ifType: 6, operStatus: 'Down', speedMbps: 0 },
+    { ifIndex: '49', portName: 'Ethernet49/1', ifType: 6, operStatus: 'Down', speedMbps: 0 },
+    { ifIndex: '50', portName: 'Ethernet50/1', ifType: 6, operStatus: 'Up', speedMbps: 40000 }
+  ];
+  const aristaPoll = snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: aristaSw.switchId, sourceIp: '198.51.100.202', community: 'arista-ro',
+    sysName: 'SW-ARISTA-TOR-01', sysObjectID: '1.3.6.1.4.1.30065.1.3011.7050.2528',
+    sysDescr: 'Arista Networks EOS version 4.24.2F running on an Arista Networks DCS-7050S-64',
+    ports: aristaSnap, vlans: []
+  }, 'SecretHook42!');
+  assert.strictEqual(aristaPoll.vendor, 'Arista');
+  assert.strictEqual(aristaPoll.model, 'DCS-7050S-64');
+  const mvInv2 = snmpBox.apiGetInventoryOverview(snmpTok);
+  const aristaPorts = mvInv2.ports.filter(p => p.SWITCH_ID === aristaSw.switchId);
+  assert.strictEqual(aristaPorts.some(p => /Management1/i.test(p.PORT_NAME)), false, 'Arista Management1 OOB must be excluded');
+  assert.strictEqual(aristaPorts.find(p => p.PORT_NAME === 'Ethernet1').PORT_TYPE, '10G SFP+', 'Arista Down Ethernet1 must inherit 10G bank rate');
+  assert.strictEqual(aristaPorts.find(p => p.PORT_NAME === 'Ethernet49/1').PORT_TYPE, '40G QSFP+', 'Arista Down Ethernet49/1 must inherit 40G QSFP+ bank rate');
+
+  // 3) Juniper QFX5120-48Y + Ruijie (spaced port name) + H3C (hyphenated) + MikroTik CRS328 (ether + sfp-sfpplus)
+  const junSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, managementIp: '198.51.100.203', snmpCommunity: 'jun-ro', status: 'Active'
+  });
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: junSw.switchId, sourceIp: '198.51.100.203', community: 'jun-ro',
+    sysName: 'SW-JUN-QFX-01', sysObjectID: '1.3.6.1.4.1.2636.1.1.1.2.135',
+    sysDescr: 'Juniper Networks, Inc. qfx5120-48y-8c Ethernet Switch, kernel JUNOS 21.4R3',
+    ports: [
+      { ifIndex: '1', portName: 'em0', ifType: 6, operStatus: 'Up', speedMbps: 1000 },
+      { ifIndex: '2', portName: 'pfe-0/0/0', ifType: 1, operStatus: 'Up', speedMbps: 0 },
+      { ifIndex: '3', portName: 'xe-0/0/0.0', ifType: 53, operStatus: 'Up', speedMbps: 10000 },
+      { ifIndex: '10', portName: 'xe-0/0/0', ifType: 6, operStatus: 'Up', speedMbps: 10000 },
+      { ifIndex: '58', portName: 'et-0/0/48', ifType: 6, operStatus: 'Down', speedMbps: 0 },
+      { ifIndex: '90', portName: 'ae0', ifType: 161, operStatus: 'Up', speedMbps: 20000 }
+    ], vlans: []
+  }, 'SecretHook42!');
+
+  const mtSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, managementIp: '198.51.100.204', snmpCommunity: 'mt-ro', status: 'Active'
+  });
+  const mtPortsSnap = [
+    { ifIndex: '90', portName: 'bridge-local', ifType: 209, operStatus: 'Up', speedMbps: 0 },
+    { ifIndex: '91', portName: 'wireguard1', ifType: 131, operStatus: 'Up', speedMbps: 0 }
+  ];
+  for (let i = 1; i <= 8; i++) mtPortsSnap.push({ ifIndex: String(i), portName: 'ether' + i, ifType: 6, operStatus: i <= 2 ? 'Up' : 'Down', speedMbps: i <= 2 ? 1000 : 0 });
+  for (let i = 1; i <= 4; i++) mtPortsSnap.push({ ifIndex: String(20 + i), portName: 'sfp-sfpplus' + i, ifType: 6, operStatus: i === 1 ? 'Up' : 'Down', speedMbps: i === 1 ? 10000 : 0 });
+  snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: mtSw.switchId, sourceIp: '198.51.100.204', community: 'mt-ro',
+    sysName: 'SW-MT-CRS328', sysObjectID: '1.3.6.1.4.1.14988.1',
+    sysDescr: 'RouterOS CRS328-24P-4S+',
+    ports: mtPortsSnap, vlans: []
+  }, 'SecretHook42!');
+
+  const mvInv3 = snmpBox.apiGetInventoryOverview(snmpTok);
+  const junPorts = mvInv3.ports.filter(p => p.SWITCH_ID === junSw.switchId);
+  assert.strictEqual(junPorts.length, 3, 'Juniper must keep only xe-0/0/0, et-0/0/48, and ae0 (excluding em0, pfe-, subif .0)');
+  assert.strictEqual(junPorts.find(p => p.PORT_NAME === 'et-0/0/48').PORT_TYPE, '100G QSFP28');
+  assert.strictEqual(junPorts.find(p => p.PORT_NAME === 'ae0').IS_BONDING, true);
+  assert.strictEqual(snmpBox.normalizeSnmpPortToken_('TenGigabitEthernet 0/1'), snmpBox.normalizeSnmpPortToken_('Te0/1'), 'Ruijie spaced TenGigabitEthernet 0/1 must normalize identically to Te0/1');
+  assert.strictEqual(snmpBox.normalizeSnmpPortToken_('Ten-GigabitEthernet1/0/1'), snmpBox.normalizeSnmpPortToken_('Te1/0/1'), 'H3C hyphenated Ten-GigabitEthernet1/0/1 must normalize identically to Te1/0/1');
+
+  const mtPorts = mvInv3.ports.filter(p => p.SWITCH_ID === mtSw.switchId);
+  assert.strictEqual(mtPorts.length, 12, 'MikroTik must exclude bridge-local and wireguard1');
+  assert.strictEqual(mtPorts.find(p => p.PORT_NAME === 'ether1').PORT_TYPE, '1G Copper');
+  assert.strictEqual(mtPorts.find(p => p.PORT_NAME === 'sfp-sfpplus2').PORT_TYPE, '10G SFP+');
+  const mtPanelHtml = renderPortsPanelFn(mvInv3.switches.find(s => s.SWITCH_ID === mtSw.switchId), mtPorts, { mode: 'inventory' });
+  assert.ok(mtPanelHtml.includes('sw-uplink-group') && mtPanelHtml.includes('10G SFP+ (sfp-sfpplus)'), 'MikroTik CRS328 must group sfp-sfpplus1..4 in right uplink bay');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

@@ -55,16 +55,19 @@ function normalizeSnmpPortToken_(rawName) {
   var s = clean_(rawName).replace(/\s+/g, "");
   if (!s) return "";
   return s
-    .replace(/^HundredGigE(?:thernet)?|^100GE/i, "Hu")
-    .replace(/^FortyGigabitEthernet|^FortyGigE|^40GE/i, "Fo")
-    .replace(/^TwentyFiveGigabitEthernet|^TwentyFiveGigE|^25GE/i, "TF")
-    .replace(/^TenGigabitEthernet|^TenGigE|^XGE|^XG|^10GE/i, "Te")
-    .replace(/^GigabitEthernet|^GigE|^GE(?=\d)/i, "Gi")
-    .replace(/^FastEthernet/i, "Fa")
-    .replace(/^Ethernet/i, "Et")
-    .replace(/^Port-?Channel/i, "Po")
-    .replace(/^AggregatePort/i, "Ag")
-    .replace(/^Bridge-?Aggregation/i, "BAGG")
+    .replace(/^FourHundredGig(?:abit)?E(?:thernet)?|^400GE/i, "400ge")
+    .replace(/^TwoHundredGig(?:abit)?E(?:thernet)?|^200GE/i, "200ge")
+    .replace(/^HundredGig(?:abit)?E(?:thernet)?|^100GE/i, "hu")
+    .replace(/^FortyGig(?:abit)?E(?:thernet)?|^40GE/i, "fo")
+    .replace(/^Twenty-?FiveGig(?:abit)?E(?:thernet)?|^TFGig(?:abit)?E(?:thernet)?|^25GE/i, "tf")
+    .replace(/^Ten-?Gig(?:abit)?E(?:thernet)?|^XGigabitEthernet|^XGE|^XG(?=\d)|^10GE/i, "te")
+    .replace(/^Multi-?Gig(?:abit)?E(?:thernet)?|^MultiGE/i, "mge")
+    .replace(/^GigabitEthernet|^GigE|^GE(?=\d)/i, "gi")
+    .replace(/^FastEthernet/i, "fa")
+    .replace(/^Ethernet/i, "et")
+    .replace(/^Port-?Channel/i, "po")
+    .replace(/^AggregatePort/i, "ag")
+    .replace(/^Bridge-?Aggregation/i, "bagg")
     .toLowerCase();
 }
 
@@ -549,12 +552,12 @@ function detectSwitchVendorAndModelFromSnmp_(payload) {
   if (!model && sysDescr) {
     var modelMatch =
       sysDescr.match(/\b(DCS-\S+|CCS-\S+)\b/i) ||
-      sysDescr.match(/\b(RG-S[A-Z0-9-]+)\b/i) ||
-      sysDescr.match(/\b(CE\d{4}[A-Z0-9-]*)\b/i) ||
+      sysDescr.match(/\b(RG-[SN][A-Z0-9-]+)\b/i) ||
+      sysDescr.match(/\b((?:CE|NE)\d{2,4}[A-Z0-9-]*)\b/i) ||
       sysDescr.match(/\b((?:QFX|EX|MX|SRX)\d{3,4}[A-Z0-9-]*)\b/i) ||
       sysDescr.match(/\b((?:CRS|CCR|RB)\d{3,4}[A-Z0-9+.-]*)\b/i) ||
-      sysDescr.match(/\b(N\dK-[A-Z0-9-]+|WS-C\S+|C\d{4}[A-Z0-9-]*)\b/i) ||
-      sysDescr.match(/\b(S\d{4}[A-Z0-9-]{2,})\b/i);
+      sysDescr.match(/\b(N\dK-[A-Z0-9-]+|WS-C\S+|C\d{4}[A-Z0-9-]*|ASR\d+[A-Z0-9-]*|NCS-\S+)\b/i) ||
+      sysDescr.match(/\b(JL\d{3}A|J\d{4}A|S\d{4}[A-Z0-9-]{2,}|Z\d{4}[A-Z0-9-]*)\b/i);
     if (modelMatch) model = modelMatch[1].replace(/[),;]+$/, "");
   }
 
@@ -565,31 +568,76 @@ function detectSwitchVendorAndModelFromSnmp_(payload) {
   };
 }
 
+function inferBankRateFromHwSpec_(portName, hwSpec) {
+  if (!hwSpec || !Array.isArray(hwSpec.banks) || !hwSpec.banks.length) return "";
+  var s = clean_(portName);
+  var num = NaN;
+  var tri = s.match(/(\d+)\/(\d+)\/(\d+)$/);
+  if (tri) {
+    var pMid = parseInt(tri[2], 10);
+    var pLast = parseInt(tri[3], 10);
+    num = (pMid >= 10 && pLast <= 4) ? pMid : pLast;
+  } else {
+    var duo = s.match(/(\d+)\/(\d+)$/);
+    if (duo) {
+      var a = parseInt(duo[1], 10);
+      var b = parseInt(duo[2], 10);
+      num = (a >= 10 && b <= 4) ? a : b;
+    } else {
+      var single = s.match(/(\d+)$/);
+      if (single) num = parseInt(single[1], 10);
+    }
+  }
+  if (isNaN(num)) return "";
+  var cursor = hwSpec.startNumber !== undefined ? Number(hwSpec.startNumber) : 1;
+  for (var i = 0; i < hwSpec.banks.length; i++) {
+    var bnk = hwSpec.banks[i];
+    var bStart = bnk.startNumber !== undefined ? Number(bnk.startNumber) : cursor;
+    var bCount = Number(bnk.count || 0);
+    if (num >= bStart && num < bStart + bCount && bnk.portType) {
+      return clean_(bnk.portType);
+    }
+    cursor = bStart + bCount;
+  }
+  return "";
+}
+
 function inferSnmpPortTypeRate_(speedMbps, portName, currentType, ifType, hwSpec, operStatus) {
   var mbps = Number(speedMbps) || 0;
   var name = clean_(portName);
   var isLinkUp = normalizeSnmpOperStatus_(operStatus) === "Up";
   if (Number(ifType) === 161 || isBondingPortName_(name)) return "LAG / Bonding";
 
-  // Hardware cage speed declared directly in interface name (e.g. Huawei 100GE1/0/1, 10GE1/0/1; Ruijie Fo0/1; Cisco Hu1/0/1)
+  // Hardware cage speed declared directly in interface name across Arista, Cisco, Huawei, Juniper, Ruijie, H3C, MikroTik, Aruba, Dell
   var cageRate = "";
-  if (/^(?:Hu|HundredGig|100GE)/i.test(name)) cageRate = "100G QSFP28";
-  else if (/^(?:Fo|FortyGig|40GE)/i.test(name)) cageRate = "40G QSFP+";
-  else if (/^(?:TF|TwentyFiveGig|25GE)/i.test(name)) cageRate = "25G SFP28";
-  else if (/^(?:Te|TenGig|XG|XGE|10GE|xe-|sfp-sfpplus)/i.test(name)) cageRate = "10G SFP+";
-  else if (/^et-/i.test(name)) cageRate = (hwSpec && hwSpec.portType) ? hwSpec.portType : "100G QSFP28";
-  else if (/^(?:Gi|Gig|ge-|GE|sfp)/i.test(name)) cageRate = "1G SFP";
-  else if (/^(?:Fa|Fast|ether)/i.test(name)) cageRate = "1G Copper";
+  if (/^(?:400GE|FourHundredGig)/i.test(name)) cageRate = "400G QSFP-DD";
+  else if (/^(?:200GE|TwoHundredGig)/i.test(name)) cageRate = "200G QSFP56";
+  else if (/^(?:Hu|HundredGig|100GE|qsfp28)/i.test(name)) cageRate = "100G QSFP28";
+  else if (/^(?:Fo|FortyGig|40GE|qsfpplus|qsfp(?!28))/i.test(name)) cageRate = "40G QSFP+";
+  else if (/^(?:TF|TFGig|Twenty-?FiveGig|25GE|sfp28)/i.test(name)) cageRate = "25G SFP28";
+  else if (/^(?:Te|Ten-?Gig|XGigabit|XGE|XG(?=\d)|10GE|xe-|sfp-?sfpplus)/i.test(name)) cageRate = "10G SFP+";
+  else if (/^et-/i.test(name)) cageRate = inferBankRateFromHwSpec_(name, hwSpec) || (hwSpec && hwSpec.portType) || "100G QSFP28";
+  else if (/^(?:Gi|Gig|ge-|GE(?=\d)|sfp(?!28|-?sfpplus))/i.test(name)) {
+    cageRate = clean_(currentType).toLowerCase().indexOf("copper") !== -1 ? "1G Copper" : "1G SFP";
+  } else if (/^(?:Fa|Fast|ether\d)/i.test(name)) {
+    cageRate = "1G Copper";
+  } else if (/^Et(?:h(?:ernet)?)?\d/i.test(name)) {
+    // Arista / Cisco Nexus generic EthernetX: check detected hardware bank speed (e.g. DCS-7050S-52: 1..48=10G, 49..52=40G)
+    cageRate = inferBankRateFromHwSpec_(name, hwSpec);
+  }
 
-  // When a port is Down (unplugged), trust its native hardware cage rate rather than vendor idle speed defaults (e.g., Huawei 10GE reporting 1G or 100GE reporting 40G when Down)
-  if (!isLinkUp && cageRate) return cageRate;
+  // When a port is Down (unplugged) or reports saturated 32-bit ifSpeed (4295 Mbps), trust native hardware cage rate
+  var isSaturated32BitSpeed = mbps >= 4290 && mbps <= 4300;
+  if ((!isLinkUp || isSaturated32BitSpeed) && cageRate) return cageRate;
 
+  if (mbps >= 400000) return "400G QSFP-DD";
+  if (mbps >= 200000) return "200G QSFP56";
   if (mbps >= 100000) return "100G QSFP28";
   if (mbps >= 40000) return "40G QSFP+";
   if (mbps >= 25000) return "25G SFP28";
   if (mbps >= 10000) return "10G SFP+";
-  if (mbps >= 1000) {
-    if (clean_(currentType).toLowerCase().indexOf("copper") !== -1) return "1G Copper";
+  if (mbps >= 1000 && !isSaturated32BitSpeed) {
+    if (clean_(currentType).toLowerCase().indexOf("copper") !== -1 || /^(?:ether\d|Fa)/i.test(name)) return "1G Copper";
     return "1G SFP";
   }
   if (mbps > 0 && mbps < 1000) return "1G Copper";
@@ -610,14 +658,25 @@ function normalizeSnmpOperStatus_(raw) {
   return "";
 }
 
-function isManageableSnmpInterfaceName_(rawName) {
+function isManageableSnmpInterfaceName_(rawName, ifType) {
   var s = clean_(rawName);
   if (!s) return false;
-  if (/^(?:vlan|vl\d|vlanif|irb|bvi|null|lo\d*$|loopback|inloop|mgmt|eth0$|em0$|fxp\d|me\d|meth|console|aux|stack|cpu|vty|tunnel|gre|tun|bme|jsrv|lsi|pimd|pime|pip|tap|dsc)/i.test(s)) {
+  var t = Number(ifType || 0);
+  // Exclude virtual, loopback, management OOB, tunnel, subinterface & internal control-plane interfaces across all switch vendors
+  if (/^(?:vlan|vl\d|vlanif|irb|bvi|bdi\d|svi\d|null|nu\d*$|lo\d*$|loopback|inloop|management|mgmt|m-gig|meth|me\d|oob|eth0$|em0$|fxp\d|vme|console|aux|stack|cpu|vty|tunnel|gre|tun|mtun|utun|sit\d|nve\d|vxlan|vtep|bridge|wireguard|wg\d|ovpn|l2tp|pptp|sstp|pppoe|eoip|ipip|veth|appgig|bluetooth|virtual|control|inband|internal|backplane|fabric|cpp\b|vrf|span|mirror|erspan|recycle|rcy-|fpc\d|pc-\d|pfe-|pfh-|cbp\d|demux|esi|fts\d|gr-|ip-|lc-|lt-|mt-|pd-|pe-|pip\d|pp\d|rbeb|sp-|st\d|bme|jsrv|lsi|pimd|pime|tap|dsc)/i.test(s)) {
     return false;
   }
-  if (/\.\d+$/.test(s) && /^(?:ge|xe|et|ae|irb|lo)-?/i.test(s)) return false; // Junos subinterfaces (.0, .3010)
-  return /^(?:Gi|Gig|Gigabit|Te|Ten|XG|TenGig|Fo|Forty|Hu|Hundred|TF|TwentyFive|Fa|Fast|Et|Eth|GE|XGE|10GE|25GE|40GE|100GE|ge-|xe-|et-|sfp|qsfp|ether|combo|Po\d|Port-?Channel|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag\d|bonding|\d+\/\d+)/i.test(s);
+  // Exclude L3/VLAN subinterfaces (e.g. ge-0/0/0.0, Ethernet1/1.100, 10GE1/0/1.200, Po1.100, ae0.0, Eth-Trunk1.100)
+  if (/\.\d+$/.test(s)) return false;
+  // Exclude explicit non-physical loopback / tunnel / L2-L3 VLAN ifTypes unless clearly a bonding/LAG interface
+  if ((t === 24 || t === 131 || t === 135 || t === 136 || t === 209) && !isBondingPortName_(s)) {
+    return false;
+  }
+  if (/^(?:Gi|Gig|Gigabit|Te|Ten-?Gig|XG|XGigabit|XGE|Fo|Forty|Hu|Hundred|TF|TFGig|Twenty-?Five|TwoHundred|FourHundred|Multi-?Gig|MultiGE|Fa|Fast|Et|Eth|GE|10GE|25GE|40GE|100GE|200GE|400GE|ge-|xe-|et-|sfp|qsfp|ether|combo|swp\d|Po\d|Port-?Channel|Ag\d|AggregatePort|Eth-?Trunk|ae\d|BAGG|Bridge-?Aggregation|Trk\d|lag\d|bonding|\d+\/\d+)/i.test(s)) {
+    return true;
+  }
+  if (t === 6 || t === 161) return true;
+  return false;
 }
 
 function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
@@ -705,14 +764,14 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       portName: pName
     });
 
-    var manageable = !!matched || (!!pName && isManageableSnmpInterfaceName_(pName));
+    var speedMbps = Number(item.speedMbps || 0);
+    var ifType = Number(item.ifType || 0);
+    var manageable = !!matched || (!!pName && isManageableSnmpInterfaceName_(pName, ifType));
     if (!manageable) return;
     manageablePolledCount++;
     if (oper === "Up") upCount++;
     else if (oper === "Down") downCount++;
 
-    var speedMbps = Number(item.speedMbps || 0);
-    var ifType = Number(item.ifType || 0);
     var isBond = ifType === 161 || isBondingPortName_(pName);
     var rateLabel = clean_(item.rate) || inferSnmpPortTypeRate_(speedMbps, pName, matched ? matched.PORT_TYPE : "", ifType, detectedHwSpec, oper);
     var aliasText = clean_(item.ifAlias);
@@ -776,7 +835,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       if (ifIdx) {
         ifMap[ifIdx] = clean_(matched.PORT_ID);
       }
-    } else if (pName && isManageableSnmpInterfaceName_(pName)) {
+    } else if (pName && isManageableSnmpInterfaceName_(pName, ifType)) {
       if (!allPortsForId) allPortsForId = readObjects_(DB.PORT, true).concat(newPortsBatch);
       var newPortId = generateSequentialId_("PRT", allPortsForId, "PORT_ID", 5);
       seenPortIds[newPortId] = true;
@@ -842,7 +901,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   polledVlans.forEach(function(vItem) {
     if (!vItem || typeof vItem !== "object") return;
     var vid = clean_(vItem.vlanId || vItem.id);
-    if (!vid || vid === "1") return;
+    var vidNum = parseInt(vid, 10);
+    if (!vid || vid === "1" || (vidNum >= 1002 && vidNum <= 1005)) return;
     polledVlanIdSet[String(parseInt(vid, 10) || vid)] = true;
     var vName = clean_(vItem.vlanName || vItem.name) || ("VLAN " + vid);
     var vMode = clean_(vItem.modeAllowed || vItem.mode) || "Trunk";

@@ -3398,7 +3398,58 @@ function renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts) {
 
 function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const allSwPorts = swPorts || [];
-  const ports = allSwPorts.filter(p => !isBondingPortClient(p));
+  const getPortTier = (p) => {
+    const nm = String((p && p.PORT_NAME) || '').trim();
+    const pt = String((p && p.PORT_TYPE) || '').trim();
+    if (/^(?:FourHundredGig|400GE)/i.test(nm)) return 8;
+    if (/^(?:TwoHundredGig|200GE)/i.test(nm)) return 7;
+    if (/^(?:HundredGig|100GE|Hu\s*\d|qsfp28)/i.test(nm)) return 6;
+    if (/^(?:FortyGig|40GE|Fo\s*\d|qsfpplus|qsfp(?!28))/i.test(nm)) return 5;
+    if (/^(?:Twenty-?FiveGig|TFGig|25GE|TF\s*\d|sfp28)/i.test(nm)) return 4;
+    if (/^(?:Ten-?Gig|XGigabit|XGE|XG\s*\d|10GE|Te\s*\d|xe-|sfp-?sfpplus)/i.test(nm)) return 3;
+    if (/^(?:Multi-?Gig|MultiGE|mge)/i.test(nm)) return 2.5;
+    if (/^(?:GigabitEthernet|GigE|Gi\s*\d|GE\s*\d|ge-|sfp(?!28|-?sfpplus)|combo)/i.test(nm)) return 2;
+    if (/^(?:FastEthernet|Fa\s*\d|ether\d)/i.test(nm)) return 1;
+    const gbps = parsePortSpeedGbpsClient(pt);
+    if (gbps >= 400) return 8;
+    if (gbps >= 200) return 7;
+    if (gbps >= 100) return 6;
+    if (gbps >= 40) return 5;
+    if (gbps >= 25) return 4;
+    if (gbps >= 10) return 3;
+    if (gbps >= 2.5) return 2.5;
+    if (gbps >= 1) return 2;
+    return 1;
+  };
+  const comparePortsNatural = (a, b) => {
+    const aNm = String((a && a.PORT_NAME) || '').trim();
+    const bNm = String((b && b.PORT_NAME) || '').trim();
+    const aGenericEth = /^Et(?:h(?:ernet)?)?\s*\d/i.test(aNm);
+    const bGenericEth = /^Et(?:h(?:ernet)?)?\s*\d/i.test(bNm);
+    if (!(aGenericEth && bGenericEth)) {
+      const ta = getPortTier(a);
+      const tb = getPortTier(b);
+      if (ta !== tb) return ta - tb;
+    }
+    const ax = aNm.split(/(\d+)/);
+    const bx = bNm.split(/(\d+)/);
+    const len = Math.max(ax.length, bx.length);
+    for (let i = 0; i < len; i++) {
+      const ap = ax[i] || '';
+      const bp = bx[i] || '';
+      if (ap === bp) continue;
+      const an = /^\d+$/.test(ap);
+      const bn = /^\d+$/.test(bp);
+      if (an && bn) {
+        const diff = parseInt(ap, 10) - parseInt(bp, 10);
+        if (diff !== 0) return diff;
+      } else {
+        return ap.toLowerCase().localeCompare(bp.toLowerCase());
+      }
+    }
+    return 0;
+  };
+  const ports = allSwPorts.filter(p => !isBondingPortClient(p)).slice().sort(comparePortsNatural);
   const total = ports.length;
   const isSnmpLive = (sw && sw.SNMP_HEALTH && sw.SNMP_HEALTH.state === 'connected') || String((sw && sw.LAST_TRAP_TYPE) || '') === 'SNMP Poll';
   const upCnt = isSnmpLive
@@ -3498,21 +3549,36 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
     return `${headerHtml}${filterBarHtml}${nmsTableHtml}${bondingStripHtml}`;
   }
 
-  // Separate high-speed QSFP/QSFP28 cages (e.g., Huawei 100GE1/0/1..6, Ruijie Fo0/1..6, Arista 40G/100G) cleanly on the right
-  const isHighSpeedCage = p => /^(?:100GE|40GE|Hu|HundredGig|Fo|FortyGig)/i.test(String(p.PORT_NAME || '')) || /(?:40G|100G)/i.test(String(p.PORT_TYPE || ''));
-  const highSpeedPorts = ports.filter(isHighSpeedCage);
-  const nonHighSpeedPorts = ports.filter(p => !isHighSpeedCage(p));
+  // Separate high-speed uplink cages cleanly on the right across all switch classes:
+  // 1) 1G access switches with 10G/25G/40G/100G fiber uplinks (Cisco Catalyst, Huawei S57xx, Juniper EX, MikroTik CRS328/CRS354, Ruijie S5750, H3C, Aruba)
+  // 2) 10G/25G ToR switches with 40G/100G/200G/400G QSFP uplinks (Huawei CE68xx, Arista 7050/7280, Cisco Nexus, Juniper QFX, Ruijie S6220/S6510)
+  // 3) 10G switches with 25G uplinks (MikroTik CCR2004, etc.); uniform spine switches (e.g. 32×100G) stay whole in main banks
+  const access1gPorts = ports.filter(p => getPortTier(p) <= 2.5);
+  const uplink10gPlusPorts = ports.filter(p => getPortTier(p) >= 3);
+  const qsfp40gPlusPorts = ports.filter(p => getPortTier(p) >= 5);
+  const below40gPorts = ports.filter(p => getPortTier(p) < 5);
+  const sfp28PlusPorts = ports.filter(p => getPortTier(p) >= 4);
+  const below25gPorts = ports.filter(p => getPortTier(p) < 4);
   let mainPorts = ports;
   let trailingPorts = [];
-  if (highSpeedPorts.length >= 1 && highSpeedPorts.length <= 12 && nonHighSpeedPorts.length >= 4) {
-    mainPorts = nonHighSpeedPorts;
-    trailingPorts = highSpeedPorts;
+  if (access1gPorts.length >= 4 && uplink10gPlusPorts.length >= 1 && uplink10gPlusPorts.length <= 12) {
+    mainPorts = access1gPorts;
+    trailingPorts = uplink10gPlusPorts;
+  } else if (below40gPorts.length >= 4 && qsfp40gPlusPorts.length >= 1 && qsfp40gPlusPorts.length <= 12) {
+    mainPorts = below40gPorts;
+    trailingPorts = qsfp40gPlusPorts;
+  } else if (below25gPorts.length >= 4 && sfp28PlusPorts.length >= 1 && sfp28PlusPorts.length <= 12) {
+    mainPorts = below25gPorts;
+    trailingPorts = sfp28PlusPorts;
   } else if (ports.length >= 6) {
     const lastRate = ports[ports.length - 1].PORT_TYPE;
     const prevDifferentIdx = ports.slice().reverse().findIndex(p => p.PORT_TYPE !== lastRate);
     if (prevDifferentIdx >= 1 && prevDifferentIdx <= 8 && (ports.length - prevDifferentIdx) >= 4) {
-      mainPorts = ports.slice(0, ports.length - prevDifferentIdx);
-      trailingPorts = ports.slice(ports.length - prevDifferentIdx);
+      const prevRate = ports[ports.length - 1 - prevDifferentIdx].PORT_TYPE;
+      if (parsePortSpeedGbpsClient(lastRate) > parsePortSpeedGbpsClient(prevRate)) {
+        mainPorts = ports.slice(0, ports.length - prevDifferentIdx);
+        trailingPorts = ports.slice(ports.length - prevDifferentIdx);
+      }
     }
   }
 
@@ -3524,12 +3590,19 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   }
 
   const trailingPrefMatch = trailingPorts.length
-    ? String(trailingPorts[0].PORT_NAME || '').match(/^((?:100GE|40GE|25GE|10GE|Fo|Hu|TF|Te)\d+\/(?:\d+\/)?)/i)
+    ? String(trailingPorts[0].PORT_NAME || '').match(/^((?:400GE|200GE|100GE|40GE|25GE|10GE|FourHundredGig[A-Za-z-]*|TwoHundredGig[A-Za-z-]*|HundredGig[A-Za-z-]*|FortyGig[A-Za-z-]*|Twenty-?FiveGig[A-Za-z-]*|TFGig[A-Za-z-]*|Ten-?Gig[A-Za-z-]*|XGigabitEthernet|XGE|Fo|Hu|TF|Te|xe-|et-)\s*\d+\/(?:\d+\/)?|(?:qsfp28|qsfpplus|qsfp|sfp28|sfp-?sfpplus))/i)
     : null;
-  const trailingPrefixTag = trailingPrefMatch ? ' (' + trailingPrefMatch[1] + ')' : '';
+  const trailingUniqueRates = [];
+  trailingPorts.forEach(p => {
+    const rt = String(p.PORT_TYPE || 'QSFP').trim();
+    if (rt && !trailingUniqueRates.includes(rt)) trailingUniqueRates.push(rt);
+  });
+  const trailingRateTitle = trailingUniqueRates.length > 1
+    ? trailingUniqueRates.join(' · ')
+    : ((trailingPorts[0] && trailingPorts[0].PORT_TYPE) || 'QSFP') + (trailingPrefMatch ? ' (' + trailingPrefMatch[1].trim() + ')' : '');
   const trailingHtml = trailingPorts.length
     ? `<div class="sw-uplink-group">
-         <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml((trailingPorts[0].PORT_TYPE || 'QSFP') + trailingPrefixTag)}</span>
+         <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml(trailingRateTitle)}</span>
          <div class="sw-uplink-slots">${trailingPorts.map((p, idx) => renderChassisPortSlotHtml(p, mainPorts.length + idx, slotOpts, 'uplink', lagMetaMap)).join('')}</div>
        </div>`
     : '';
