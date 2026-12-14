@@ -536,6 +536,94 @@ async function run() {
       assert.strictEqual(discSw.SNMP_HEALTH.state, 'disconnected');
       assert.strictEqual(discSw.SNMP_HEALTH.label, 'SNMP Disconnected');
       assert.ok(discSw.SNMP_HEALTH.reason.includes('SNMP timeout'));
+
+      console.log('6. Testing SNMPv1 Auto-Fallback, Saturated 32-bit ifSpeed (4294967295) & Cisco VTP/VM/Trunk VLAN MIBs...');
+      // Build a Cisco trunk bitmask with VLAN 150 (byte 18, bit 6 -> 0x02) and VLAN 250 (byte 31, bit 2 -> 0x20)
+      const ciscoTrunkMask = Buffer.alloc(128, 0);
+      ciscoTrunkMask[Math.floor(150 / 8)] |= (0x80 >> (150 % 8));
+      ciscoTrunkMask[Math.floor(250 / 8)] |= (0x80 >> (250 % 8));
+      const ciscoV1Mib = [
+        { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Cisco IOS Software, C2960X Software (C2960X-UNIVERSALK9-M), WS-C2960X-24TS-L' },
+        { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.9.1.1745' },
+        { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-CISCO-V1-01.corp' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.10101', type: 'octet', value: 'GigabitEthernet1/0/1' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.10201', type: 'octet', value: 'TenGigabitEthernet1/0/1' },
+        { oid: '1.3.6.1.2.1.2.2.1.2.10202', type: 'octet', value: 'TenGigabitEthernet1/0/2' },
+        { oid: '1.3.6.1.2.1.2.2.1.3.10101', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.10201', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.3.10202', type: 'int', value: 6 },
+        { oid: '1.3.6.1.2.1.2.2.1.5.10101', type: 'gauge', value: 1000000000 },
+        { oid: '1.3.6.1.2.1.2.2.1.5.10201', type: 'gauge', value: 4294967295 }, // 32-bit saturated >=10G!
+        { oid: '1.3.6.1.2.1.2.2.1.5.10202', type: 'gauge', value: 0 },
+        { oid: '1.3.6.1.2.1.2.2.1.8.10101', type: 'int', value: 1 }, // Up
+        { oid: '1.3.6.1.2.1.2.2.1.8.10201', type: 'int', value: 1 }, // Up
+        { oid: '1.3.6.1.2.1.2.2.1.8.10202', type: 'int', value: 2 }, // Down
+        { oid: '1.3.6.1.2.1.31.1.1.1.1.10101', type: 'octet', value: 'Gi1/0/1' },
+        { oid: '1.3.6.1.2.1.31.1.1.1.1.10201', type: 'octet', value: 'Te1/0/1' },
+        { oid: '1.3.6.1.2.1.31.1.1.1.1.10202', type: 'octet', value: 'Te1/0/2' },
+        { oid: '1.3.6.1.2.1.31.1.1.1.18.10101', type: 'octet', value: 'CUST-ACC-150' },
+        { oid: '1.3.6.1.2.1.31.1.1.1.18.10201', type: 'octet', value: 'Uplink Dist-Core' },
+        { oid: '1.3.6.1.4.1.9.9.46.1.3.1.1.4.1.150', type: 'octet', value: 'CUST-VLAN-150' },
+        { oid: '1.3.6.1.4.1.9.9.46.1.3.1.1.4.1.250', type: 'octet', value: 'CORE-VLAN-250' },
+        { oid: '1.3.6.1.4.1.9.9.46.1.3.1.1.4.1.1002', type: 'octet', value: 'fddi-default' },
+        { oid: '1.3.6.1.4.1.9.9.46.1.6.1.1.4.10201', type: 'octet', value: ciscoTrunkMask },
+        { oid: '1.3.6.1.4.1.9.9.68.1.2.2.1.2.10101', type: 'int', value: 150 }
+      ].sort((a, b) => oidCmp(a.oid, b.oid));
+
+      const v1Agent = dgram.createSocket('udp4');
+      let v1Hits = 0;
+      v1Agent.on('message', (msg, rinfo) => {
+        try {
+          const reqPdu = decodeSnmpPduPacket(msg);
+          // Strictly reject SNMPv2c packets to verify automatic SNMPv1 fallback!
+          if (reqPdu.versionNum !== 0 || reqPdu.community !== 'v1-secret') return;
+          v1Hits++;
+          const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+          const nextEntry = ciscoV1Mib.find(item => oidCmp(item.oid, startOid) > 0);
+          const respBuf = encodeSnmpResponsePacket({
+            version: 0,
+            community: reqPdu.community,
+            requestId: reqPdu.requestId,
+            errorStatus: nextEntry ? 0 : 2, // SNMPv1 noSuchName at end of MIB
+            errorIndex: nextEntry ? 0 : 1,
+            varbinds: nextEntry ? [nextEntry] : [{ oid: startOid, type: 'null', value: null }]
+          });
+          v1Agent.send(respBuf, rinfo.port, rinfo.address);
+        } catch (_e) {}
+      });
+      await new Promise(resolve => v1Agent.bind(0, '127.0.0.1', resolve));
+      try {
+        snmpPoller.port = v1Agent.address().port;
+        snmpPoller.timeoutMs = 600;
+        const ciscoV1Sw = await runtime2.callRpc('apiSaveSwitch', [token, {
+          dcId: 'DC-ALPHA',
+          rackId: rackUdp.rackId,
+          managementIp: '127.0.0.1',
+          snmpCommunity: 'v1-secret',
+          status: 'Active'
+        }]);
+        const ciscoSync = await snmpPoller.syncSwitchNow(ciscoV1Sw.switchId, 'TEST_V1');
+        assert.ok(v1Hits >= 5, 'Poller must fall back to SNMPv1 GetNext automatically when SNMPv2c times out');
+        assert.strictEqual(ciscoSync.vendor, 'Cisco');
+        assert.strictEqual(ciscoSync.model, 'WS-C2960X-24TS-L');
+        assert.strictEqual(ciscoSync.hostname, 'SW-CISCO-V1-01');
+        const invV1 = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+        const v1Ports = invV1.ports.filter(p => p.SWITCH_ID === ciscoV1Sw.switchId);
+        const gi1 = v1Ports.find(p => p.PORT_NAME === 'Gi1/0/1');
+        const te1 = v1Ports.find(p => p.PORT_NAME === 'Te1/0/1');
+        const te2 = v1Ports.find(p => p.PORT_NAME === 'Te1/0/2');
+        assert.strictEqual(gi1.PORT_TYPE, '1G SFP');
+        assert.ok(gi1.NOTES.includes('Access VLAN 150'), 'Cisco vmVlan must populate Access VLAN 150 on Gi1/0/1');
+        assert.strictEqual(te1.PORT_TYPE, '10G SFP+', 'Saturated 32-bit ifSpeed 4294967295 must keep Te1/0/1 as 10G SFP+');
+        assert.ok(te1.NOTES.includes('150') && te1.NOTES.includes('250'), 'Cisco vlanTrunkPortVlansEnabled must map Trunk VLANs 150 & 250 on Te1/0/1');
+        assert.strictEqual(te2.PORT_TYPE, '10G SFP+', 'Down Te1/0/2 with speed 0 must stay 10G SFP+');
+        const v1Vlans = invV1.vlans.filter(v => v.SWITCH_ID === ciscoV1Sw.switchId);
+        assert.strictEqual(v1Vlans.some(v => String(v.VLAN_ID) === '150' && v.VLAN_NAME === 'CUST-VLAN-150'), true);
+        assert.strictEqual(v1Vlans.some(v => String(v.VLAN_ID) === '250' && v.VLAN_NAME === 'CORE-VLAN-250'), true);
+        assert.strictEqual(v1Vlans.some(v => String(v.VLAN_ID) === '1002'), false, 'Cisco reserved VLAN 1002 must be excluded');
+      } finally {
+        try { await new Promise(resolve => v1Agent.close(resolve)); } catch (_e) {}
+      }
     } finally {
       try { await new Promise(resolve => mockAgent.close(resolve)); } catch (_e) {}
     }

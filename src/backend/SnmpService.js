@@ -556,7 +556,8 @@ function detectSwitchVendorAndModelFromSnmp_(payload) {
       sysDescr.match(/\b((?:CE|NE)\d{2,4}[A-Z0-9-]*)\b/i) ||
       sysDescr.match(/\b((?:QFX|EX|MX|SRX)\d{3,4}[A-Z0-9-]*)\b/i) ||
       sysDescr.match(/\b((?:CRS|CCR|RB)\d{3,4}[A-Z0-9+.-]*)\b/i) ||
-      sysDescr.match(/\b(N\dK-[A-Z0-9-]+|WS-C\S+|C\d{4}[A-Z0-9-]*|ASR\d+[A-Z0-9-]*|NCS-\S+)\b/i) ||
+      sysDescr.match(/\b(N\dK-[A-Z0-9-]+|WS-C\S+|NCS-\S+)\b/i) ||
+      sysDescr.match(/\b(C\d{4}[A-Z0-9-]*|ASR\d+[A-Z0-9-]*)\b/i) ||
       sysDescr.match(/\b(JL\d{3}A|J\d{4}A|S\d{4}[A-Z0-9-]{2,}|Z\d{4}[A-Z0-9-]*)\b/i);
     if (modelMatch) model = modelMatch[1].replace(/[),;]+$/, "");
   }
