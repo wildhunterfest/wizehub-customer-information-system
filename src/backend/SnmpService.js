@@ -759,6 +759,171 @@ function apiIngestSnmpPollSnapshot_(payload, providedSecret) {
   });
 }
 
+function classifySnmpFailureReason_(rawMessage, mgmtIp) {
+  var msg = clean_(rawMessage || "Kendala koneksi SNMP");
+  if (/Apps Script|collector|Node\.js|standalone|Mode GAS/i.test(msg)) {
+    return {
+      type: "SNMP Collector",
+      summary: msg.length > 180 ? (msg.slice(0, 177) + "...") : msg
+    };
+  }
+  if (/community|auth|authentication/i.test(msg)) {
+    return {
+      type: "SNMP Auth Error",
+      summary: msg.length > 180 ? (msg.slice(0, 177) + "...") : msg
+    };
+  }
+  if (/timeout|timed out|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|ECONNREFUSED|unreachable|tidak merespons/i.test(msg)) {
+    return {
+      type: "SNMP Disconnected",
+      summary: msg.length > 180 ? (msg.slice(0, 177) + "...") : msg
+    };
+  }
+  return {
+    type: "SNMP Error",
+    summary: msg.length > 180 ? (msg.slice(0, 177) + "...") : msg
+  };
+}
+
+function recordSnmpPollFailureInternal_(actor, switchId, errorMessage, forcedType) {
+  var swId = clean_(switchId);
+  if (!swId) return null;
+  var sw = findById_(DB.SWITCH, "SWITCH_ID", swId);
+  if (!sw || !sw._row) return null;
+
+  var cls = classifySnmpFailureReason_(errorMessage, sw.MANAGEMENT_IP);
+  var nextType = clean_(forcedType) || cls.type;
+  var nextSummary = cls.summary;
+  var prevType = clean_(sw.LAST_TRAP_TYPE);
+  var prevSummary = clean_(sw.LAST_TRAP_SUMMARY);
+  var nowIso = new Date().toISOString();
+
+  sw.LAST_TRAP_AT = nowIso;
+  sw.LAST_TRAP_TYPE = nextType;
+  sw.LAST_TRAP_SUMMARY = nextSummary;
+  writeObject_(DB.SWITCH, sw._row, sw);
+  invalidateSheetCache_(DB.SWITCH);
+
+  if (prevType !== nextType || prevSummary !== nextSummary) {
+    logAction_(
+      actor || "SNMP_POLLER",
+      "SNMP_STATUS",
+      "MASTER_SWITCH",
+      sw.SWITCH_ID,
+      sw.HOSTNAME + " [" + nextType + "]: " + nextSummary
+    );
+  }
+  return {
+    switchId: sw.SWITCH_ID,
+    statusType: nextType,
+    summary: nextSummary,
+    checkedAt: nowIso
+  };
+}
+
+function computeSwitchSnmpHealth_(sw) {
+  var hasIp = !!clean_(sw && sw.MANAGEMENT_IP);
+  var hasComm = !!clean_(sw && sw.SNMP_COMMUNITY);
+  var snmpEnabled = (sw && sw.SNMP_ENABLED !== undefined && clean_(sw.SNMP_ENABLED) !== "")
+    ? isTrue_(sw.SNMP_ENABLED)
+    : hasComm;
+
+  if (!hasIp || !hasComm) {
+    return {
+      configured: false,
+      active: false,
+      state: "unconfigured",
+      label: "",
+      badgeClass: "badge-gray",
+      reason: "Isi Management IP dan SNMP Community untuk mengaktifkan monitoring SNMP.",
+      lastCheckedAt: ""
+    };
+  }
+  if (!snmpEnabled) {
+    return {
+      configured: true,
+      active: false,
+      state: "disabled",
+      label: "SNMP Nonaktif",
+      badgeClass: "badge-gray",
+      reason: "Monitoring SNMP dinonaktifkan pada switch ini.",
+      lastCheckedAt: clean_(sw.LAST_TRAP_AT)
+    };
+  }
+
+  var lastAt = clean_(sw.LAST_TRAP_AT);
+  var lastType = clean_(sw.LAST_TRAP_TYPE);
+  var lastSummary = clean_(sw.LAST_TRAP_SUMMARY);
+
+  if (lastType === "SNMP Disconnected") {
+    return {
+      configured: true,
+      active: true,
+      state: "disconnected",
+      label: "SNMP Disconnected",
+      badgeClass: "badge-red",
+      reason: lastSummary || "Switch tidak merespons polling SNMP (UDP 161).",
+      lastCheckedAt: lastAt
+    };
+  }
+  if (lastType === "SNMP Auth Error" || lastType === "authenticationFailure") {
+    return {
+      configured: true,
+      active: true,
+      state: "auth_error",
+      label: "SNMP Auth Error",
+      badgeClass: "badge-red",
+      reason: lastSummary || "SNMP Community tidak cocok atau ditolak oleh switch.",
+      lastCheckedAt: lastAt
+    };
+  }
+  if (lastType === "SNMP Collector" || lastType === "SNMP Mode Error" || lastType === "SNMP Error") {
+    return {
+      configured: true,
+      active: true,
+      state: "error",
+      label: lastType === "SNMP Collector" ? "Butuh Node / Collector" : "SNMP Kendala",
+      badgeClass: "badge-yellow",
+      reason: lastSummary || "Terjadi kendala saat menyinkronkan data SNMP.",
+      lastCheckedAt: lastAt
+    };
+  }
+  if (!lastAt) {
+    return {
+      configured: true,
+      active: true,
+      state: "pending",
+      label: "Menunggu Sync SNMP",
+      badgeClass: "badge-blue",
+      reason: "SNMP siap — menunggu siklus sync pertama atau klik ↻ SNMP.",
+      lastCheckedAt: ""
+    };
+  }
+
+  var ageMs = Date.now() - new Date(lastAt).getTime();
+  if (!isNaN(ageMs) && ageMs > 15 * 60 * 1000) {
+    return {
+      configured: true,
+      active: true,
+      state: "stale",
+      label: "SNMP Terputus (Stale)",
+      badgeClass: "badge-yellow",
+      reason: "Tidak ada update SNMP lebih dari 15 menit" + (lastSummary ? " (terakhir: " + lastSummary + ")" : "") + ".",
+      lastCheckedAt: lastAt
+    };
+  }
+
+  return {
+    configured: true,
+    active: true,
+    state: "connected",
+    label: "SNMP Connected",
+    badgeClass: "badge-green",
+    reason: lastSummary || "Terhubung & data port/VLAN sinkron.",
+    lastCheckedAt: lastAt
+  };
+}
+
 function apiSyncSwitchSnmpNow(sessionToken, switchId) {
   var auth = requireAuth_(sessionToken, "master:manage");
   var swId = clean_(switchId);
@@ -774,5 +939,9 @@ function apiSyncSwitchSnmpNow(sessionToken, switchId) {
   if (typeof globalThis !== "undefined" && globalThis.__NODE_SNMP_POLLER__ && typeof globalThis.__NODE_SNMP_POLLER__.syncSwitchNow === "function") {
     return globalThis.__NODE_SNMP_POLLER__.syncSwitchNow(swId, auth.actor);
   }
-  throw new Error("Polling UDP port 161 langsung ke Switch (" + sw.MANAGEMENT_IP + ") berjalan otomatis pada server Node.js standalone. Pada mode Google Apps Script, jalankan collector lokal ke webhook /api/snmp/poll.");
+  var gasMsg = "Mode Google Apps Script tidak bisa menjangkau UDP port 161 (" + sw.MANAGEMENT_IP + ") secara langsung. Gunakan server Node.js standalone atau collector lokal ke /api/snmp/poll.";
+  withLock_(function() {
+    recordSnmpPollFailureInternal_(auth.actor, swId, gasMsg, "SNMP Collector");
+  });
+  throw new Error(gasMsg);
 }

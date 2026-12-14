@@ -1418,6 +1418,7 @@ function apiGetInventoryOverview(sessionToken) {
     var masked = maskSwitchForAuth_(auth, sw);
     masked.DETECTED_PORT_SPEC = detectSwitchPortSpec_(masked.VENDOR, masked.MODEL, masked.HOSTNAME);
     masked.BONDING_SPEC = detectSwitchBondingSpec_(masked.VENDOR, masked.MODEL, masked.HOSTNAME, portsBySw[clean_(masked.SWITCH_ID)] || []);
+    masked.SNMP_HEALTH = typeof computeSwitchSnmpHealth_ === "function" ? computeSwitchSnmpHealth_(sw) : null;
     return masked;
   });
   var vlans = readObjects_(DB.VLAN).map(toClientObject_);

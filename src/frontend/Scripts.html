@@ -690,6 +690,7 @@ async function syncSheetsNow() {
     ]);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnDashSyncSheets', false, '⇄ Sync Sheets');
     setBtnLoading('btnCustSyncSheets', false, '⇄ Sync Sheets');
@@ -1382,6 +1383,7 @@ async function submitFlagNeedsReview(e) {
     if (state.currentView === 'customer-detail') viewCustomerDetail(cid);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('nrSubmitBtn', false);
   }
@@ -1415,6 +1417,7 @@ async function submitInteraction(e) {
     viewCustomerDetail(cid);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('intSubmitBtn', false);
   }
@@ -2301,6 +2304,7 @@ async function submitCustomer(e, saveAsDraft = false, ignoreDuplicateWarning = f
     }
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading(btnId, false);
   }
@@ -2382,6 +2386,7 @@ async function submitPermanentDelete(e) {
     await Promise.allSettled([loadCustomers(), loadDashboard()]);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('permDelBtn', false);
   }
@@ -3793,16 +3798,32 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
               const lagPref = (sw.BONDING_SPEC && sw.BONDING_SPEC.prefix) || 'LAG';
               const swDefaultOpen = !!sw._autoOpen;
               const isSwExpanded = expSwMap[sw.SWITCH_ID] !== undefined ? !!expSwMap[sw.SWITCH_ID] : swDefaultOpen;
+              const snmpH = sw.SNMP_HEALTH || null;
               const hasSnmpComm = !!String(sw.SNMP_COMMUNITY || '').trim();
               const snmpEnabled = sw.SNMP_ENABLED === undefined || sw.SNMP_ENABLED === '' ? hasSnmpComm : isTruthy(sw.SNMP_ENABLED);
-              const snmpActive = hasSnmpComm && snmpEnabled && !!String(sw.MANAGEMENT_IP || '').trim();
-              const lastTrapType = String(sw.LAST_TRAP_TYPE || '');
-              const snmpBadgeCls = !snmpActive ? 'badge-gray' : lastTrapType === 'linkDown' ? 'badge-red' : sw.LAST_TRAP_AT ? 'badge-green' : 'badge-blue';
-              const snmpPillLabel = !snmpActive ? '' : (sw.LAST_TRAP_AT ? 'SNMP Live' : 'SNMP Ready');
+              const snmpActive = snmpH ? !!snmpH.active : (hasSnmpComm && snmpEnabled && !!String(sw.MANAGEMENT_IP || '').trim());
+              const snmpState = snmpH ? snmpH.state : (snmpActive ? (sw.LAST_TRAP_AT ? 'connected' : 'pending') : 'unconfigured');
+              const snmpBadgeCls = snmpH ? snmpH.badgeClass : (!snmpActive ? 'badge-gray' : sw.LAST_TRAP_AT ? 'badge-green' : 'badge-blue');
+              const snmpPillLabel = snmpH ? snmpH.label : (!snmpActive ? '' : (sw.LAST_TRAP_AT ? 'SNMP Connected' : 'Menunggu Sync SNMP'));
+              const snmpReason = (snmpH && snmpH.reason) || sw.LAST_TRAP_SUMMARY || '';
+              const snmpCheckedAt = (snmpH && snmpH.lastCheckedAt) || sw.LAST_TRAP_AT || '';
               const physTotal = swPhys.length || 0;
               const upPct = physTotal ? Math.round((upCnt / physTotal) * 100) : 0;
               const downPct = physTotal ? Math.round((downCnt / physTotal) * 100) : 0;
-              const liveDotCls = lastTrapType === 'linkDown' ? 'bg-rose-500 animate-pulse' : (sw.LAST_TRAP_AT ? 'bg-emerald-500 animate-pulse' : 'bg-sky-500');
+              const liveDotCls = (snmpState === 'disconnected' || snmpState === 'auth_error')
+                ? 'bg-rose-500 animate-pulse'
+                : (snmpState === 'stale' || snmpState === 'error')
+                  ? 'bg-amber-500 animate-pulse'
+                  : snmpState === 'connected'
+                    ? 'bg-emerald-500 animate-pulse'
+                    : snmpState === 'pending'
+                      ? 'bg-sky-500 animate-pulse'
+                      : 'bg-slate-400';
+              const isSnmpIssue = snmpState === 'disconnected' || snmpState === 'auth_error' || snmpState === 'error' || snmpState === 'stale';
+              const issueBannerCls = (snmpState === 'disconnected' || snmpState === 'auth_error')
+                ? 'border-rose-200 bg-rose-50 text-rose-700'
+                : 'border-amber-200 bg-amber-50 text-amber-700';
+              const issueIcon = (snmpState === 'disconnected' || snmpState === 'auth_error') ? '✕' : '⚠';
 
               return `
                 <div class="bg-white rounded-xl border border-slate-200 p-3 text-[11px] space-y-2.5">
@@ -3811,10 +3832,16 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                       <div class="flex flex-wrap items-center gap-1.5">
                         <b class="text-slate-800 text-[12px]">${escapeHtml(sw.HOSTNAME)}</b>
                         ${serviceStatusBadge(sw.STATUS)}
-                        ${snmpPillLabel ? `<span class="badge ${snmpBadgeCls}" title="${escapeHtml(sw.LAST_TRAP_SUMMARY || 'Polling SNMP aktif')}"><span class="w-1.5 h-1.5 rounded-full ${liveDotCls} inline-block"></span> ${escapeHtml(snmpPillLabel)}</span>` : ''}
+                        ${snmpPillLabel ? `<span class="badge ${snmpBadgeCls}" title="${escapeHtml(snmpReason || 'Status SNMP')}"><span class="w-1.5 h-1.5 rounded-full ${liveDotCls} inline-block"></span> ${escapeHtml(snmpPillLabel)}</span>` : ''}
                         ${physTotal ? `<span class="text-[10px] font-mono text-slate-500 font-semibold">${upPct}% isi</span>` : ''}
                       </div>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span> · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${sw.LAST_TRAP_SUMMARY ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(sw.LAST_TRAP_SUMMARY) + '</span>' : ''}${sw.LAST_TRAP_AT ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(sw.LAST_TRAP_AT)) + ')</span>' : ''}</div>
+                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span> · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${(!isSnmpIssue && snmpReason && snmpState === 'connected') ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(snmpReason) + '</span>' : ''}${(!isSnmpIssue && snmpCheckedAt) ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(snmpCheckedAt)) + ')</span>' : ''}</div>
+                      ${isSnmpIssue ? `
+                        <div class="mt-1.5 rounded-lg border px-2.5 py-1 text-[10.5px] flex flex-wrap items-center justify-between gap-2 ${issueBannerCls}">
+                          <span><b>${issueIcon} ${escapeHtml(snmpPillLabel)}:</b> ${escapeHtml(snmpReason || 'Periksa IP, SNMP Community, atau konektivitas port UDP 161.')}</span>
+                          ${snmpCheckedAt ? `<span class="font-mono text-[9.5px] opacity-80">${escapeHtml(formatDate(snmpCheckedAt))}</span>` : ''}
+                        </div>` : (snmpState === 'pending' ? `
+                        <div class="mt-1 text-[10px] text-sky-600">◌ SNMP aktif — menunggu hasil sync pertama (atau klik <b>↻ SNMP</b> untuk uji koneksi).</div>` : '')}
                       ${physTotal ? `
                         <div class="sw-health-bar mt-1.5" title="Up/Isi: ${upCnt} · Down: ${downCnt} · Kosong: ${emptyCnt}">
                           ${upPct ? `<div style="width:${upPct}%" class="bg-emerald-500"></div>` : ''}
@@ -4290,6 +4317,7 @@ async function submitConnection(e) {
     }
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('saveConnectionButton', false);
   }
@@ -4638,6 +4666,7 @@ async function exportCompleteExcel(buttonId = '') {
     showToast(`Export Excel berhasil (${res.sheetCount} sheet, ${res.chartCount} chart · ${c.customers || 0} pelanggan, ${c.sites || 0} site).`);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     if (buttonId) setBtnLoading(buttonId, false);
   }
@@ -4751,6 +4780,7 @@ async function exportFocusedExcel(exportType, buttonId = '') {
     showToast(`Export Excel (.xlsx) berhasil (${res.sheetCount} sheet · ${res.rowCount || 0} baris).`);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     if (buttonId) setBtnLoading(buttonId, false);
   }
@@ -4773,6 +4803,7 @@ async function downloadImportTemplateXlsx(buttonId = '', explicitType = '') {
     showToast(`Form import ${res.templateLabel || kind} (.xlsx) diunduh (${res.sheetCount || 3} sheet · ${res.requiredCount} wajib, ${res.optionalCount} opsional).`);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     if (buttonId) setBtnLoading(buttonId, false);
   }
@@ -4927,6 +4958,7 @@ async function previewCsvImport() {
       </div>`;
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnPreviewImport', false);
   }
@@ -4948,6 +4980,7 @@ async function commitCsvImport() {
     refreshAll();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnCommitImport', false);
   }
@@ -5261,6 +5294,7 @@ async function submitMasterDc(e, confirmImpact = false) {
     await refreshAfterMasterSave();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mDcSubmitBtn', false);
   }
@@ -5360,6 +5394,7 @@ async function submitMasterRack(e, confirmImpact = false) {
     if (state.currentView === 'connections') loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mRackSubmitBtn', false);
   }
@@ -5520,6 +5555,7 @@ async function submitMasterSwitch(e, confirmImpact = false) {
     if (state.currentView === 'connections') loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mSwSubmitBtn', false);
   }
@@ -5540,6 +5576,7 @@ async function syncSwitchSnmpAction(swId, btnEl) {
     await refreshAfterMasterSave();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     if (btnEl) {
       btnEl.disabled = false;
@@ -5855,6 +5892,7 @@ async function submitMasterPort(e, confirmImpact = false) {
     await refreshAfterMasterSave();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mPortSubmitBtn', false);
   }
@@ -5905,6 +5943,7 @@ async function submitMasterVlan(e) {
     await refreshAfterMasterSave();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mVlanSubmitBtn', false);
   }
@@ -5938,6 +5977,7 @@ async function submitMasterRef(e) {
     await Promise.all([loadMasterDataAll(), preloadLookups()]);
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mRefSubmitBtn', false);
   }
@@ -6015,6 +6055,7 @@ async function submitValidationRule(e) {
     loadValidationRules();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('vrSubmitBtn', false);
   }
@@ -6105,6 +6146,7 @@ async function submitUser(e) {
     loadUsersTab();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('uSubmitBtn', false);
   }
@@ -6272,6 +6314,7 @@ async function syncLocalLoopSeedNow() {
     loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSyncLocalLoopSeed', false);
   }
@@ -6292,6 +6335,7 @@ async function submitLocalLoopCsvImport() {
     loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnImportLocalLoopCsv', false);
   }
@@ -6499,6 +6543,7 @@ async function syncCliSeedPrimaryNow() {
     if (state.currentView === 'connections') loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSyncCliSeedPrimary', false);
   }
@@ -6517,6 +6562,7 @@ async function syncCliSeedSecondaryNow() {
     if (state.currentView === 'connections') loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSyncCliSeedSecondary', false);
   }
@@ -6542,6 +6588,7 @@ async function submitSwitchCliConfigImport() {
     if (state.currentView === 'connections') loadConnectionsList();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSubmitSwitchCli', false);
   }
@@ -6694,6 +6741,7 @@ async function submitSwitchBonding(e) {
     await refreshAfterMasterSave();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSaveSwitchBonding', false);
   }
@@ -6719,6 +6767,7 @@ async function deleteSwitchBondingAction() {
     await refreshAfterMasterSave();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnDeleteSwitchBonding', false);
   }
@@ -6996,6 +7045,7 @@ async function submitCustomerSite(e) {
     if (state.currentView === 'customers') loadCustomers();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('siteSubmitBtn', false);
   }
@@ -7057,6 +7107,7 @@ async function syncBundlingSeedNow() {
     loadDashboard();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSyncBundlingSeed', false);
   }
@@ -7100,6 +7151,7 @@ async function submitBundlingCsvImport() {
     loadBundlingView();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnImportBundlingCsv', false);
   }
@@ -7119,6 +7171,7 @@ async function submitBundlingSpreadsheetSync() {
     loadBundlingView();
   } catch (err) {
     showToast(err.message, 'error');
+    await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('btnSyncBundlingSheet', false);
   }

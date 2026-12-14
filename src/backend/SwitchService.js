@@ -172,7 +172,10 @@ function apiSaveSwitch(sessionToken, payload) {
       existing.HOSTNAME = hostname;
       existing.VENDOR = vendor;
       existing.MODEL = model;
+      var ipChanged = false;
+      var commChanged = false;
       if (auth.permissions["sensitive:view_mgmt_ip"] && mgmtIp !== "Restricted") {
+        ipChanged = clean_(existing.MANAGEMENT_IP) !== mgmtIp;
         existing.MANAGEMENT_IP = mgmtIp;
       }
       if (hasSnmpEnabled) existing.SNMP_ENABLED = snmpEnabled;
@@ -182,7 +185,13 @@ function apiSaveSwitch(sessionToken, payload) {
       if (hasSnmpVersion) existing.SNMP_VERSION = snmpVersion;
       else if (!clean_(existing.SNMP_VERSION)) existing.SNMP_VERSION = "v2c";
       if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
+        commChanged = clean_(existing.SNMP_COMMUNITY) !== snmpCommunity;
         existing.SNMP_COMMUNITY = snmpCommunity;
+      }
+      if (ipChanged || commChanged) {
+        existing.LAST_TRAP_AT = "";
+        existing.LAST_TRAP_TYPE = "";
+        existing.LAST_TRAP_SUMMARY = "";
       }
       existing.SUPPORTS_HYBRID = supportsHybrid;
       existing.STATUS = status;
