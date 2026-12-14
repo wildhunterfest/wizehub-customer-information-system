@@ -73,6 +73,7 @@
         <div class="text-[11px] text-slate-500">Tambah &amp; kelola Data Center beserta parameter di dalamnya (Rack, Switch, Port, dan VLAN Policy) secara langsung.</div>
       </div>
       <div class="flex flex-wrap gap-2">
+        <button class="btn-secondary" onclick="openSnmpAuditCenter()">📜 Log &amp; Audit SNMP</button>
         <button class="btn-secondary permission-master-manage" onclick="switchView('settings'); switchSettingsTab('master');">⚙ Kelola Master Data</button>
         <button class="btn-secondary" onclick="loadDcInventoryView()">↻ Refresh</button>
         <button class="btn-primary permission-master-manage" onclick="openMasterDcModal()">＋ Add Data Center</button>

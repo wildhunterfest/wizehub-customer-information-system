@@ -27,47 +27,57 @@
     <button class="tab-pill" id="dqTab-invalid" onclick="setQualityTab('invalid')">Invalid</button>
     <button class="tab-pill" id="dqTab-needs_review" onclick="setQualityTab('needs_review')">Needs Review</button>
     <button class="tab-pill" id="dqTab-resolved" onclick="setQualityTab('resolved')">Resolved</button>
+    <button class="tab-pill" id="dqTab-snmp_audit" onclick="setQualityTab('snmp_audit')">⚡ Audit &amp; Log SNMP</button>
   </div>
 
-  <!-- FILTERS -->
-  <div class="card p-4 mb-4">
-    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-      <div>
-        <label class="field-label">Search issue / customer</label>
-        <input id="dqSearch" class="field" placeholder="Nama pelanggan, deskripsi, field..." oninput="loadQualityIssues()">
+  <div id="dqIssuesSection">
+    <!-- FILTERS -->
+    <div class="card p-4 mb-4">
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        <div>
+          <label class="field-label">Search issue / customer</label>
+          <input id="dqSearch" class="field" placeholder="Nama pelanggan, deskripsi, field..." oninput="loadQualityIssues()">
+        </div>
+        <div>
+          <label class="field-label">Data Center</label>
+          <select id="dqFilterDc" class="field" onchange="loadQualityIssues()">
+            <option value="">Semua Data Center</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Prioritas / Severity</label>
+          <select id="dqFilterSeverity" class="field" onchange="loadQualityIssues()">
+            <option value="">Semua prioritas</option>
+            <option>High</option>
+            <option>Medium</option>
+            <option>Low</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Penanggung Jawab</label>
+          <input id="dqFilterAssignee" class="field" placeholder="ADMIN atau email staff..." oninput="loadQualityIssues()">
+        </div>
       </div>
-      <div>
-        <label class="field-label">Data Center</label>
-        <select id="dqFilterDc" class="field" onchange="loadQualityIssues()">
-          <option value="">Semua Data Center</option>
-        </select>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="font-display font-bold text-[13px]">Data Issues Queue</div>
+          <div id="dqResultCount" class="text-[10.5px] text-slate-400 mt-0.5">Loading...</div>
+        </div>
+        <button class="btn-secondary !py-1.5" onclick="loadQuality()">↻ Refresh</button>
       </div>
-      <div>
-        <label class="field-label">Prioritas / Severity</label>
-        <select id="dqFilterSeverity" class="field" onchange="loadQualityIssues()">
-          <option value="">Semua prioritas</option>
-          <option>High</option>
-          <option>Medium</option>
-          <option>Low</option>
-        </select>
-      </div>
-      <div>
-        <label class="field-label">Penanggung Jawab</label>
-        <input id="dqFilterAssignee" class="field" placeholder="ADMIN atau email staff..." oninput="loadQualityIssues()">
+      <div id="qualityTable" class="table-wrap">
+        <div class="p-5"><div class="skeleton h-10"></div></div>
       </div>
     </div>
   </div>
 
-  <div class="card overflow-hidden">
-    <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
-      <div>
-        <div class="font-display font-bold text-[13px]">Data Issues Queue</div>
-        <div id="dqResultCount" class="text-[10.5px] text-slate-400 mt-0.5">Loading...</div>
-      </div>
-      <button class="btn-secondary !py-1.5" onclick="loadQuality()">↻ Refresh</button>
-    </div>
-    <div id="qualityTable" class="table-wrap">
-      <div class="p-5"><div class="skeleton h-10"></div></div>
+  <!-- SNMP AUDIT & LIVE EVENT LOG PANEL -->
+  <div id="dqSnmpAuditSection" class="hidden space-y-4">
+    <div id="snmpAuditContainer">
+      <div class="card p-6"><div class="skeleton h-12"></div></div>
     </div>
   </div>
 </section>
