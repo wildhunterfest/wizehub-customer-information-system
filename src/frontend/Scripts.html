@@ -58,6 +58,8 @@ const state = {
   confirmResolver: null,
   comboRegistry: {},
   switchPortViewMode: {},
+  switchPortStatusFilter: {},
+  switchPortQuery: {},
   expandedDataCenters: {},
   expandedSwitches: {},
   expandedSwitchVlans: {},
@@ -2673,6 +2675,81 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
     return '<div class="empty-state text-xs">Belum ada port pada filter ini.</div>';
   }
   if (isNms) {
+    const swId = String((opts && opts.switchId) || (ports[0] && ports[0].SWITCH_ID) || '');
+    const statusFilter = String((opts && opts.statusFilter) || 'all');
+    const qLower = String((opts && opts.query) || '').trim().toLowerCase();
+    const vlanNameMap = {};
+    (Array.isArray(opts && opts.swVlans) ? opts.swVlans : []).forEach(v => {
+      if (v && v.VLAN_ID != null) vlanNameMap[String(v.VLAN_ID)] = String(v.VLAN_NAME || '').trim();
+    });
+    let visibleCount = 0;
+    const rowsHtml = ports.map(p => {
+      const isUplink = p.PORT_ROLE === 'Uplink';
+      const isDown = isPortDownStatus(p.OPERATIONAL_STATUS);
+      const pState = isDown ? 'down' : (p.IS_OCCUPIED ? 'up' : 'empty');
+      const pRole = isUplink ? 'uplink' : 'client';
+      const vlans = extractPortVlanDisplay(p);
+      const searchHay = [
+        p.PORT_NAME, p.PORT_TYPE, p.BONDING_GROUP, p.CONNECTED_SUMMARY, p.UPLINK_TARGET, p.NOTES,
+        vlans.join(' '), p.OPERATIONAL_STATUS || 'Up', isUplink ? 'uplink' : ''
+      ].join(' ').toLowerCase();
+      const matchesStatus = statusFilter === 'all' ||
+        (statusFilter === 'up' && pState === 'up') ||
+        (statusFilter === 'down' && pState === 'down') ||
+        (statusFilter === 'empty' && pState === 'empty') ||
+        (statusFilter === 'uplink' && pRole === 'uplink');
+      const matchesQuery = !qLower || searchHay.includes(qLower);
+      const isVisible = matchesStatus && matchesQuery;
+      if (isVisible) visibleCount++;
+
+      const canAddClient = canConnect && !isUplink && !isDown &&
+        (!p.IS_OCCUPIED || ['SHARED', 'TRUNK'].includes(String(p.ASSIGNMENT_POLICY || '').toUpperCase()));
+      const descHtml = (Array.isArray(p.ACTIVE_ALLOCATIONS) && p.ACTIVE_ALLOCATIONS.length)
+        ? p.ACTIVE_ALLOCATIONS.map(a => escapeHtml(a.customerName)).join(', ')
+        : (p.UPLINK_TARGET ? `↑ ${escapeHtml(p.UPLINK_TARGET)}` : (p.NOTES ? renderExpandableTextHtml(p.NOTES, 48) : '<span class="text-slate-400">—</span>'));
+      const rateStr = String(p.PORT_TYPE || '—');
+      const isHighSpeed = /(?:10G|25G|40G|100G|LAG)/i.test(rateStr);
+      const rateCls = isHighSpeed
+        ? 'bg-indigo-50 border-indigo-200 text-indigo-700 font-semibold'
+        : 'bg-slate-50 border-slate-200 text-slate-600';
+
+      return `
+        <tr data-port-row="1" data-port-state="${pState}" data-port-role="${pRole}" data-port-search="${escapeHtml(searchHay)}" class="${isVisible ? '' : 'hidden'}">
+          <td>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="font-bold text-slate-800 font-mono">${escapeHtml(p.PORT_NAME)}</span>
+              ${isUplink ? '<span class="badge badge-purple !text-[9.5px]">Uplink</span>' : ''}
+              ${p.IS_BONDING ? '<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[9.5px] font-bold">LAG</span>' : (p.BONDING_GROUP ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[9.5px] font-bold">⇄ ${escapeHtml(p.BONDING_GROUP)}</span>` : '')}
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5 max-w-[260px] whitespace-normal break-words">${descHtml}</div>
+          </td>
+          <td class="whitespace-nowrap">
+            <span class="badge ${isDown ? 'badge-red' : 'badge-green'}">
+              <span class="w-1.5 h-1.5 rounded-full ${isDown ? 'bg-rose-500' : 'bg-emerald-500'} inline-block"></span>
+              ${isDown ? escapeHtml(p.OPERATIONAL_STATUS || 'Down') : 'Up'}
+            </span>
+          </td>
+          <td class="text-[11px]">
+            ${vlans.length
+              ? `<div class="flex flex-wrap gap-1">${vlans.map(v => {
+                  const vidMatch = String(v).match(/\b(\d{1,4})\b/);
+                  const vName = vidMatch ? vlanNameMap[vidMatch[1]] : '';
+                  const vTip = vName ? `${v} (${vName})` : v;
+                  return `<span class="badge badge-blue font-mono !text-[10px]" title="${escapeHtml(vTip)}">${escapeHtml(v)}</span>`;
+                }).join('')}</div>`
+              : `<span class="text-slate-400 text-[10.5px]">${escapeHtml(p.ASSIGNMENT_POLICY || '—')}</span>`}
+          </td>
+          <td class="whitespace-nowrap">
+            <span class="px-1.5 py-0.5 rounded border font-mono text-[10.5px] ${rateCls}">${escapeHtml(rateStr)}</span>
+          </td>
+          <td class="text-right whitespace-nowrap">
+            ${canAddClient ? `<button type="button" class="btn-ghost !px-1.5 text-brand" onclick="openConnectionWithPort('${escapeHtml(p.PORT_ID)}')">＋ Client</button>` : ''}
+            ${canManage ? (p.IS_BONDING
+              ? `<button type="button" class="btn-ghost !px-1.5 text-indigo-700" onclick="openSwitchBondingModal('${escapeHtml(p.SWITCH_ID)}', '${escapeHtml(p.PORT_ID)}')">Edit LAG</button>`
+              : `<button type="button" class="btn-ghost !px-1.5" onclick="openMasterPortModal('${escapeHtml(p.PORT_ID)}')">Edit</button>`) : ''}
+          </td>
+        </tr>`;
+    }).join('');
     return `
       <table>
         <thead>
@@ -2684,46 +2761,9 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
             <th class="text-right">Aksi</th>
           </tr>
         </thead>
-        <tbody>
-          ${ports.map(p => {
-            const isUplink = p.PORT_ROLE === 'Uplink';
-            const isDown = isPortDownStatus(p.OPERATIONAL_STATUS);
-            const canAddClient = canConnect && !isUplink && !isDown &&
-              (!p.IS_OCCUPIED || ['SHARED', 'TRUNK'].includes(String(p.ASSIGNMENT_POLICY || '').toUpperCase()));
-            const vlans = extractPortVlanDisplay(p);
-            const descHtml = (Array.isArray(p.ACTIVE_ALLOCATIONS) && p.ACTIVE_ALLOCATIONS.length)
-              ? p.ACTIVE_ALLOCATIONS.map(a => escapeHtml(a.customerName)).join(', ')
-              : (p.UPLINK_TARGET ? `↑ ${escapeHtml(p.UPLINK_TARGET)}` : (p.NOTES ? renderExpandableTextHtml(p.NOTES, 48) : '<span class="text-slate-400">—</span>'));
-            return `
-              <tr>
-                <td>
-                  <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="font-bold text-slate-800 font-mono">${escapeHtml(p.PORT_NAME)}</span>
-                    ${isUplink ? '<span class="badge badge-purple !text-[9.5px]">Uplink</span>' : ''}
-                    ${p.IS_BONDING ? '<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[9.5px] font-bold">LAG</span>' : (p.BONDING_GROUP ? `<span class="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[9.5px] font-bold">⇄ ${escapeHtml(p.BONDING_GROUP)}</span>` : '')}
-                  </div>
-                  <div class="text-[11px] text-slate-500 mt-0.5 max-w-[260px] whitespace-normal break-words">${descHtml}</div>
-                </td>
-                <td class="whitespace-nowrap">
-                  <span class="badge ${isDown ? 'badge-red' : 'badge-green'}">
-                    <span class="w-1.5 h-1.5 rounded-full ${isDown ? 'bg-rose-500' : 'bg-emerald-500'} inline-block"></span>
-                    ${isDown ? escapeHtml(p.OPERATIONAL_STATUS || 'Down') : 'Up'}
-                  </span>
-                </td>
-                <td class="text-[11px]">
-                  ${vlans.length
-                    ? `<div class="flex flex-wrap gap-1">${vlans.map(v => `<span class="badge badge-blue font-mono !text-[10px]">${escapeHtml(v)}</span>`).join('')}</div>`
-                    : `<span class="text-slate-400">${escapeHtml(p.ASSIGNMENT_POLICY || '—')}</span>`}
-                </td>
-                <td class="whitespace-nowrap font-mono text-[11px] text-slate-700">${escapeHtml(p.PORT_TYPE || '—')}</td>
-                <td class="text-right whitespace-nowrap">
-                  ${canAddClient ? `<button type="button" class="btn-ghost !px-1.5 text-brand" onclick="openConnectionWithPort('${escapeHtml(p.PORT_ID)}')">＋ Client</button>` : ''}
-                  ${canManage ? (p.IS_BONDING
-                    ? `<button type="button" class="btn-ghost !px-1.5 text-indigo-700" onclick="openSwitchBondingModal('${escapeHtml(p.SWITCH_ID)}', '${escapeHtml(p.PORT_ID)}')">Edit LAG</button>`
-                    : `<button type="button" class="btn-ghost !px-1.5" onclick="openMasterPortModal('${escapeHtml(p.PORT_ID)}')">Edit</button>`) : ''}
-                </td>
-              </tr>`;
-          }).join('')}
+        <tbody id="swPortTableBody-${escapeHtml(swId)}">
+          ${rowsHtml}
+          <tr id="swPortNoMatch-${escapeHtml(swId)}" class="${visibleCount ? 'hidden' : ''}"><td colspan="5" class="text-center text-xs text-slate-400 py-4">Tidak ada port yang cocok dengan filter aktif.</td></tr>
         </tbody>
       </table>`;
   }
@@ -3249,7 +3289,23 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
     ? (!isPickerDisabled ? `onclick="pickPortInForm('${escapeHtml(opts.pickerPrefix || 'c')}', '${escapeHtml(p.PORT_ID)}')"` : '')
     : (canManage ? `onclick="openMasterPortModal('${escapeHtml(p.PORT_ID)}')"` : '');
 
-  return `<button type="button" ${clickAttr} ${isPickerDisabled ? 'disabled' : ''} class="sw-slot ${slotCls}${lagSlotCls}${selCls}" title="${escapeHtml(tooltipParts.join('\n'))}">${innerHtml}</button>`;
+  const pState = isDown ? 'down' : (isUp ? 'up' : 'empty');
+  const pRole = isUplink ? 'uplink' : 'client';
+  const searchHay = [
+    p.PORT_NAME, p.PORT_TYPE, p.BONDING_GROUP, p.CONNECTED_SUMMARY, p.UPLINK_TARGET, p.NOTES,
+    portVlans.join(' '), p.OPERATIONAL_STATUS || 'Up', isUplink ? 'uplink' : ''
+  ].join(' ').toLowerCase();
+  const activeFilter = (opts && opts.statusFilter) || 'all';
+  const activeQ = String((opts && opts.query) || '').trim().toLowerCase();
+  const isFiltering = activeFilter !== 'all' || !!activeQ;
+  const matchesFilter = (activeFilter === 'all' ||
+    (activeFilter === 'up' && pState === 'up') ||
+    (activeFilter === 'down' && pState === 'down') ||
+    (activeFilter === 'empty' && pState === 'empty') ||
+    (activeFilter === 'uplink' && pRole === 'uplink')) && (!activeQ || searchHay.includes(activeQ));
+  const filterCls = isFiltering ? (matchesFilter ? ' slot-match' : ' slot-dimmed') : '';
+
+  return `<button type="button" ${clickAttr} ${isPickerDisabled ? 'disabled' : ''} data-port-slot="1" data-port-state="${pState}" data-port-role="${pRole}" data-port-search="${escapeHtml(searchHay)}" class="sw-slot ${slotCls}${lagSlotCls}${selCls}${filterCls}" title="${escapeHtml(tooltipParts.join('\n'))}">${innerHtml}</button>`;
 }
 
 function renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts) {
@@ -3321,7 +3377,10 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const downCnt = ports.filter(p => isPortDownStatus(p.OPERATIONAL_STATUS)).length;
   const emptyCnt = ports.filter(p => !isPortDownStatus(p.OPERATIONAL_STATUS) && !p.IS_OCCUPIED).length;
   const uplinkCnt = ports.filter(p => p.PORT_ROLE === 'Uplink').length;
-  const viewMode = opts.compact ? 'graphic' : (state.switchPortViewMode[sw.SWITCH_ID] || 'graphic');
+  const viewMode = opts.compact ? 'graphic' : ((state.switchPortViewMode && state.switchPortViewMode[sw.SWITCH_ID]) || 'graphic');
+  const statusFilter = (state.switchPortStatusFilter && state.switchPortStatusFilter[sw.SWITCH_ID]) || 'all';
+  const portQuery = (state.switchPortQuery && state.switchPortQuery[sw.SWITCH_ID]) || '';
+  const slotOpts = Object.assign({}, opts, { statusFilter, query: portQuery });
   const canManage = !!state.permissions['master:manage'];
   const detectedSpec = sw.DETECTED_PORT_SPEC || detectSwitchHardwareSpec(sw.VENDOR, sw.MODEL, sw.HOSTNAME);
   const bondingSpec = (sw.BONDING_SPEC && sw.BONDING_SPEC.prefix)
@@ -3362,11 +3421,24 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
           <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-[10px]">
             <button type="button" class="px-2 py-0.5 rounded-md font-semibold ${viewMode === 'graphic' ? 'bg-white text-brand shadow-sm' : 'text-slate-500'}" onclick="toggleSwitchPortView('${escapeHtml(sw.SWITCH_ID)}', 'graphic')">⊞ Grafik</button>
             <button type="button" class="px-2 py-0.5 rounded-md font-semibold ${viewMode === 'table' ? 'bg-white text-brand shadow-sm' : 'text-slate-500'}" onclick="toggleSwitchPortView('${escapeHtml(sw.SWITCH_ID)}', 'table')">☰ Kolom</button>
+            <button type="button" class="px-2 py-0.5 rounded-md font-semibold ${viewMode === 'both' ? 'bg-white text-brand shadow-sm' : 'text-slate-500'}" onclick="toggleSwitchPortView('${escapeHtml(sw.SWITCH_ID)}', 'both')">◫ Gabung</button>
           </div>` : ''}
         ${!opts.compact && canManage ? `<button type="button" class="text-[10.5px] font-bold text-brand hover:underline" onclick="openMasterPortModal('', '${escapeHtml(sw.SWITCH_ID)}')">＋ Port</button>` : ''}
         ${!opts.compact && total && !bondingGroups.length && canManage ? `<button type="button" class="text-[10.5px] font-bold text-indigo-700 hover:underline" onclick="openSwitchBondingModal('${escapeHtml(sw.SWITCH_ID)}')">＋ ${escapeHtml(bondingSpec.prefix)}</button>` : ''}
       </div>
     </div>`;
+
+  const filterBarHtml = (!opts.compact && total) ? `
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+      <div id="swPortFilterPills-${escapeHtml(sw.SWITCH_ID)}" class="flex flex-wrap items-center gap-1">
+        <button type="button" data-filter-key="all" class="sw-filter-pill ${statusFilter === 'all' ? 'active' : ''}" onclick="setSwitchPortStatusFilter('${escapeHtml(sw.SWITCH_ID)}', 'all')">Semua (${total})</button>
+        <button type="button" data-filter-key="up" class="sw-filter-pill pill-up ${statusFilter === 'up' ? 'active' : ''}" onclick="setSwitchPortStatusFilter('${escapeHtml(sw.SWITCH_ID)}', 'up')">Up/Isi (${upCnt})</button>
+        ${downCnt ? `<button type="button" data-filter-key="down" class="sw-filter-pill pill-down ${statusFilter === 'down' ? 'active' : ''}" onclick="setSwitchPortStatusFilter('${escapeHtml(sw.SWITCH_ID)}', 'down')">Down (${downCnt})</button>` : ''}
+        ${uplinkCnt ? `<button type="button" data-filter-key="uplink" class="sw-filter-pill ${statusFilter === 'uplink' ? 'active' : ''}" onclick="setSwitchPortStatusFilter('${escapeHtml(sw.SWITCH_ID)}', 'uplink')">↑ Uplink (${uplinkCnt})</button>` : ''}
+        <button type="button" data-filter-key="empty" class="sw-filter-pill ${statusFilter === 'empty' ? 'active' : ''}" onclick="setSwitchPortStatusFilter('${escapeHtml(sw.SWITCH_ID)}', 'empty')">Kosong (${emptyCnt})</button>
+      </div>
+      <input type="search" value="${escapeHtml(portQuery)}" placeholder="Cari port, client, VLAN..." class="field !w-44 sm:!w-52 !py-1 !px-2 !text-[11px]" oninput="setSwitchPortQuery('${escapeHtml(sw.SWITCH_ID)}', this.value)">
+    </div>` : '';
 
   if (!total) {
     const autoBtn = (!opts.compact && canManage && detectedSpec)
@@ -3378,9 +3450,19 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
     </div>`;
   }
 
+  const nmsTableHtml = (!opts.compact && (viewMode === 'table' || viewMode === 'both'))
+    ? `<div class="sw-nms-table-wrap">${renderPortsDetailTableHtml(allSwPorts, null, false, {
+        nmsMode: true,
+        switchId: sw.SWITCH_ID,
+        statusFilter,
+        query: portQuery,
+        swVlans: opts.swVlans || []
+      })}</div>`
+    : '';
+
   if (viewMode === 'table') {
     const bondingStripHtml = renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts);
-    return `${headerHtml}<div class="table-wrap border border-slate-100 rounded-lg">${renderPortsDetailTableHtml(allSwPorts, null, false, { nmsMode: true })}</div>${bondingStripHtml}`;
+    return `${headerHtml}${filterBarHtml}${nmsTableHtml}${bondingStripHtml}`;
   }
 
   // Group trailing secondary-rate / high-speed ports (e.g. Ruijie Fo0/ 40G QSFP+, Huawei 40G/100G, Arista 2x 10G SFP+) cleanly on the right
@@ -3398,7 +3480,7 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const banksHtml = [];
   for (let i = 0; i < mainPorts.length; i += 12) {
     const chunk = mainPorts.slice(i, i + 12);
-    const slots = chunk.map((p, idx) => renderChassisPortSlotHtml(p, i + idx, opts, idx % 2 === 0 ? 'top' : 'bottom', lagMetaMap)).join('');
+    const slots = chunk.map((p, idx) => renderChassisPortSlotHtml(p, i + idx, slotOpts, idx % 2 === 0 ? 'top' : 'bottom', lagMetaMap)).join('');
     banksHtml.push(`<div class="sw-group">${slots}</div>`);
   }
 
@@ -3408,12 +3490,14 @@ function renderSwitchPortsPanelHtml(sw, swPorts, opts = {}) {
   const trailingHtml = trailingPorts.length
     ? `<div class="sw-uplink-group">
          <span class="text-[9px] font-bold uppercase tracking-wider text-slate-400">${escapeHtml((trailingPorts[0].PORT_TYPE || 'SFP+') + trailingPrefixTag)}</span>
-         <div class="sw-uplink-slots">${trailingPorts.map((p, idx) => renderChassisPortSlotHtml(p, mainPorts.length + idx, opts, 'uplink', lagMetaMap)).join('')}</div>
+         <div class="sw-uplink-slots">${trailingPorts.map((p, idx) => renderChassisPortSlotHtml(p, mainPorts.length + idx, slotOpts, 'uplink', lagMetaMap)).join('')}</div>
        </div>`
     : '';
 
   const bondingStripHtml = renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts);
-  return `${headerHtml}<div class="sw-chassis"><div class="sw-bank">${banksHtml.join('')}</div>${trailingHtml}</div>${bondingStripHtml}`;
+  const chassisHtml = `<div id="swChassis-${escapeHtml(sw.SWITCH_ID)}" class="sw-chassis"><div class="sw-bank">${banksHtml.join('')}</div>${trailingHtml}</div>`;
+  const splitGap = viewMode === 'both' ? '<div class="mt-2.5"></div>' : '';
+  return `${headerHtml}${filterBarHtml}${chassisHtml}${splitGap}${nmsTableHtml}${bondingStripHtml}`;
 }
 
 async function autoGenerateDetectedSwitchPorts(switchId) {
@@ -3449,6 +3533,64 @@ function toggleSwitchPortView(switchId, mode) {
   state.switchPortViewMode[switchId] = mode;
   if (state.currentView === 'connections') renderDcInventoryFromState(state.masterAdminData);
   if (state.currentView === 'settings' && state.settingsTab === 'master' && state.masterSubTab === 'port') renderMasterPortsSection();
+}
+
+function filterSwitchPortsLive(switchId) {
+  const statusFilter = (state.switchPortStatusFilter && state.switchPortStatusFilter[switchId]) || 'all';
+  const qLower = String((state.switchPortQuery && state.switchPortQuery[switchId]) || '').trim().toLowerCase();
+  const isFiltering = statusFilter !== 'all' || !!qLower;
+
+  const pillBox = document.getElementById('swPortFilterPills-' + switchId);
+  if (pillBox) {
+    pillBox.querySelectorAll('[data-filter-key]').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.filterKey === statusFilter);
+    });
+  }
+
+  const matchCheck = el => {
+    const pState = el.dataset.portState || '';
+    const pRole = el.dataset.portRole || '';
+    const hay = el.dataset.portSearch || '';
+    const okStatus = statusFilter === 'all' ||
+      (statusFilter === 'up' && pState === 'up') ||
+      (statusFilter === 'down' && pState === 'down') ||
+      (statusFilter === 'empty' && pState === 'empty') ||
+      (statusFilter === 'uplink' && pRole === 'uplink');
+    return okStatus && (!qLower || hay.includes(qLower));
+  };
+
+  const tbody = document.getElementById('swPortTableBody-' + switchId);
+  if (tbody) {
+    let vis = 0;
+    tbody.querySelectorAll('tr[data-port-row]').forEach(tr => {
+      const ok = matchCheck(tr);
+      tr.classList.toggle('hidden', !ok);
+      if (ok) vis++;
+    });
+    const noMatchRow = document.getElementById('swPortNoMatch-' + switchId);
+    if (noMatchRow) noMatchRow.classList.toggle('hidden', vis > 0);
+  }
+
+  const chassis = document.getElementById('swChassis-' + switchId);
+  if (chassis) {
+    chassis.querySelectorAll('[data-port-slot]').forEach(slot => {
+      const ok = matchCheck(slot);
+      slot.classList.toggle('slot-dimmed', isFiltering && !ok);
+      slot.classList.toggle('slot-match', isFiltering && ok);
+    });
+  }
+}
+
+function setSwitchPortStatusFilter(switchId, filterKey) {
+  if (!state.switchPortStatusFilter) state.switchPortStatusFilter = {};
+  state.switchPortStatusFilter[switchId] = filterKey || 'all';
+  filterSwitchPortsLive(switchId);
+}
+
+function setSwitchPortQuery(switchId, query) {
+  if (!state.switchPortQuery) state.switchPortQuery = {};
+  state.switchPortQuery[switchId] = String(query || '');
+  filterSwitchPortsLive(switchId);
 }
 
 function toggleSwitchVlansExpand(switchId) {
@@ -3657,6 +3799,10 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
               const lastTrapType = String(sw.LAST_TRAP_TYPE || '');
               const snmpBadgeCls = !snmpActive ? 'badge-gray' : lastTrapType === 'linkDown' ? 'badge-red' : sw.LAST_TRAP_AT ? 'badge-green' : 'badge-blue';
               const snmpPillLabel = !snmpActive ? '' : (sw.LAST_TRAP_AT ? 'SNMP Live' : 'SNMP Ready');
+              const physTotal = swPhys.length || 0;
+              const upPct = physTotal ? Math.round((upCnt / physTotal) * 100) : 0;
+              const downPct = physTotal ? Math.round((downCnt / physTotal) * 100) : 0;
+              const liveDotCls = lastTrapType === 'linkDown' ? 'bg-rose-500 animate-pulse' : (sw.LAST_TRAP_AT ? 'bg-emerald-500 animate-pulse' : 'bg-sky-500');
 
               return `
                 <div class="bg-white rounded-xl border border-slate-200 p-3 text-[11px] space-y-2.5">
@@ -3665,9 +3811,15 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                       <div class="flex flex-wrap items-center gap-1.5">
                         <b class="text-slate-800 text-[12px]">${escapeHtml(sw.HOSTNAME)}</b>
                         ${serviceStatusBadge(sw.STATUS)}
-                        ${snmpPillLabel ? `<span class="badge ${snmpBadgeCls}" title="${escapeHtml(sw.LAST_TRAP_SUMMARY || 'Polling SNMP aktif')}">● ${escapeHtml(snmpPillLabel)}</span>` : ''}
+                        ${snmpPillLabel ? `<span class="badge ${snmpBadgeCls}" title="${escapeHtml(sw.LAST_TRAP_SUMMARY || 'Polling SNMP aktif')}"><span class="w-1.5 h-1.5 rounded-full ${liveDotCls} inline-block"></span> ${escapeHtml(snmpPillLabel)}</span>` : ''}
+                        ${physTotal ? `<span class="text-[10px] font-mono text-slate-500 font-semibold">${upPct}% isi</span>` : ''}
                       </div>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: ${escapeHtml(sw.MANAGEMENT_IP || '—')} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${sw.LAST_TRAP_SUMMARY ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(sw.LAST_TRAP_SUMMARY) + '</span>' : ''}${sw.LAST_TRAP_AT ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(sw.LAST_TRAP_AT)) + ')</span>' : ''}</div>
+                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span> · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${sw.LAST_TRAP_SUMMARY ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(sw.LAST_TRAP_SUMMARY) + '</span>' : ''}${sw.LAST_TRAP_AT ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(sw.LAST_TRAP_AT)) + ')</span>' : ''}</div>
+                      ${physTotal ? `
+                        <div class="sw-health-bar mt-1.5" title="Up/Isi: ${upCnt} · Down: ${downCnt} · Kosong: ${emptyCnt}">
+                          ${upPct ? `<div style="width:${upPct}%" class="bg-emerald-500"></div>` : ''}
+                          ${downPct ? `<div style="width:${downPct}%" class="bg-rose-500"></div>` : ''}
+                        </div>` : ''}
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
                       <button type="button" class="text-[10.5px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md px-2 py-0.5" onclick="toggleSwitchExpand('${escapeHtml(sw.SWITCH_ID)}', ${swDefaultOpen})">${isSwExpanded ? '▴ Show Less' : '▾ Show More'}</button>
@@ -3680,7 +3832,7 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                   </div>
                   ${isSwExpanded ? `
                     <div class="border-t border-slate-100 pt-2">
-                      ${renderSwitchPortsPanelHtml(sw, swPorts, { mode: 'inventory' })}
+                      ${renderSwitchPortsPanelHtml(sw, swPorts, { mode: 'inventory', swVlans })}
                     </div>
                     <div class="border-t border-slate-100 pt-2">
                       ${renderSwitchVlanPoliciesHtml(sw, swVlans, canManage)}

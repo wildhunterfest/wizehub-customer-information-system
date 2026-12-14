@@ -1374,7 +1374,7 @@ function runTests() {
   assert.ok(!ids.has('snmpTrapModal') && !ids.has('btnOpenSnmpTraps') && !ids.has('dcSnmpStatusStrip'), 'Bulky SNMP trap modal/banner must be removed in favor of simplified NMS view');
   assert.ok(allHtml.includes('openReportSub(\'import\')') && allHtml.includes('Import &amp; Export Center'), 'Reports sidebar must expose Import & Export Center item');
   assert.ok(jsFns.has('toggleThemeMode') && jsFns.has('applyThemeMode') && jsFns.has('selectImportFormType') && jsFns.has('downloadImportTemplateXlsx') && jsFns.has('exportFocusedExcel') && jsFns.has('clearUploadedImportFile'));
-  assert.ok(jsFns.has('syncSwitchSnmpAction') && jsFns.has('extractPortVlanDisplay') && jsFns.has('startDcInventoryAutoRefresh'));
+  assert.ok(jsFns.has('syncSwitchSnmpAction') && jsFns.has('extractPortVlanDisplay') && jsFns.has('startDcInventoryAutoRefresh') && jsFns.has('filterSwitchPortsLive') && jsFns.has('setSwitchPortStatusFilter') && jsFns.has('setSwitchPortQuery'));
   assert.ok(fs.existsSync(path.join(ROOT, 'assets/wizehub-logo-orange.png')), 'Orange WizeHub PNG asset must exist for favicon');
   const stylesHtml = fs.readFileSync(path.join(srcDir, 'frontend/Styles.html'), 'utf8');
   assert.ok(stylesHtml.includes('Bricolage Grotesque') && stylesHtml.includes('Plus Jakarta Sans'), 'Editorial grotesque typography must be loaded in Styles.html');
@@ -2233,6 +2233,7 @@ function runTests() {
 
   const sw5PanelHtml = renderPortsPanelFn(postSw5, postSw5AllPorts, { mode: 'inventory' });
   assert.ok(sw5PanelHtml.includes('Ports (52)'), 'Demo 52-port switch panel must display exact 52 physical ports');
+  assert.ok(sw5PanelHtml.includes('Semua (52)') && sw5PanelHtml.includes('Gabung'), 'Switch port panel must expose quick NMS filter bar & Gabung split view');
   assert.ok(sw5PanelHtml.includes('PORT-CHANNEL / Po (2)'), 'Demo 52-port switch panel must plot 2 Port-Channels');
   assert.ok(sw5PanelHtml.includes('40G (4×10G)') && sw5PanelHtml.includes('20G (2×10G)'), 'Demo 52-port switch panel must compute aggregate bandwidth for Po1 & Po2');
   assert.ok(sw5PanelHtml.includes('slot-lag-c0') && sw5PanelHtml.includes('Po1') && sw5PanelHtml.includes('Po2'), 'Physical member slots must carry color-coded lag indicator without stretching layout');
