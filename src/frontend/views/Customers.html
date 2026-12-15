@@ -6,6 +6,7 @@
       <p id="customersSubtitle" class="text-[12px] text-slate-500 mt-1">Kelola seluruh data pelanggan, status layanan, dan kelengkapan informasi.</p>
     </div>
     <div class="flex flex-wrap gap-2">
+      <button id="btnCustAuditDup" class="btn-secondary permission-customer-edit" onclick="openCustomerDuplicatesAudit()"><span class="ui-ico ui-ico-xs" data-ui-icon="git-merge"></span><span>Audit Duplikat</span></button>
       <button id="btnCustSyncSheets" class="btn-secondary permission-customer-edit" onclick="syncSheetsNow()">⇄ Sync Sheets</button>
       <button class="btn-secondary" onclick="openReportSub('import')">⇵ Import &amp; Form .xlsx</button>
       <button class="btn-secondary permission-report-export" onclick="exportCustomersCurrentView()">↓ Export CSV</button>

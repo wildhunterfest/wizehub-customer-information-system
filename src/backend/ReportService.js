@@ -314,6 +314,10 @@ function normalizeCsvImportHeader_(header) {
     PERUSAHAAN: "COMPANY_NAME",
     COMPANY: "COMPANY_NAME",
     COMPANY_NAME: "COMPANY_NAME",
+    ID_PELANGGAN: "ID_PELANGGAN",
+    EXTERNAL_CUSTOMER_ID: "ID_PELANGGAN",
+    CUSTOMER_CODE: "ID_PELANGGAN",
+    CID_ERP: "ID_PELANGGAN",
     TIPE_PELANGGAN: "CUSTOMER_TYPE",
     JENIS_PELANGGAN: "CUSTOMER_TYPE",
     CUSTOMER_TYPE: "CUSTOMER_TYPE",
@@ -609,6 +613,8 @@ function parseCustomerImportRows_(input) {
   var rules = getActiveValidationRules_();
   var preview = [];
   var skippedTemplateRows = 0;
+  var seenBatchExtIds = {};
+  var seenBatchNames = {};
 
   for (var i = 1; i < grid.length; i++) {
     var rowVals = grid[i];
@@ -618,6 +624,7 @@ function parseCustomerImportRows_(input) {
     }
 
     var obj = {
+      ID_PELANGGAN: "",
       CUSTOMER_TYPE: "",
       CUSTOMER_NAME: "",
       COMPANY_NAME: "",
@@ -650,6 +657,30 @@ function parseCustomerImportRows_(input) {
 
     var evalRes = validateCustomerPayload_(obj, obj.CUSTOMER_STATUS.toLowerCase() === "draft", rules);
     var duplicates = findCustomerDuplicates_(obj, null);
+
+    // Also flag intra-batch duplicates (same ID_PELANGGAN or normalized company name within this import file)
+    var bExtId = typeof normalizeExternalCustomerId_ === "function" ? normalizeExternalCustomerId_(obj.ID_PELANGGAN) : clean_(obj.ID_PELANGGAN).toUpperCase();
+    var bNormName = typeof normalizeDedupCompanyName_ === "function" ? normalizeDedupCompanyName_(obj.COMPANY_NAME || obj.CUSTOMER_NAME) : "";
+    if (bExtId && seenBatchExtIds[bExtId]) {
+      duplicates.push({
+        customerId: "BATCH-ROW-" + seenBatchExtIds[bExtId],
+        externalId: bExtId,
+        customerName: obj.CUSTOMER_NAME,
+        exactExternalIdMatch: true,
+        reasons: ["ID Pelanggan identik dengan baris #" + seenBatchExtIds[bExtId] + " pada file yang sama"]
+      });
+    } else if (bExtId) {
+      seenBatchExtIds[bExtId] = i + 1;
+    }
+    if (bNormName && seenBatchNames[bNormName] && !bExtId) {
+      duplicates.push({
+        customerId: "BATCH-ROW-" + seenBatchNames[bNormName],
+        customerName: obj.CUSTOMER_NAME,
+        reasons: ["Nama perusahaan identik dengan baris #" + seenBatchNames[bNormName] + " pada file yang sama"]
+      });
+    } else if (bNormName && !seenBatchNames[bNormName]) {
+      seenBatchNames[bNormName] = i + 1;
+    }
 
     var status = "READY";
     if (!obj.CUSTOMER_NAME || !obj.CUSTOMER_TYPE || evalRes.hasInvalid) {
@@ -710,6 +741,15 @@ function apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates) {
       if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
     });
 
+    var existingExtIdSet = {};
+    existingCustomers.forEach(function(c) {
+      if (isTrue_(c.IS_DELETED)) return;
+      var ne = typeof normalizeExternalCustomerId_ === "function"
+        ? normalizeExternalCustomerId_(c.ID_PELANGGAN, parseJsonSafe_(c.EXTENDED_FIELDS_JSON, {}))
+        : clean_(c.ID_PELANGGAN).toUpperCase();
+      if (ne) existingExtIdSet[ne] = clean_(c.CUSTOMER_ID);
+    });
+
     var toInsert = [];
     var importedIds = [];
     var skipped = [];
@@ -718,6 +758,13 @@ function apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates) {
     rows.forEach(function(item) {
       if (item.status === "INVALID") {
         skipped.push({ rowNumber: item.rowNumber, reason: item.errors.join("; ") });
+        return;
+      }
+      var itemExtId = typeof normalizeExternalCustomerId_ === "function"
+        ? normalizeExternalCustomerId_(item.data && item.data.ID_PELANGGAN)
+        : clean_(item.data && item.data.ID_PELANGGAN).toUpperCase();
+      if (itemExtId && existingExtIdSet[itemExtId]) {
+        skipped.push({ rowNumber: item.rowNumber, reason: "Duplikat ID_PELANGGAN '" + itemExtId + "' (sudah terdaftar di " + existingExtIdSet[itemExtId] + ") — dilewati untuk mencegah CUSTOMER_ID ganda" });
         return;
       }
       if (isTrue_(skipDuplicates) && item.status === "DUPLICATE_WARNING") {
@@ -730,6 +777,7 @@ function apiCommitCustomerImport(sessionToken, payloadOrCsv, skipDuplicates) {
       while (seq.length < 4) seq = "0" + seq;
       var id = "CUS-" + seq;
       importedIds.push(id);
+      if (itemExtId) existingExtIdSet[itemExtId] = id;
 
       toInsert.push(Object.assign({}, item.data, {
         CUSTOMER_ID: id,

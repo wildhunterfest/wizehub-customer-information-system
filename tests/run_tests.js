@@ -4321,6 +4321,103 @@ function runTests() {
   const portalCheck = apiBox.apiRunFullSectionCheck(apiTok, { section: 'all', includeData: false });
   assert.strictEqual(portalCheck.summary.totalSections, 11);
 
+  console.log('29. Testing Customer Duplicate Audit, Lossless Cascade Merge, Bot Alias Resolution & Prevention Guards...');
+  const dedupBox = createGasSandbox();
+  const dedupTok = bootstrapSuperAdminForTest(dedupBox).sessionToken;
+
+  // 29a) Multi-row CIFO sheet sync with identical ID_PELANGGAN MUST create ONLY 1 canonical CUSTOMER_ID and store extra billing line in CUSTOMER_SITES
+  const csh = dedupBox.getDatabase_().insertSheet('CIFO');
+  csh.getRange(1, 1, 1, 10).setValues([[
+    'ID PELANGGAN', 'PERUSAHAAN', 'CABANG', 'SEGMEN', 'LAYANAN', 'BANDWIDTH', 'NO HP', 'IP ADDRESS', 'HARGA SETELAH PPN', 'STATUS BERLANGGANAN'
+  ]]);
+  csh.getRange(2, 1, 3, 10).setValues([
+    ['ID-DEMO-9001', 'PT Demo Suites Hotel', 'Bandung', 'Enterprise', 'Enterprise', '100 Mbps', '081110009001', '198.51.100.19', 'Rp 3.885.000', 'Active'],
+    ['ID-DEMO-9001', 'PT Demo Suites Hotel', 'Bandung', 'Enterprise', 'Enterprise', '100 Mbps', '081110009001', '198.51.100.19', 'Rp 3.885.000', 'Active'],
+    ['ID-DEMO-9001', 'PT Demo Suites Hotel', 'Bandung', 'Enterprise', 'Enterprise', '50 Mbps',  '081110009001', '198.51.100.20', 'Rp 1.110.000', 'Active']
+  ]);
+  const syncDedupRes = dedupBox.apiSyncSourceSheets(dedupTok);
+  assert.strictEqual(syncDedupRes.totalInserted, 1, 'Multi-row CIFO sync with identical ID_PELANGGAN must create ONLY 1 CUSTOMER_ID');
+  const afterSyncList = dedupBox.apiGetCustomers(dedupTok, { externalId: 'ID-DEMO-9001' });
+  assert.strictEqual(afterSyncList.items.length, 1, 'Exact externalId lookup must return 1 canonical customer');
+  const syncSites = dedupBox.apiGetCustomerSites(dedupTok, afterSyncList.items[0].CUSTOMER_ID);
+  assert.ok(Array.isArray(syncSites.sites) && syncSites.sites.length >= 1, 'Distinct second billing/bandwidth row from CIFO sync must be preserved in CUSTOMER_SITES');
+
+  // 29b) Hard-guard on apiAddCustomer: NEVER allow duplicate ID_PELANGGAN even with ignoreDuplicateWarning=true
+  const blockedAdd = dedupBox.apiAddCustomer(dedupTok, {
+    customerName: 'PT Demo Suites Hotel Duplicate',
+    companyName: 'PT Demo Suites Hotel',
+    customerType: 'Enterprise',
+    extendedFields: { ID_PELANGGAN: 'ID-DEMO-9001' },
+    ignoreDuplicateWarning: true
+  });
+  assert.strictEqual(blockedAdd.success, false, 'apiAddCustomer must hard-block duplicate ID_PELANGGAN');
+  assert.strictEqual(blockedAdd.duplicateExternalId, true);
+  assert.strictEqual(blockedAdd.existingCustomerId, afterSyncList.items[0].CUSTOMER_ID);
+
+  // 29c) Intra-batch CSV import duplicate ID_PELANGGAN guard
+  const dupCsv = [
+    'ID_PELANGGAN,CUSTOMER_NAME,COMPANY_NAME,CUSTOMER_TYPE,PHONE,STATUS',
+    'ID-DEMO-7777,PT Demo Batch Unique,PT Demo Batch Unique,Corporate,08120007777,Active',
+    'ID-DEMO-7777,PT Demo Batch Unique,PT Demo Batch Unique,Corporate,08120007777,Active'
+  ].join('\n');
+  const impDedup = dedupBox.apiCommitCustomerImport(dedupTok, { csvText: dupCsv }, false);
+  assert.strictEqual(impDedup.importedCount, 1, 'Batch import must never create 2 CUSTOMER_IDs for identical ID_PELANGGAN');
+  assert.strictEqual(impDedup.skippedCount, 1);
+
+  // 29d) Simulate historical 4-way duplicate cluster in DB (matching real production pattern) + relations on different duplicates
+  const nowLegacy = new Date();
+  dedupBox.appendObjectsBatch_(dedupBox.DB.CUSTOMERS, [
+    { CUSTOMER_ID: 'CUS-0021', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Legacy Quad Corp', COMPANY_NAME: 'PT Legacy Quad Corp', CUSTOMER_STATUS: 'Active', PHONE: '08119990001', CITY: 'Bandung', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-LEG-8888', BANDWIDTH: '100 Mbps', IP_ADDRESS: '198.51.100.88', MRR_AFTER_TAX: 'Rp 3.885.000', COMPLETENESS_STATUS: 'Complete', IS_DELETED: false, CREATED_AT: nowLegacy, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-LEG-8888' }) },
+    { CUSTOMER_ID: 'CUS-0028', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Legacy Quad Corp', COMPANY_NAME: 'PT Legacy Quad Corp', CUSTOMER_STATUS: 'Active', PHONE: '08119990001', CITY: 'Bandung', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-LEG-8888', BANDWIDTH: '100 Mbps', IP_ADDRESS: '198.51.100.88', MRR_AFTER_TAX: 'Rp 3.885.000', COMPLETENESS_STATUS: 'Complete', IS_DELETED: false, CREATED_AT: nowLegacy, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-LEG-8888' }) },
+    { CUSTOMER_ID: 'CUS-2987', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Legacy Quad Corp', COMPANY_NAME: 'PT Legacy Quad Corp', CUSTOMER_STATUS: 'Active', PHONE: '08119990001', CITY: 'Bandung', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-LEG-8888', BANDWIDTH: '100 Mbps', IP_ADDRESS: '198.51.100.88', MRR_AFTER_TAX: 'Rp 3.885.000', COMPLETENESS_STATUS: 'Complete', IS_DELETED: false, CREATED_AT: nowLegacy, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-LEG-8888' }) },
+    { CUSTOMER_ID: 'CUS-3206', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Legacy Quad Corp', COMPANY_NAME: 'PT Legacy Quad Corp', CUSTOMER_STATUS: 'Active', PHONE: '08119990001', CITY: 'Bandung', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-LEG-8888', BANDWIDTH: '100 Mbps', IP_ADDRESS: '198.51.100.88', MRR_AFTER_TAX: 'Rp 1.110.000', COMPLETENESS_STATUS: 'Complete', IS_DELETED: false, CREATED_AT: nowLegacy, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-LEG-8888' }) },
+    // Different non-empty ID_PELANGGAN with same company name -> must go to manual reviewClusters, NEVER auto-merged!
+    { CUSTOMER_ID: 'CUS-4001', CUSTOMER_TYPE: 'Corporate', CUSTOMER_NAME: 'PT Separate Branch Group', COMPANY_NAME: 'PT Separate Branch Group', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-SEP-01', IS_DELETED: false, CREATED_AT: nowLegacy, EXTENDED_FIELDS_JSON: '{}' },
+    { CUSTOMER_ID: 'CUS-4002', CUSTOMER_TYPE: 'Corporate', CUSTOMER_NAME: 'PT Separate Branch Group', COMPANY_NAME: 'PT Separate Branch Group', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-SEP-02', IS_DELETED: false, CREATED_AT: nowLegacy, EXTENDED_FIELDS_JSON: '{}' }
+  ]);
+  // Attach 2 sites to CUS-0028 so it wins canonical master, and attach Interaction + IPAM to CUS-2987
+  dedupBox.apiSaveCustomerSite(dedupTok, { customerId: 'CUS-0028', siteName: 'Site Utama A', siteStatus: 'Active', priceExcPpn: 'Rp 2.500.000' });
+  dedupBox.apiSaveCustomerSite(dedupTok, { customerId: 'CUS-0028', siteName: 'Site Cabang B', siteStatus: 'Active', priceExcPpn: 'Rp 2.110.000' });
+  dedupBox.apiSaveInteraction(dedupTok, { customerId: 'CUS-2987', interactionType: 'Support', channel: 'WhatsApp', summary: 'Follow-up link backup', followUpStatus: 'Open' });
+  dedupBox.apiSaveIpamSubnet(dedupTok, { cidr: '203.0.113.0/24', ownerEntity: 'CIFO', regionCode: 'BDG', role: 'Customer', status: 'Active' });
+  dedupBox.apiSaveIpamAddress(dedupTok, { ipAddress: '203.0.113.88', customerId: 'CUS-2987', status: 'Active', role: 'Customer' });
+
+  const preAudit = dedupBox.apiAuditCustomerDuplicates(dedupTok);
+  assert.strictEqual(preAudit.summary.duplicateClusters, 1, 'Should detect exactly 1 auto-mergeable duplicate cluster');
+  assert.strictEqual(preAudit.summary.excessDuplicateRecords, 3, 'Should flag 3 excess duplicate CUS IDs');
+  assert.strictEqual(preAudit.clusters[0].recommendedMasterId, 'CUS-0028', 'CUS-0028 (2 sites linked) must be selected as canonical master');
+  assert.strictEqual(preAudit.summary.manualReviewClusters, 1, 'Different ID_PELANGGAN pair must stay in manual reviewClusters');
+
+  // Verify /check/all warns about duplicates before merge
+  const preCheck = dedupBox.apiRunFullSectionCheck_(dedupTok, { sections: ['customers'], allowedScopes: ['*'] });
+  assert.strictEqual(preCheck.sections.customers.metrics.duplicateClusters, 1);
+  assert.strictEqual(preCheck.sections.customers.status, 'WARN');
+
+  // Execute lossless cascade consolidation
+  const mergeRes = dedupBox.apiConsolidateCustomerDuplicates(dedupTok, {});
+  assert.strictEqual(mergeRes.success, true);
+  assert.strictEqual(mergeRes.clustersMerged, 1);
+  assert.strictEqual(mergeRes.recordsMerged, 3);
+  assert.strictEqual(mergeRes.sitesPreserved, 1, 'Distinct Rp 1.110.000 line from CUS-3206 must be preserved as Site under CUS-0028');
+  assert.strictEqual(mergeRes.remainingDuplicates, 0, 'Zero duplicate clusters must remain after merge');
+
+  // Verify only 1 active CUS-0028 remains for ID-LEG-8888, while CUS-4001 & CUS-4002 remain untouched
+  const postQuadList = dedupBox.apiGetCustomers(dedupTok, { externalId: 'ID-LEG-8888' });
+  assert.strictEqual(postQuadList.items.length, 1);
+  assert.strictEqual(postQuadList.items[0].CUSTOMER_ID, 'CUS-0028');
+  assert.strictEqual(dedupBox.apiGetCustomers(dedupTok, { search: 'Separate Branch Group' }).items.length, 2, 'Distinct ID_PELANGGAN customers must not be auto-merged');
+
+  // Verify ALL relations (3 sites, 1 interaction, 1 IPAM allocation) moved cleanly to CUS-0028
+  const masterDet = dedupBox.apiGetCustomerDetail(dedupTok, 'CUS-0028');
+  assert.strictEqual(masterDet.sites.length, 3, 'CUS-0028 must hold original 2 sites + 1 preserved Rp 1.110.000 service site');
+  assert.strictEqual(masterDet.interactions.length, 1, 'Interaction from CUS-2987 must be re-pointed to CUS-0028');
+  assert.strictEqual(masterDet.ipamAllocations.addresses.length, 1, 'IPAM address from CUS-2987 must be re-pointed to CUS-0028');
+
+  // Verify Bot Alias Resolution: querying retired CUS-3206 resolves cleanly to canonical CUS-0028!
+  const aliasDet = dedupBox.apiGetCustomerDetail(dedupTok, 'CUS-3206');
+  assert.strictEqual(aliasDet.canonicalCustomerId, 'CUS-0028');
+  assert.strictEqual(aliasDet.resolvedFromMergedId, 'CUS-3206');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 
