@@ -1028,7 +1028,7 @@ function exportCustomersCurrentView() {
 function setCustomerTab(tab) {
   state.customerTab = tab;
   state.customerPage = 1;
-  ['all', 'CIFO', 'SIMAYA', 'FORTIVA', 'localloop', 'bundling', 'archived'].forEach(t => {
+  ['all', 'CIFO', 'SIMAYA', 'FORTIVA', 'localloop', 'bundling', 'split', 'archived'].forEach(t => {
     const el = document.getElementById('custTab-' + t);
     if (el) el.classList.toggle('active', t === tab);
   });
@@ -1041,6 +1041,10 @@ function setCustomerTab(tab) {
     typeFilter.value = '';
     typeFilter.disabled = false;
     document.getElementById('customersTitle').textContent = 'Bundling & Multi-Site Customers';
+  } else if (tab === 'split') {
+    typeFilter.value = '';
+    typeFilter.disabled = false;
+    document.getElementById('customersTitle').textContent = 'Split Payment Customers (Fresh Money + Barter)';
   } else if (tab === 'archived') {
     typeFilter.value = '';
     typeFilter.disabled = false;
@@ -1084,6 +1088,7 @@ async function loadCustomers() {
     completenessStatus: valueOf('customerCompletenessFilter'),
     sourceSheet: ['CIFO', 'SIMAYA', 'FORTIVA'].includes(state.customerTab) ? state.customerTab : '',
     bundlingOnly: state.customerTab === 'bundling',
+    splitPaymentOnly: state.customerTab === 'split',
     archivedOnly: state.customerTab === 'archived',
     page: state.customerPage,
     pageSize: state.pageSize,
@@ -1155,6 +1160,7 @@ function renderCustomerTable() {
                 <span class="badge ${c.CUSTOMER_TYPE === 'Local Loop' ? 'badge-purple' : 'badge-gray'}">${escapeHtml(c.CUSTOMER_TYPE)}</span>
                 ${c.BANDWIDTH || c.SERVICE_TYPE ? `<div class="text-[10px] text-slate-500 mt-0.5 max-w-[240px] whitespace-normal break-words">${renderExpandableTextHtml([c.SERVICE_TYPE, c.BANDWIDTH].filter(Boolean).join(' · '), 56)}</div>` : ''}
                 ${c.MRR_AFTER_TAX ? `<div class="text-[10.5px] font-semibold text-emerald-700 mt-0.5">${escapeHtml(formatRupiahDisplay(c.MRR_AFTER_TAX))}</div>` : ''}
+                ${(c.IS_SPLIT_PAYMENT && c.PAYMENT_SUMMARY) ? `<div class="text-[10px] font-semibold text-amber-700 mt-0.5 whitespace-normal">Split Payment${c.PAYMENT_SUMMARY.freshMoneyFormatted ? ' · Fresh ' + escapeHtml(c.PAYMENT_SUMMARY.freshMoneyFormatted) : ''}${c.PAYMENT_SUMMARY.barterFormatted ? ' + Barter ' + escapeHtml(c.PAYMENT_SUMMARY.barterFormatted) : ''}${c.PAYMENT_SUMMARY.partnerProducts && c.PAYMENT_SUMMARY.partnerProducts.length ? ' (' + escapeHtml(c.PAYMENT_SUMMARY.partnerProducts.join(', ')) + ')' : ''}</div>` : ''}
                 ${(c.SITE_TOTAL || c.SITE_INDUK) ? `<div class="text-[10px] font-semibold text-slate-700 mt-0.5 whitespace-normal">⬢ ${c.SITE_TOTAL} Site (${c.SITE_ACTIVE} Active${c.SITE_CHURN ? ', ' + c.SITE_CHURN + ' Churn' : ''}${c.SITE_TERMINATE ? ', ' + c.SITE_TERMINATE + ' Terminate' : ''})${c.SITE_ACTIVE_MRR ? ' · ' + escapeHtml(c.SITE_ACTIVE_MRR) : ''}</div>` : ''}
                 ${c.INTERCONNECTION_SUMMARY ? `<div class="text-[10px] text-indigo-700 font-medium mt-0.5 max-w-[240px] whitespace-normal break-words">⌘ ${renderExpandableTextHtml(c.INTERCONNECTION_SUMMARY, 58)}</div>` : ''}
               </td>
@@ -1312,6 +1318,7 @@ function renderCustomerDetail(data) {
       <div class="text-slate-800 font-medium mt-0.5 break-words">${renderExpandableTextHtml(val, 95)}</div>
     </div>`).join('');
 
+  renderCustomerPaymentSchemeCard(data.paymentSummary || null);
   renderCustomerSitesCard(data.sites || [], data.siteStats || {});
 
   const openIssues = (data.issues || []).filter(i => i.ISSUE_STATUS !== 'Resolved');
@@ -4702,11 +4709,13 @@ async function loadCustomerDuplicatesPanel() {
     const sum = audit.summary || {};
     const clusters = audit.clusters || [];
     const reviews = audit.reviewClusters || [];
+  const totalCountBadge = (sum.duplicateClusters || 0) + (sum.misclassifiedSplitPaymentCustomers || 0);
     const badge = document.getElementById('dqDupTabBadge');
     if (badge) {
-      badge.textContent = String(sum.duplicateClusters || 0);
-      badge.classList.toggle('hidden', !(sum.duplicateClusters > 0));
+      badge.textContent = String(totalCountBadge);
+      badge.classList.toggle('hidden', !(totalCountBadge > 0));
     }
+    const splitSiteGroups = audit.splitPaymentSites || [];
 
     const rel = sum.affectedRelations || {};
     const relTotal = (rel.sites || 0) + (rel.interconnections || 0) + (rel.ipamAddresses || 0) + (rel.ipamSubnets || 0) + (rel.interactions || 0);
@@ -4754,7 +4763,7 @@ async function loadCustomerDuplicatesPanel() {
                       ].filter(Boolean);
                       return `<tr class="${isMaster ? 'bg-emerald-50/40' : ''}">
                         <td>${isMaster ? '<span class="badge badge-green !text-[9.5px]">MASTER KANONIK</span>' : '<span class="badge badge-red !text-[9.5px]">DUPLIKAT</span>'}</td>
-                        <td class="font-mono font-bold text-[11.5px]"><button type="button" class="text-brand hover:underline" onclick="openCustomerDetail('${escapeHtml(m.customerId)}')">${escapeHtml(m.customerId)}</button></td>
+                        <td class="font-mono font-bold text-[11.5px]"><button type="button" class="text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(m.customerId)}')">${escapeHtml(m.customerId)}</button></td>
                         <td class="font-mono text-[11px] text-slate-600">${escapeHtml(m.externalId || '—')}</td>
                         <td class="text-[11px]">
                           <div class="font-semibold text-ink">${escapeHtml(m.customerType || '—')}${m.bandwidth ? ' · ' + escapeHtml(m.bandwidth) : ''}</div>
@@ -4795,20 +4804,55 @@ async function loadCustomerDuplicatesPanel() {
         </div>`
       : '';
 
+    const splitSitesHtml = splitSiteGroups.length
+      ? `<div class="card overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-amber-50/50">
+            <div>
+              <div class="font-display font-bold text-[13.5px] text-amber-900">Split Payment Salah Klasifikasi di Multi-Site Bundling (${splitSiteGroups.length} Pelanggan · ${sum.misclassifiedSplitPaymentSites || 0} Baris)</div>
+              <div class="text-[10.5px] text-amber-800 mt-0.5">Baris berikut berada pada <b>1 site fisik yang sama</b> (Fresh Money + Semi Barter / Barter / Walanja), bukan pelanggan multi-site. Pindahkan ke Skema Split Payment agar Multi-Site Bundling tetap akurat.</div>
+            </div>
+            ${canEdit ? `<button type="button" id="btnMigrateAllSplitSites" class="btn-primary !py-1.5 !text-[11px]" onclick="migrateSplitPaymentSitesAction('')">
+              ${uiIcon('git-merge', 'ui-ico-xs')}<span>Pindahkan Semua ke Split Payment</span>
+            </button>` : ''}
+          </div>
+          <div class="divide-y divide-slate-100">
+            ${splitSiteGroups.map(grp => `
+              <div class="p-4 space-y-2">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" class="font-mono font-bold text-[11.5px] text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(grp.customerId)}')">${escapeHtml(grp.customerId)}</button>
+                    <span class="font-bold text-[12.5px] text-ink">${escapeHtml(grp.companyName)}</span>
+                    ${grp.externalId ? `<span class="badge badge-blue font-mono !text-[10px]">${escapeHtml(grp.externalId)}</span>` : ''}
+                    ${grp.siteName ? `<span class="badge badge-gray !text-[10px]">Site: ${escapeHtml(grp.siteName)}</span>` : ''}
+                  </div>
+                  ${canEdit ? `<button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="migrateSplitPaymentSitesAction('${escapeHtml(grp.customerId)}')">Pindahkan ke Split Payment</button>` : ''}
+                </div>
+                <div class="flex flex-wrap gap-2 text-[11px]">
+                  ${(grp.components || []).map(cp => `<div class="rounded-lg border border-slate-200 px-2.5 py-1.5 bg-white">
+                    <span class="badge ${cp.detectedMethod === 'Fresh Money' ? 'badge-green' : 'badge-yellow'} !text-[9.5px]">${escapeHtml(cp.detectedMethod)}${cp.detectedPartnerProduct ? ' · ' + escapeHtml(cp.detectedPartnerProduct) : ''}</span>
+                    <span class="font-mono font-bold text-ink ml-1.5">${escapeHtml(cp.priceExcPpn || 'Rp 0')}</span>
+                    <span class="text-slate-500 ml-1">${escapeHtml(cp.serviceName || cp.siteRecordId)}</span>
+                  </div>`).join('')}
+                </div>
+              </div>`).join('')}
+          </div>
+        </div>`
+      : '';
+
     container.innerHTML = `
       <div class="card p-5 space-y-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div class="eyebrow mb-1">Single Canonical Customer Identity &middot; Bot &amp; API Integrity</div>
-            <h2 class="font-display font-extrabold text-[17px] text-ink">Audit &amp; Konsolidasi Duplikat Pelanggan</h2>
-            <p class="text-[11.5px] text-slate-500 mt-0.5">Menyatukan seluruh record ganda menjadi <b>1 CUSTOMER_ID kanonik</b>. Layanan/MRR berbeda otomatis disimpan sebagai Site, dan seluruh relasi (Sites, Interkoneksi, IPAM, Interaksi, Audit) dipindahkan otomatis tanpa kehilangan data.</p>
+            <div class="eyebrow mb-1">Single Canonical Customer Identity &middot; Split Payment Separation</div>
+            <h2 class="font-display font-extrabold text-[17px] text-ink">Audit Duplikat Pelanggan &amp; Split Payment</h2>
+            <p class="text-[11.5px] text-slate-500 mt-0.5">Menyatukan record ganda ke <b>1 CUSTOMER_ID kanonik</b>, serta memisahkan skema <b>Split Payment (Fresh Money + Barter / Walanja)</b> pada 1 site fisik keluar dari <b>Multi-Site Bundling</b>.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadCustomerDuplicatesPanel()">
               ${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Audit Ulang</span>
             </button>
-            ${(canEdit && clusters.length > 0) ? `<button type="button" id="btnConsolidateAllDups" class="btn-primary !py-1.5 !text-[11.5px]" onclick="consolidateAllDuplicatesAction(${clusters.length}, ${sum.excessDuplicateRecords || 0})">
-              ${uiIcon('git-merge', 'ui-ico-xs')}<span>Gabung Semua Duplikat (${sum.excessDuplicateRecords || 0})</span>
+            ${(canEdit && (clusters.length > 0 || splitSiteGroups.length > 0)) ? `<button type="button" id="btnConsolidateAllDups" class="btn-primary !py-1.5 !text-[11.5px]" onclick="consolidateAllDuplicatesAction(${clusters.length}, ${sum.excessDuplicateRecords || 0})">
+              ${uiIcon('git-merge', 'ui-ico-xs')}<span>Rapikan Semua (${(sum.excessDuplicateRecords || 0) + (sum.misclassifiedSplitPaymentSites || 0)})</span>
             </button>` : ''}
           </div>
         </div>
@@ -4816,10 +4860,11 @@ async function loadCustomerDuplicatesPanel() {
           <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Pelanggan Aktif</div><div class="font-display text-xl font-extrabold text-ink mt-1">${(sum.totalActiveCustomers || 0).toLocaleString('id-ID')}</div></div>
           <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Klaster Duplikat</div><div class="font-display text-xl font-extrabold ${clusters.length ? 'text-rose-600' : 'text-emerald-700'} mt-1">${clusters.length}</div></div>
           <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">ID Ganda Berlebih</div><div class="font-display text-xl font-extrabold ${sum.excessDuplicateRecords ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.excessDuplicateRecords || 0}</div></div>
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Unik Pasca-Merge</div><div class="font-display text-xl font-extrabold text-emerald-700 mt-1">${(sum.uniqueCustomersAfterDedup || 0).toLocaleString('id-ID')}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Split Salah Bundling</div><div class="font-display text-xl font-extrabold ${sum.misclassifiedSplitPaymentSites ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.misclassifiedSplitPaymentSites || 0}</div></div>
           <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Relasi Dipindah</div><div class="font-display text-xl font-extrabold text-brand mt-1">${relTotal}</div></div>
         </div>
       </div>
+      ${splitSitesHtml}
       ${clusterCardsHtml}
       ${reviewHtml}`;
   } catch (err) {
@@ -4840,6 +4885,172 @@ async function consolidateSingleDuplicateCluster(clusterKey, masterId, companyNa
     await loadCustomerDuplicatesPanel();
     loadCustomers();
     loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function migrateSplitPaymentSitesAction(customerId) {
+  const ok = await showConfirm({
+    title: customerId ? `Pindahkan Split Payment ${customerId} dari Bundling?` : 'Pindahkan Seluruh Split Payment dari Multi-Site Bundling?',
+    message: 'Baris pembayaran Fresh Money + Barter / Semi Barter pada 1 site fisik yang sama akan dipindahkan ke Skema Split Payment pelanggan dan dihapus dari tabel Multi-Site Bundling.',
+    confirmText: 'Pindahkan Sekarang'
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiMigrateSplitPaymentSites', customerId || '');
+    showToast(res.message);
+    await loadCustomerDuplicatesPanel();
+    loadCustomers();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function renderCustomerPaymentSchemeCard(paySum) {
+  const badgeEl = document.getElementById('detPaymentSchemeBadge');
+  const totalEl = document.getElementById('detPaymentTotalBadge');
+  const barEl = document.getElementById('detPaymentSummaryBar');
+  const tblEl = document.getElementById('detPaymentSplitsTable');
+  if (!badgeEl || !tblEl) return;
+
+  const ps = paySum || { scheme: 'Full Fresh Money', isSplitPayment: false, totalAmount: 0, totalFormatted: '', freshMoneyAmount: 0, barterAmount: 0, freshMoneyPct: 100, barterPct: 0, partnerProducts: [], splits: [] };
+  const splits = ps.splits || [];
+  const canEdit = !!(state.permissions && state.permissions['customer:edit']);
+
+  badgeEl.className = 'badge ' + (ps.isSplitPayment ? 'badge-yellow' : (ps.barterAmount > 0 ? 'badge-purple' : 'badge-gray'));
+  badgeEl.textContent = ps.scheme || 'Full Fresh Money';
+  if (totalEl) {
+    totalEl.textContent = ps.totalFormatted || 'Rp 0';
+    totalEl.classList.toggle('hidden', !ps.totalFormatted);
+  }
+
+  if (barEl) {
+    if (ps.isSplitPayment && ps.totalAmount > 0) {
+      barEl.classList.remove('hidden');
+      barEl.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] mb-1.5">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="inline-flex items-center gap-1.5 font-semibold text-emerald-700"><span class="status-dot green"></span>Fresh Money: <b class="font-mono">${escapeHtml(ps.freshMoneyFormatted || 'Rp 0')}</b> (${ps.freshMoneyPct}%)</span>
+            <span class="inline-flex items-center gap-1.5 font-semibold text-amber-700"><span class="status-dot amber"></span>Barter${ps.partnerProducts && ps.partnerProducts.length ? ' (' + escapeHtml(ps.partnerProducts.join(', ')) + ')' : ''}: <b class="font-mono">${escapeHtml(ps.barterFormatted || 'Rp 0')}</b> (${ps.barterPct}%)</span>
+          </div>
+          <span class="font-mono font-bold text-ink">Total: ${escapeHtml(ps.totalFormatted)}</span>
+        </div>
+        <div class="h-2.5 w-full rounded-full overflow-hidden flex bg-slate-200">
+          <div style="width:${ps.freshMoneyPct}%" class="bg-emerald-500 h-full"></div>
+          <div style="width:${ps.barterPct}%" class="bg-amber-500 h-full"></div>
+        </div>`;
+    } else {
+      barEl.classList.add('hidden');
+      barEl.innerHTML = '';
+    }
+  }
+
+  tblEl.innerHTML = splits.length
+    ? `<table>
+        <thead><tr><th>ID / No. FB</th><th>Metode &amp; Produk Barter</th><th>Keterangan Layanan</th><th>Periode</th><th>Nominal &amp; Porsi</th><th>Status</th><th class="text-right">Aksi</th></tr></thead>
+        <tbody>
+          ${splits.map(sp => `
+            <tr>
+              <td class="font-mono text-[11px]">
+                <div class="font-bold text-brand">${escapeHtml(sp.splitId)}</div>
+                ${sp.noFb ? `<div class="text-[10px] text-slate-400">${escapeHtml(sp.noFb)}</div>` : ''}
+              </td>
+              <td>
+                <span class="badge ${sp.category === 'barter' ? 'badge-yellow' : 'badge-green'} !text-[10px]">${escapeHtml(sp.method)}</span>
+                ${sp.partnerProduct ? `<div class="text-[10.5px] font-bold text-indigo-700 mt-0.5">Produk: ${escapeHtml(sp.partnerProduct)}</div>` : ''}
+              </td>
+              <td class="text-[11.5px] text-slate-700">
+                <div class="font-semibold text-ink">${escapeHtml(sp.serviceLabel || '—')}</div>
+                ${sp.notes ? `<div class="text-[10px] text-slate-400">${escapeHtml(sp.notes)}</div>` : ''}
+              </td>
+              <td class="font-mono text-[10.5px] text-slate-500">${sp.periodStart || sp.periodEnd ? `${escapeHtml(sp.periodStart || '—')} s/d ${escapeHtml(sp.periodEnd || '—')}` : '—'}</td>
+              <td class="font-mono">
+                <div class="font-bold text-[11.5px] ${sp.category === 'barter' ? 'text-amber-700' : 'text-emerald-700'}">${escapeHtml(sp.amountFormatted || 'Rp 0')}</div>
+                <div class="text-[10px] text-slate-400">${sp.percentage || 0}%</div>
+              </td>
+              <td>${serviceStatusBadge(sp.status)}</td>
+              <td class="text-right whitespace-nowrap">
+                ${canEdit ? `<button type="button" class="btn-ghost !text-[11px]" onclick="openPaymentSplitModal('${escapeHtml(sp.splitId)}')">Edit</button><button type="button" class="btn-ghost !text-[11px] text-rose-600" onclick="deletePaymentSplitAction('${escapeHtml(sp.splitId)}')">Hapus</button>` : '—'}
+              </td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`
+    : `<div class="empty-state !py-6 text-xs">Pelanggan menggunakan skema pembayaran standar (<b>${escapeHtml(ps.scheme || 'Full Fresh Money')}</b>). Klik <b>Tambah Komponen Split</b> jika pelanggan memecah pembayaran ke Fresh Money + Barter / Walanja.</div>`;
+}
+
+function onPaymentSplitMethodChange() {
+  const method = valueOf('psMethod');
+  const wrap = document.getElementById('psPartnerProductWrap');
+  const isBarter = /barter|walanja|voucher|kompensasi/i.test(method);
+  if (wrap) wrap.classList.toggle('opacity-50', !isBarter);
+}
+
+function openPaymentSplitModal(splitId = '') {
+  const cust = state.detailData?.customer;
+  if (!cust) return;
+  const splits = state.detailData?.paymentSummary?.splits || [];
+  const existing = splitId ? splits.find(s => s.splitId === splitId) : null;
+
+  document.getElementById('psCustomerId').value = cust.CUSTOMER_ID;
+  document.getElementById('psSplitId').value = existing ? existing.splitId : '';
+  document.getElementById('paymentSplitModalTitle').textContent = existing ? `Edit Komponen Split · ${existing.splitId}` : 'Tambah Komponen Split Payment';
+  document.getElementById('psMethod').value = existing ? existing.method : 'Fresh Money';
+  document.getElementById('psPartnerProduct').value = existing ? (existing.partnerProduct || '') : '';
+  document.getElementById('psAmount').value = existing ? (existing.amount || '') : '';
+  document.getElementById('psNoFb').value = existing ? (existing.noFb || '') : (state.detailData?.extendedFields?.NO_FB || '');
+  document.getElementById('psServiceLabel').value = existing ? (existing.serviceLabel || '') : ([cust.SERVICE_TYPE, cust.BANDWIDTH].filter(Boolean).join(' '));
+  document.getElementById('psPeriodStart').value = existing ? formatIsoDateOnly(existing.periodStart) : formatIsoDateOnly(state.detailData?.extendedFields?.TANGGAL_MASUK);
+  document.getElementById('psPeriodEnd').value = existing ? formatIsoDateOnly(existing.periodEnd) : formatIsoDateOnly(state.detailData?.extendedFields?.TANGGAL_KELUAR);
+  document.getElementById('psStatus').value = existing ? (existing.status || 'Active') : 'Active';
+  document.getElementById('psNotes').value = existing ? (existing.notes || '') : '';
+  onPaymentSplitMethodChange();
+  openModal('paymentSplitModal');
+}
+
+async function submitPaymentSplitModal(e) {
+  e.preventDefault();
+  setBtnLoading('btnSavePaymentSplit', true, 'Menyimpan...');
+  try {
+    const payload = {
+      customerId: valueOf('psCustomerId'),
+      splitId: valueOf('psSplitId'),
+      method: valueOf('psMethod'),
+      partnerProduct: valueOf('psPartnerProduct'),
+      amount: valueOf('psAmount'),
+      noFb: valueOf('psNoFb'),
+      serviceLabel: valueOf('psServiceLabel'),
+      periodStart: valueOf('psPeriodStart'),
+      periodEnd: valueOf('psPeriodEnd'),
+      status: valueOf('psStatus'),
+      notes: valueOf('psNotes')
+    };
+    const res = await apiCall('apiSaveCustomerPaymentSplit', payload);
+    closeModal('paymentSplitModal');
+    showToast(res.message);
+    await viewCustomerDetail(payload.customerId);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSavePaymentSplit', false, 'Simpan Komponen');
+  }
+}
+
+async function deletePaymentSplitAction(splitId) {
+  const cid = state.detailData?.customer?.CUSTOMER_ID;
+  if (!cid) return;
+  const ok = await showConfirm({
+    title: `Hapus Komponen Split ${splitId}?`,
+    message: 'Komponen pembayaran ini akan dihapus dari skema Split Payment pelanggan.',
+    confirmText: 'Hapus',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiDeleteCustomerPaymentSplit', cid, splitId);
+    showToast(res.message);
+    await viewCustomerDetail(cid);
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -9318,9 +9529,10 @@ const CIS_REST_API_ENDPOINTS = [
   { method: 'GET', path: '/api/v1/status', scope: '(Any Active Key)', desc: 'Status gateway API, versi aplikasi, dan verifikasi scope API Key aktif' },
   { method: 'GET', path: '/api/v1/openapi.json', scope: 'Public', desc: 'Spesifikasi OpenAPI 3.0.3 (siap impor ke Postman / Swagger / Insomnia)' },
   { method: 'GET', path: '/api/v1/summary', scope: 'reports:read', desc: 'Ringkasan KPI eksekutif: pelanggan, interkoneksi, kualitas data & utilisasi IPAM' },
-  { method: 'GET', path: '/api/v1/customers?page=1&pageSize=50', scope: 'customers:read', desc: 'Daftar Master Pelanggan terpaginasi (filter: search, externalId, customerType, status, city, sourceSheet)' },
-  { method: 'GET', path: '/api/v1/customers/duplicates', scope: 'customers:read', desc: 'Audit klaster duplikat pelanggan (ID_PELANGGAN / perusahaan sama) beserta rekomendasi CUSTOMER_ID kanonik' },
-  { method: 'GET', path: '/api/v1/customers/{customerId}', scope: 'customers:read', desc: 'Detail lengkap pelanggan (otomatis resolve alias CUSTOMER_ID hasil merge ke master kanonik)' },
+  { method: 'GET', path: '/api/v1/customers?page=1&pageSize=50', scope: 'customers:read', desc: 'Daftar Master Pelanggan terpaginasi (filter: search, externalId, paymentScheme=split|barter|fresh, customerType, status, sourceSheet)' },
+  { method: 'GET', path: '/api/v1/customers/duplicates', scope: 'customers:read', desc: 'Audit klaster duplikat pelanggan & baris Split Payment yang salah klasifikasi di Multi-Site Bundling' },
+  { method: 'GET', path: '/api/v1/customers/{customerId}', scope: 'customers:read', desc: 'Detail lengkap pelanggan termasuk paymentSummary (Fresh Money + Barter/Walanja) & auto-resolve alias hasil merge' },
+  { method: 'GET', path: '/api/v1/customers/{customerId}/payment-splits', scope: 'customers:read', desc: 'Rincian skema pembayaran & komponen Split Payment pelanggan (Fresh Money, Semi Barter, Walanja)' },
   { method: 'GET', path: '/api/v1/customers/{customerId}/interactions', scope: 'customers:read', desc: 'Log interaksi & tindak lanjut (follow-up) pelanggan tertentu' },
   { method: 'GET', path: '/api/v1/interactions', scope: 'customers:read', desc: 'Daftar seluruh log interaksi pelanggan (filter: customerId, status, search, limit)' },
   { method: 'GET', path: '/api/v1/bundling', scope: 'bundling:read', desc: 'Data induk Multi-Site Bundling dan statistik rekonsiliasi cabang' },

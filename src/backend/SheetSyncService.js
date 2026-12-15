@@ -484,57 +484,98 @@ function syncSourceSheetsToMasterNoLock_(options) {
       }
 
       if (match && claimedIds[match.CUSTOMER_ID]) {
-        // Multi-row service for the SAME canonical customer in source sheet:
-        // NEVER mint a duplicate CUS-xxxx! Attach distinct service/billing row as CUSTOMER_SITES under match.CUSTOMER_ID.
+        // Multi-row entry for the SAME canonical customer in source sheet:
+        // NEVER mint a duplicate CUS-xxxx!
+        // - If SAME physical site (e.g., Fresh Money + Semi Barter/Walanja split billing) -> store in PAYMENT_SPLITS (NOT Bundling!)
+        // - If DIFFERENT physical site -> attach as genuine Multi-Site Bundling row in PELANGGAN_SITES.
         var masterRef = claimedObjById[match.CUSTOMER_ID] || match;
-        var siteLabel = clean_(parsed.SITE_NAME) || clean_(parsedExt.SITE) ||
-          (clean_(parsed.SERVICE_TYPE) ? (clean_(parsed.SERVICE_TYPE) + (clean_(parsed.BANDWIDTH) ? " " + clean_(parsed.BANDWIDTH) : "")) : (upperSheet + " Row " + rowNum));
-        var sitePrice = clean_(parsedExt.HARGA_SEBELUM_PPN) || clean_(parsed.MRR_AFTER_TAX);
+        var compDisplaySync = clean_(masterRef.COMPANY_NAME || masterRef.CUSTOMER_NAME);
+        var samePhysical = typeof isSamePhysicalSiteRecords_ === "function"
+          ? isSamePhysicalSiteRecords_(masterRef, parsed, compDisplaySync)
+          : (!clean_(parsed.SITE_NAME) || clean_(parsed.SITE_NAME).toLowerCase() === clean_(masterRef.SITE_NAME).toLowerCase());
+
         var diffFromMaster = (clean_(parsed.MRR_AFTER_TAX) && clean_(parsed.MRR_AFTER_TAX) !== clean_(masterRef.MRR_AFTER_TAX)) ||
           (clean_(parsed.SITE_NAME) && clean_(parsed.SITE_NAME).toLowerCase() !== clean_(masterRef.SITE_NAME).toLowerCase()) ||
           (clean_(parsed.IP_ADDRESS) && clean_(parsed.IP_ADDRESS) !== clean_(masterRef.IP_ADDRESS)) ||
-          (clean_(parsed.BANDWIDTH) && clean_(parsed.BANDWIDTH).toLowerCase() !== clean_(masterRef.BANDWIDTH).toLowerCase());
-        var syncSiteSig = [
-          clean_(masterRef.CUSTOMER_ID),
-          siteLabel.toLowerCase(),
-          clean_(parsedExt.NO_FB).toLowerCase(),
-          clean_(parsed.IP_ADDRESS).toLowerCase(),
-          sitePrice.toLowerCase(),
-          clean_(parsed.BANDWIDTH).toLowerCase()
-        ].join("|");
-        if (diffFromMaster && !existingSiteSigsSync[syncSiteSig]) {
-          existingSiteSigsSync[syncSiteSig] = true;
-          newSitesFromSync.push({
-            SITE_RECORD_ID: allocateSyncSiteId(),
-            CUSTOMER_ID: clean_(masterRef.CUSTOMER_ID),
-            COMPANY_NAME: clean_(masterRef.COMPANY_NAME || masterRef.CUSTOMER_NAME),
-            SOURCE_SHEET: upperSheet,
-            SOURCE_TAB: "SHEET_SYNC_MULTI_ROW",
-            NO_FB: clean_(parsedExt.NO_FB),
-            EXTERNAL_CUSTOMER_ID: parsedNormExtId,
-            SITE_NAME: siteLabel,
-            BANDWIDTH: clean_(parsed.BANDWIDTH),
-            SERVICE_NAME: clean_(parsed.SERVICE_TYPE),
-            TECH_CLIENT_NAME: clean_(parsedExt.NAMA_BY_TEKNIS),
-            SITE_BY_OLT: clean_(parsedExt.SITE_BY_OLT),
-            SN_ONU: clean_(parsed.SN_ONU),
-            TECH_SERVICE: clean_(parsedExt.LAYANAN_BY_TEKNIS),
-            IP_ADDRESS: clean_(parsed.IP_ADDRESS),
-            ADDITIONAL_IP: clean_(parsedExt.IP_ADDRESS_TAMBAHAN),
-            START_DATE: clean_(parsedExt.TANGGAL_MASUK),
-            END_DATE: clean_(parsedExt.TANGGAL_KELUAR),
-            INSTALL_ADDRESS: clean_(parsed.ADDRESS),
-            PRICE_EXC_PPN: sitePrice,
-            SITE_STATUS: clean_(parsed.CUSTOMER_STATUS) || "Active",
-            MATCH_STATUS: "Matched",
-            STATUS_REASON: "Baris layanan tambahan dari sheet " + upperSheet + " baris #" + rowNum + " digabung ke induk tunggal",
-            NOTES: "Multi-service row #" + rowNum + (clean_(parsed.MRR_AFTER_TAX) ? (" · " + clean_(parsed.MRR_AFTER_TAX)) : ""),
-            CREATED_AT: now,
-            CREATED_BY: actor,
-            UPDATED_AT: now,
-            UPDATED_BY: actor,
-            IS_DELETED: false
-          });
+          (clean_(parsed.BANDWIDTH) && clean_(parsed.BANDWIDTH).toLowerCase() !== clean_(masterRef.BANDWIDTH).toLowerCase()) ||
+          (typeof detectPaymentComponentMeta_ === "function" && detectPaymentComponentMeta_([parsed.SERVICE_TYPE, parsed.NOTES, parsedExt.LAYANAN].join(" "), compDisplaySync).hasExplicitKeyword);
+
+        if (diffFromMaster && samePhysical && typeof ensureMasterBaseSplitComponent_ === "function") {
+          var mExtCur = parseExtendedFieldsSafe_(masterRef);
+          var pMeta = detectPaymentComponentMeta_([parsed.SERVICE_TYPE, parsed.BANDWIDTH, parsed.NOTES, parsedExt.LAYANAN].filter(Boolean).join(" "), compDisplaySync);
+          var pAmt = parseCurrencyNumber_(parsedExt.HARGA_SEBELUM_PPN || parsed.MRR_AFTER_TAX) || 0;
+          if (pAmt > 0 || pMeta.hasExplicitKeyword) {
+            var spRes = ensureMasterBaseSplitComponent_(masterRef, mExtCur, {
+              method: pMeta.hasExplicitKeyword ? pMeta.method : "Split Billing",
+              partnerProduct: pMeta.partnerProduct || "",
+              serviceLabel: clean_(parsed.SERVICE_TYPE || parsedExt.LAYANAN) + (clean_(parsed.BANDWIDTH) ? (" " + clean_(parsed.BANDWIDTH)) : ""),
+              noFb: clean_(parsedExt.NO_FB),
+              amount: pAmt,
+              periodStart: clean_(parsedExt.TANGGAL_MASUK),
+              periodEnd: clean_(parsedExt.TANGGAL_KELUAR),
+              status: clean_(parsed.CUSTOMER_STATUS) || "Active",
+              notes: "Split payment dari sheet " + upperSheet + " baris #" + rowNum
+            });
+            if (spRes.added) {
+              if (spRes.summary && spRes.summary.totalAmount > 0) {
+                masterRef.MRR_AFTER_TAX = formatRupiah_(spRes.summary.totalAmount);
+                spRes.ext.HARGA_SETELAH_PPN = masterRef.MRR_AFTER_TAX;
+              }
+              masterRef.EXTENDED_FIELDS_JSON = serializeExtendedFieldsCompact_(spRes.ext);
+              masterRef.UPDATED_AT = now;
+              masterRef.UPDATED_BY = actor;
+              masterRef.LAST_SYNCED_AT = nowIso;
+              if (masterRef._row && toUpdate.indexOf(masterRef) === -1) {
+                toUpdate.push(masterRef);
+              }
+            }
+          }
+        } else if (diffFromMaster && !samePhysical) {
+          var siteLabel = clean_(parsed.SITE_NAME) || clean_(parsedExt.SITE) ||
+            (clean_(parsed.SERVICE_TYPE) ? (clean_(parsed.SERVICE_TYPE) + (clean_(parsed.BANDWIDTH) ? " " + clean_(parsed.BANDWIDTH) : "")) : (upperSheet + " Row " + rowNum));
+          var sitePrice = clean_(parsedExt.HARGA_SEBELUM_PPN) || clean_(parsed.MRR_AFTER_TAX);
+          var syncSiteSig = [
+            clean_(masterRef.CUSTOMER_ID),
+            siteLabel.toLowerCase(),
+            clean_(parsedExt.NO_FB).toLowerCase(),
+            clean_(parsed.IP_ADDRESS).toLowerCase(),
+            sitePrice.toLowerCase(),
+            clean_(parsed.BANDWIDTH).toLowerCase()
+          ].join("|");
+          if (!existingSiteSigsSync[syncSiteSig]) {
+            existingSiteSigsSync[syncSiteSig] = true;
+            newSitesFromSync.push({
+              SITE_RECORD_ID: allocateSyncSiteId(),
+              CUSTOMER_ID: clean_(masterRef.CUSTOMER_ID),
+              COMPANY_NAME: compDisplaySync,
+              SOURCE_SHEET: upperSheet,
+              SOURCE_TAB: "SHEET_SYNC_MULTI_ROW",
+              NO_FB: clean_(parsedExt.NO_FB),
+              EXTERNAL_CUSTOMER_ID: parsedNormExtId,
+              SITE_NAME: siteLabel,
+              BANDWIDTH: clean_(parsed.BANDWIDTH),
+              SERVICE_NAME: clean_(parsed.SERVICE_TYPE),
+              TECH_CLIENT_NAME: clean_(parsedExt.NAMA_BY_TEKNIS),
+              SITE_BY_OLT: clean_(parsedExt.SITE_BY_OLT),
+              SN_ONU: clean_(parsed.SN_ONU),
+              TECH_SERVICE: clean_(parsedExt.LAYANAN_BY_TEKNIS),
+              IP_ADDRESS: clean_(parsed.IP_ADDRESS),
+              ADDITIONAL_IP: clean_(parsedExt.IP_ADDRESS_TAMBAHAN),
+              START_DATE: clean_(parsedExt.TANGGAL_MASUK),
+              END_DATE: clean_(parsedExt.TANGGAL_KELUAR),
+              INSTALL_ADDRESS: clean_(parsed.ADDRESS),
+              PRICE_EXC_PPN: sitePrice,
+              SITE_STATUS: clean_(parsed.CUSTOMER_STATUS) || "Active",
+              MATCH_STATUS: "Matched",
+              STATUS_REASON: "Site fisik tambahan dari sheet " + upperSheet + " baris #" + rowNum + " digabung ke induk tunggal",
+              NOTES: "Multi-site row #" + rowNum + (clean_(parsed.MRR_AFTER_TAX) ? (" · " + clean_(parsed.MRR_AFTER_TAX)) : ""),
+              CREATED_AT: now,
+              CREATED_BY: actor,
+              UPDATED_AT: now,
+              UPDATED_BY: actor,
+              IS_DELETED: false
+            });
+          }
         }
         stat.unchanged++;
       } else if (match) {

@@ -282,6 +282,10 @@ function auditCustomerDuplicatesInternal_(options) {
     return (b.totalRecords - a.totalRecords) || String(a.companyName).localeCompare(String(b.companyName));
   });
 
+  var splitSiteAudit = typeof auditSplitPaymentSitesInternal_ === "function"
+    ? auditSplitPaymentSitesInternal_()
+    : { summary: { affectedCustomers: 0, misclassifiedSiteRows: 0 }, groups: [] };
+
   return {
     auditedAt: new Date().toISOString(),
     summary: {
@@ -292,10 +296,13 @@ function auditCustomerDuplicatesInternal_(options) {
       byExactExternalId: byExtIdClusters,
       byNameAndContact: byNameClusters,
       manualReviewClusters: reviewClusters.length,
+      misclassifiedSplitPaymentCustomers: splitSiteAudit.summary.affectedCustomers,
+      misclassifiedSplitPaymentSites: splitSiteAudit.summary.misclassifiedSiteRows,
       affectedRelations: affectedRelations
     },
     clusters: clusters,
-    reviewClusters: reviewClusters
+    reviewClusters: reviewClusters,
+    splitPaymentSites: splitSiteAudit.groups || []
   };
 }
 
@@ -342,6 +349,7 @@ function consolidateCustomerClusterNoLock_(actor, masterId, duplicateIds, contex
 
   var dupIdSet = {};
   var sitesAdded = 0;
+  var splitsAdded = 0;
   var relationsRepointed = 0;
 
   var backfillCoreFields = [
@@ -383,7 +391,7 @@ function consolidateCustomerClusterNoLock_(actor, masterId, duplicateIds, contex
       }
     });
 
-    // 2. Preserve distinct service/billing line from duplicate as a Site under master (e.g., different MRR/Bandwidth/Site/IP/NoFB)
+    // 2. Preserve distinct billing/service line WITHOUT misclassifying single-site Split Payment as Multi-Site Bundling!
     var dupHasOwnSites = contextCache.sites.some(function(s) {
       return !isTrue_(s.IS_DELETED) && clean_(s.CUSTOMER_ID) === dupId;
     });
@@ -392,56 +400,90 @@ function consolidateCustomerClusterNoLock_(actor, masterId, duplicateIds, contex
     var diffIp = clean_(dup.IP_ADDRESS) && clean_(dup.IP_ADDRESS) !== clean_(master.IP_ADDRESS);
     var diffBw = clean_(dup.BANDWIDTH) && clean_(dup.BANDWIDTH).toLowerCase() !== clean_(master.BANDWIDTH).toLowerCase();
     var diffFb = clean_(dupExt.NO_FB) && clean_(dupExt.NO_FB) !== clean_(masterExt.NO_FB);
+    var compDisplay = clean_(master.COMPANY_NAME || master.CUSTOMER_NAME);
+    var dupTextBlob = [dup.SERVICE_TYPE, dup.BANDWIDTH, dup.NOTES, dupExt.LAYANAN, dupExt.KETERANGAN].filter(Boolean).join(" ");
+    var dupPayMeta = typeof detectPaymentComponentMeta_ === "function"
+      ? detectPaymentComponentMeta_(dupTextBlob, compDisplay)
+      : { hasExplicitKeyword: false, method: "Fresh Money", partnerProduct: "" };
 
-    if (!dupHasOwnSites && (diffMrr || diffSite || diffIp || diffBw || diffFb)) {
-      var siteName = clean_(dup.SITE_NAME) || clean_(dupExt.SITE) ||
-        (clean_(dup.SERVICE_TYPE) ? (clean_(dup.SERVICE_TYPE) + (clean_(dup.BANDWIDTH) ? " " + clean_(dup.BANDWIDTH) : "")) : ("Layanan " + dupId));
-      var sitePrice = clean_(dupExt.HARGA_SEBELUM_PPN) || clean_(dup.MRR_AFTER_TAX);
-      var newSig = [
-        siteName.toLowerCase(),
-        clean_(dupExt.NO_FB).toLowerCase(),
-        clean_(dup.IP_ADDRESS).toLowerCase(),
-        sitePrice.toLowerCase(),
-        clean_(dup.BANDWIDTH).toLowerCase()
-      ].join("|");
+    if (!dupHasOwnSites && (diffMrr || diffSite || diffIp || diffBw || diffFb || dupPayMeta.hasExplicitKeyword)) {
+      var samePhysicalSite = typeof isSamePhysicalSiteRecords_ === "function"
+        ? isSamePhysicalSiteRecords_(master, dup, compDisplay)
+        : (!diffSite && !diffIp);
 
-      if (!existingSiteSigs[newSig]) {
-        existingSiteSigs[newSig] = true;
-        var siteId = contextCache.nextSiteId();
-        var siteRec = {
-          SITE_RECORD_ID: siteId,
-          CUSTOMER_ID: clean_(masterId),
-          COMPANY_NAME: clean_(master.COMPANY_NAME || master.CUSTOMER_NAME),
-          SOURCE_SHEET: clean_(dup.SOURCE_SHEET || master.SOURCE_SHEET || "DEDUP"),
-          SOURCE_TAB: "DEDUP_MERGE",
-          NO_FB: clean_(dupExt.NO_FB),
-          EXTERNAL_CUSTOMER_ID: normalizeExternalCustomerId_(dup.ID_PELANGGAN, dupExt) || normalizeExternalCustomerId_(master.ID_PELANGGAN, masterExt),
-          SITE_NAME: siteName,
-          BANDWIDTH: clean_(dup.BANDWIDTH),
-          SERVICE_NAME: clean_(dup.SERVICE_TYPE),
-          TECH_CLIENT_NAME: clean_(dupExt.NAMA_BY_TEKNIS),
-          SITE_BY_OLT: clean_(dupExt.SITE_BY_OLT),
-          SN_ONU: clean_(dup.SN_ONU),
-          TECH_SERVICE: clean_(dupExt.LAYANAN_BY_TEKNIS),
-          IP_ADDRESS: clean_(dup.IP_ADDRESS),
-          ADDITIONAL_IP: clean_(dupExt.IP_ADDRESS_TAMBAHAN),
-          START_DATE: clean_(dupExt.TANGGAL_MASUK),
-          END_DATE: clean_(dupExt.TANGGAL_KELUAR),
-          INSTALL_ADDRESS: clean_(dup.ADDRESS),
-          PRICE_EXC_PPN: sitePrice,
-          SITE_STATUS: clean_(dup.CUSTOMER_STATUS) || "Active",
-          MATCH_STATUS: "Matched",
-          STATUS_REASON: "Dikonsolidasi otomatis dari duplikat " + dupId,
-          NOTES: "Layanan terpisah dari " + dupId + (clean_(dup.MRR_AFTER_TAX) ? (" · " + clean_(dup.MRR_AFTER_TAX)) : ""),
-          CREATED_AT: now,
-          CREATED_BY: actor,
-          UPDATED_AT: now,
-          UPDATED_BY: actor,
-          IS_DELETED: false
-        };
-        contextCache.sites.push(siteRec);
-        contextCache.newSites.push(siteRec);
-        sitesAdded++;
+      if (samePhysicalSite && typeof ensureMasterBaseSplitComponent_ === "function") {
+        // SAME physical site -> Store inside PAYMENT_SPLITS (Fresh Money / Barter / Walanja), NOT inside Multi-Site Bundling!
+        var dupPriceNum = parseCurrencyNumber_(dupExt.HARGA_SEBELUM_PPN || dup.MRR_AFTER_TAX) || 0;
+        if (dupPriceNum > 0 || dupPayMeta.hasExplicitKeyword) {
+          var splitRes = ensureMasterBaseSplitComponent_(master, masterExt, {
+            method: dupPayMeta.hasExplicitKeyword ? dupPayMeta.method : "Split Billing",
+            partnerProduct: dupPayMeta.partnerProduct || "",
+            serviceLabel: clean_(dup.SERVICE_TYPE || dupExt.LAYANAN) + (clean_(dup.BANDWIDTH) ? (" " + clean_(dup.BANDWIDTH)) : ""),
+            noFb: clean_(dupExt.NO_FB || masterExt.NO_FB),
+            amount: dupPriceNum,
+            periodStart: clean_(dupExt.TANGGAL_MASUK),
+            periodEnd: clean_(dupExt.TANGGAL_KELUAR),
+            status: clean_(dup.CUSTOMER_STATUS) || "Active",
+            notes: "Komponen split payment digabung dari duplikat " + dupId
+          });
+          masterExt = splitRes.ext;
+          if (splitRes.added) splitsAdded++;
+          if (splitRes.summary && splitRes.summary.totalAmount > 0) {
+            master.MRR_AFTER_TAX = formatRupiah_(splitRes.summary.totalAmount);
+            masterExt.HARGA_SETELAH_PPN = master.MRR_AFTER_TAX;
+          }
+        }
+      } else if (!samePhysicalSite) {
+        // GENUINELY DIFFERENT physical site -> Preserve in PELANGGAN_SITES (true Multi-Site Bundling)
+        var siteName = clean_(dup.SITE_NAME) || clean_(dupExt.SITE) ||
+          (clean_(dup.SERVICE_TYPE) ? (clean_(dup.SERVICE_TYPE) + (clean_(dup.BANDWIDTH) ? " " + clean_(dup.BANDWIDTH) : "")) : ("Layanan " + dupId));
+        var sitePrice = clean_(dupExt.HARGA_SEBELUM_PPN) || clean_(dup.MRR_AFTER_TAX);
+        var newSig = [
+          siteName.toLowerCase(),
+          clean_(dupExt.NO_FB).toLowerCase(),
+          clean_(dup.IP_ADDRESS).toLowerCase(),
+          sitePrice.toLowerCase(),
+          clean_(dup.BANDWIDTH).toLowerCase()
+        ].join("|");
+
+        if (!existingSiteSigs[newSig]) {
+          existingSiteSigs[newSig] = true;
+          var siteId = contextCache.nextSiteId();
+          var siteRec = {
+            SITE_RECORD_ID: siteId,
+            CUSTOMER_ID: clean_(masterId),
+            COMPANY_NAME: compDisplay,
+            SOURCE_SHEET: clean_(dup.SOURCE_SHEET || master.SOURCE_SHEET || "DEDUP"),
+            SOURCE_TAB: "DEDUP_MERGE",
+            NO_FB: clean_(dupExt.NO_FB),
+            EXTERNAL_CUSTOMER_ID: normalizeExternalCustomerId_(dup.ID_PELANGGAN, dupExt) || normalizeExternalCustomerId_(master.ID_PELANGGAN, masterExt),
+            SITE_NAME: siteName,
+            BANDWIDTH: clean_(dup.BANDWIDTH),
+            SERVICE_NAME: clean_(dup.SERVICE_TYPE),
+            TECH_CLIENT_NAME: clean_(dupExt.NAMA_BY_TEKNIS),
+            SITE_BY_OLT: clean_(dupExt.SITE_BY_OLT),
+            SN_ONU: clean_(dup.SN_ONU),
+            TECH_SERVICE: clean_(dupExt.LAYANAN_BY_TEKNIS),
+            IP_ADDRESS: clean_(dup.IP_ADDRESS),
+            ADDITIONAL_IP: clean_(dupExt.IP_ADDRESS_TAMBAHAN),
+            START_DATE: clean_(dupExt.TANGGAL_MASUK),
+            END_DATE: clean_(dupExt.TANGGAL_KELUAR),
+            INSTALL_ADDRESS: clean_(dup.ADDRESS),
+            PRICE_EXC_PPN: sitePrice,
+            SITE_STATUS: clean_(dup.CUSTOMER_STATUS) || "Active",
+            MATCH_STATUS: "Matched",
+            STATUS_REASON: "Site fisik terpisah dikonsolidasi dari duplikat " + dupId,
+            NOTES: "Site dari " + dupId + (clean_(dup.MRR_AFTER_TAX) ? (" · " + clean_(dup.MRR_AFTER_TAX)) : ""),
+            CREATED_AT: now,
+            CREATED_BY: actor,
+            UPDATED_AT: now,
+            UPDATED_BY: actor,
+            IS_DELETED: false
+          };
+          contextCache.sites.push(siteRec);
+          contextCache.newSites.push(siteRec);
+          sitesAdded++;
+        }
       }
     }
 
@@ -564,6 +606,7 @@ function consolidateCustomerClusterNoLock_(actor, masterId, duplicateIds, contex
     mergedIds: Object.keys(dupIdSet),
     mergedCount: dupObjs.length,
     sitesAdded: sitesAdded,
+    splitsAdded: splitsAdded,
     relationsRepointed: relationsRepointed
   };
 }
@@ -687,6 +730,7 @@ function apiConsolidateCustomerDuplicates(sessionToken, options) {
     var results = [];
     var totalMergedRecords = 0;
     var totalSitesAdded = 0;
+    var totalSplitsAdded = 0;
     var totalRelationsRepointed = 0;
 
     if (preferredMasterId && explicitDupIds && explicitDupIds.length > 0) {
@@ -694,6 +738,7 @@ function apiConsolidateCustomerDuplicates(sessionToken, options) {
       results.push(singleRes);
       totalMergedRecords += singleRes.mergedCount;
       totalSitesAdded += singleRes.sitesAdded;
+      totalSplitsAdded += singleRes.splitsAdded || 0;
       totalRelationsRepointed += singleRes.relationsRepointed;
     } else {
       var targets = clusterKeyFilter
@@ -709,6 +754,7 @@ function apiConsolidateCustomerDuplicates(sessionToken, options) {
           results.push(r);
           totalMergedRecords += r.mergedCount;
           totalSitesAdded += r.sitesAdded;
+          totalSplitsAdded += r.splitsAdded || 0;
           totalRelationsRepointed += r.relationsRepointed;
         }
       });
@@ -716,12 +762,24 @@ function apiConsolidateCustomerDuplicates(sessionToken, options) {
 
     if (totalMergedRecords > 0) {
       flushDedupExecutionContext_(ctx);
+    }
+
+    // Reclassify any same-physical-site Split Payment rows sitting in PELANGGAN_SITES (e.g., Fresh Money + Semi Barter on 1 site)
+    var splitMigrateRes = { customersUpdated: 0, sitesMigrated: 0, splitsCreated: 0 };
+    if (options.reclassifySplitSites !== false && typeof migrateSplitPaymentSitesNoLock_ === "function") {
+      var migrateTargetCust = clusterKeyFilter && results[0] ? results[0].masterId : "";
+      splitMigrateRes = migrateSplitPaymentSitesNoLock_(auth.actor, migrateTargetCust);
+      totalSplitsAdded += splitMigrateRes.splitsCreated || 0;
+    }
+
+    if (totalMergedRecords > 0 || splitMigrateRes.sitesMigrated > 0) {
       if (!options.skipValidation) {
         runBatchValidationNoLock_(auth.actor, { skipNotifications: true });
       }
       logAction_(auth.actor, "DEDUP_MERGE", "CUSTOMER", clusterKeyFilter || "ALL",
         "Konsolidasi duplikat pelanggan: " + results.length + " klaster, " + totalMergedRecords +
-        " record duplikat digabung ke ID kanonik tunggal (+" + totalSitesAdded + " layanan site disimpan, " +
+        " record duplikat digabung ke ID kanonik tunggal (+" + totalSplitsAdded + " komponen Split Payment, +" +
+        totalSitesAdded + " site fisik, " + splitMigrateRes.sitesMigrated + " baris Split Payment dipindah dari Bundling, " +
         totalRelationsRepointed + " relasi diperbarui).");
     }
 
@@ -731,15 +789,18 @@ function apiConsolidateCustomerDuplicates(sessionToken, options) {
       clustersMerged: results.length,
       recordsMerged: totalMergedRecords,
       sitesPreserved: totalSitesAdded,
+      splitsPreserved: totalSplitsAdded,
+      splitSitesMigrated: splitMigrateRes.sitesMigrated || 0,
       relationsRepointed: totalRelationsRepointed,
       details: results,
       remainingDuplicates: afterAudit.summary.duplicateClusters,
       remainingExcessRecords: afterAudit.summary.excessDuplicateRecords,
-      message: totalMergedRecords > 0
-        ? ("Berhasil menggabungkan " + totalMergedRecords + " record duplikat dari " + results.length +
-           " klaster ke 1 CUSTOMER_ID kanonik (+" + totalSitesAdded + " layanan disimpan di Sites, " +
-           totalRelationsRepointed + " relasi dipindahkan otomatis).")
-        : "Tidak ada duplikat pelanggan yang perlu digabungkan."
+      remainingSplitPaymentSites: afterAudit.summary.misclassifiedSplitPaymentSites || 0,
+      message: (totalMergedRecords > 0 || splitMigrateRes.sitesMigrated > 0)
+        ? ("Konsolidasi selesai: " + totalMergedRecords + " CUSTOMER_ID duplikat digabung dari " + results.length +
+           " klaster, " + splitMigrateRes.sitesMigrated + " baris Split Payment dipindahkan dari Bundling ke Skema Pembayaran (+" +
+           totalSplitsAdded + " komponen split, " + totalRelationsRepointed + " relasi diperbarui).")
+        : "Database sudah bersih — tidak ada duplikat pelanggan maupun salah klasifikasi Split Payment."
     };
   });
 }

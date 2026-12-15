@@ -38,6 +38,16 @@ function apiGetCustomers(sessionToken, filters) {
       return !!(st && st.rawTotal > 0);
     });
   }
+  if (isTrue_(filters.splitPaymentOnly) || clean_(filters.paymentScheme)) {
+    var psFilter = clean_(filters.paymentScheme).toLowerCase();
+    data = data.filter(function(x) {
+      var ps = typeof buildCustomerPaymentSummary_ === "function" ? buildCustomerPaymentSummary_(x) : { isSplitPayment: false, scheme: "Full Fresh Money", barterAmount: 0 };
+      if (isTrue_(filters.splitPaymentOnly) || psFilter === "split") return !!ps.isSplitPayment;
+      if (psFilter === "barter") return ps.barterAmount > 0 || ps.scheme.toLowerCase().indexOf("barter") !== -1;
+      if (psFilter === "fresh") return !ps.isSplitPayment && ps.barterAmount === 0;
+      return ps.scheme.toLowerCase().indexOf(psFilter) !== -1;
+    });
+  }
   if (clean_(filters.sourceSheet)) {
     var ssFilter = clean_(filters.sourceSheet).toUpperCase();
     if (ssFilter === "MANUAL" || ssFilter === "OTHER") {
@@ -149,6 +159,12 @@ function apiGetCustomers(sessionToken, filters) {
     obj.SITE_TERMINATE = sStats.terminate;
     obj.SITE_INDUK = sStats.induk;
     obj.SITE_ACTIVE_MRR = sStats.activeMrrFormatted;
+    var paySum = typeof buildCustomerPaymentSummary_ === "function" ? buildCustomerPaymentSummary_(row) : null;
+    if (paySum) {
+      obj.PAYMENT_SCHEME = paySum.scheme;
+      obj.IS_SPLIT_PAYMENT = paySum.isSplitPayment;
+      obj.PAYMENT_SUMMARY = paySum;
+    }
     return obj;
   });
 
@@ -262,12 +278,16 @@ function apiGetCustomerDetail(sessionToken, customerId) {
   var ipamAllocations = typeof getCustomerIpamAllocations_ === "function"
     ? getCustomerIpamAllocations_(canonicalId)
     : { subnets: [], addresses: [], totalCount: 0 };
+  var paymentSummary = typeof buildCustomerPaymentSummary_ === "function"
+    ? buildCustomerPaymentSummary_(customer, extFields)
+    : null;
 
   return {
     customer: custObj,
     canonicalCustomerId: canonicalId,
     resolvedFromMergedId: resolved.resolvedFromMergedId || "",
     extendedFields: extFields,
+    paymentSummary: paymentSummary,
     sheetGroups: SHEET_COLUMN_GROUPS,
     sheetSchema: SHEET_COLUMNS_SCHEMA,
     interconnections: connections,
