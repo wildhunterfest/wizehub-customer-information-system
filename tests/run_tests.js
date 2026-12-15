@@ -4065,6 +4065,129 @@ function runTests() {
   });
   assert.ok(auditLogsRes.logs.some(l => String(l.DESCRIPTION).includes('TT-RECLAIM-01') && String(l.DESCRIPTION).includes('diff=')), 'UAT-08: Reclaim log must record Ticket No and structured before/after diff');
 
+  // 26h. Automatic Slash Classification (/24../32), Host-Cluster Consolidation & Multi-Slash Free IP Provisioner
+  console.log('   26h. Verifying Slash Usage Classifier, Host-Cluster Consolidation & Multi-Slash Free IP Provisioner (/24../32)...');
+  const clsBox = createGasSandbox();
+  const clsTok = bootstrapSuperAdminForTest(clsBox).sessionToken;
+  const clsCust29 = clsBox.apiAddCustomer(clsTok, { customerName: 'PT Demo Cluster Slash29', customerType: 'Dedicated', customerStatus: 'Active', phone: '081200080001' });
+  const clsCust30 = clsBox.apiAddCustomer(clsTok, { customerName: 'PT Demo Cluster Slash30', customerType: 'Dedicated', customerStatus: 'Active', phone: '081200080002' });
+  const clsCustNew = clsBox.apiAddCustomer(clsTok, { customerName: 'PT Demo Provisioned User', customerType: 'Dedicated', customerStatus: 'Active', phone: '081200080003' });
+
+  const poolA = clsBox.apiSaveIpamSubnet(clsTok, {
+    cidr: '198.18.20.0/24', subnetName: 'Pool Classify A', ownerEntity: 'CIFO', regionCode: 'BDG',
+    vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-PROV-01', vlanId: '501'
+  });
+  const poolEmpty24 = clsBox.apiSaveIpamSubnet(clsTok, {
+    cidr: '198.18.21.0/24', subnetName: 'Pool Clean B', ownerEntity: 'CIFO', regionCode: 'BDG',
+    vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-PROV-01', vlanId: '502'
+  });
+  // Explicit /28 subnet
+  clsBox.apiSaveIpamSubnet(clsTok, {
+    cidr: '198.18.20.128/28', subnetName: 'Explicit Block /28', ownerEntity: 'CIFO', regionCode: 'BDG',
+    vrf: 'Global Public', role: 'Dedicated Client', status: 'Active', customerId: clsCust29.customerId
+  });
+  // Unwrapped contiguous host cluster -> 6 usable IPs (.9..14) inside 198.18.20.8/29!
+  for (let oct = 9; oct <= 14; oct++) {
+    clsBox.apiSaveIpamAddress(clsTok, {
+      ipAddress: '198.18.20.' + oct, subnetId: poolA.subnetId, vrf: 'Global Public',
+      assignmentType: 'Customer', status: 'Active', customerId: clsCust29.customerId
+    });
+  }
+  // Unwrapped contiguous host cluster -> 2 usable IPs (.17..18) inside 198.18.20.16/30!
+  clsBox.apiSaveIpamAddress(clsTok, {
+    ipAddress: '198.18.20.17', subnetId: poolA.subnetId, vrf: 'Global Public',
+    assignmentType: 'Customer', status: 'Active', customerId: clsCust30.customerId
+  });
+  clsBox.apiSaveIpamAddress(clsTok, {
+    ipAddress: '198.18.20.18', subnetId: poolA.subnetId, vrf: 'Global Public',
+    assignmentType: 'Customer', status: 'Active', customerId: clsCust30.customerId
+  });
+  // Standalone /32 single host IP (.50)
+  clsBox.apiSaveIpamAddress(clsTok, {
+    ipAddress: '198.18.20.50', subnetId: poolA.subnetId, vrf: 'Global Public',
+    assignmentType: 'Customer', status: 'Active', rawClientName: 'Single Host Demo'
+  });
+
+  const slashRes = clsBox.apiGetIpamSlashAnalytics(clsTok, { ownerEntity: 'CIFO' });
+  assert.strictEqual(slashRes.success, true);
+  assert.ok(slashRes.items.some(i => i.cidr === '198.18.20.128/28' && i.prefixLen === 28 && i.itemType === 'SUBNET'), 'Must classify explicit /28 subnet');
+  assert.ok(slashRes.items.some(i => i.cidr === '198.18.20.8/29' && i.prefixLen === 29 && i.itemType === 'CLUSTER'), 'Must auto-classify 6 contiguous hosts (.9-.14) as /29');
+  assert.ok(slashRes.items.some(i => i.cidr === '198.18.20.16/30' && i.prefixLen === 30 && i.itemType === 'CLUSTER'), 'Must auto-classify 2 usable hosts (.17-.18) as /30');
+  assert.ok(slashRes.items.some(i => i.cidr === '198.18.20.50/32' && i.prefixLen === 32 && i.itemType === 'HOST'), 'Must classify standalone host (.50) as /32');
+  assert.strictEqual(slashRes.consolidatableCount, 2, 'Exactly 2 auto-detected host clusters (/29 and /30) must be consolidatable');
+
+  // Verify EFFECTIVE_SLASH stamped on addresses in overview
+  const clsOvBefore = clsBox.apiGetIpamOverview(clsTok, {});
+  const host10 = clsOvBefore.addresses.find(a => a.IP_ADDRESS === '198.18.20.10');
+  assert.strictEqual(host10.EFFECTIVE_SLASH, '/29', 'Host 198.18.20.10 must carry EFFECTIVE_SLASH=/29');
+
+  // Promote detected host clusters into formal child subnets
+  const consRes = clsBox.apiConsolidateIpamHostClusters(clsTok, { ownerEntity: 'CIFO', ticketNo: 'WO-CLASSIFY-01' });
+  assert.strictEqual(consRes.createdCount, 2);
+  assert.ok(consRes.cidrs.includes('198.18.20.8/29') && consRes.cidrs.includes('198.18.20.16/30'));
+  const slashAfterCons = clsBox.apiGetIpamSlashAnalytics(clsTok, { ownerEntity: 'CIFO' });
+  assert.strictEqual(slashAfterCons.consolidatableCount, 0, 'After consolidation, consolidatableCount must drop to 0');
+
+  // Multi-Slash Free IP Availability Matrix (/24../32)
+  const availRes = clsBox.apiGetIpamFreeAvailability(clsTok, { ownerEntity: 'CIFO', regionCode: 'BDG', prefixLen: 29, quantity: 2, strategy: 'best-fit' });
+  assert.strictEqual(availRes.success, true);
+  assert.strictEqual(availRes.scannedSlash24Pools, 2);
+  const m24 = availRes.matrix.find(m => m.prefixLen === 24);
+  const m29 = availRes.matrix.find(m => m.prefixLen === 29);
+  const m30 = availRes.matrix.find(m => m.prefixLen === 30);
+  const m32 = availRes.matrix.find(m => m.prefixLen === 32);
+  assert.strictEqual(m24.availableBlocks, 1, 'Exactly 1 completely empty /24 pool (198.18.21.0/24) must be available');
+  assert.ok(m29.availableBlocks >= 50 && m30.availableBlocks >= 100 && m32.availableBlocks >= 400, 'Matrix must report available counts across /29, /30 and /32');
+  assert.strictEqual(availRes.candidates[0].parentCidr, '198.18.20.0/24', 'Best-Fit must pick partially used pool 198.18.20.0/24 first');
+
+  // 1-Click Provision 1x /29 Active with auto-gateway + gateway host + Huawei CLI snippet
+  const prov29 = clsBox.apiProvisionFreeIpBlocks(clsTok, {
+    prefixLen: 29, quantity: 1, ownerEntity: 'CIFO', regionCode: 'BDG',
+    customerId: clsCustNew.customerId, status: 'Active', autoGateway: true, createGatewayHost: true,
+    ticketNo: 'WO-PROV-29', snippetVendor: 'huawei'
+  });
+  assert.strictEqual(prov29.success, true);
+  assert.strictEqual(prov29.count, 1);
+  assert.strictEqual(prov29.provisioned[0].recordType, 'SUBNET');
+  assert.ok(prov29.provisioned[0].cidr.endsWith('/29') && prov29.provisioned[0].gateway);
+  assert.ok(prov29.cliSnippet.includes('dot1q termination vid') && prov29.cliSnippet.includes('PT Demo Provisioned User'), 'Provision must return ready Huawei VRP CLI snippet');
+
+  // Re-provisioning exact same CIDR must throw HTTP 409 Conflict
+  let provDupErr = null;
+  try {
+    clsBox.apiProvisionFreeIpBlocks(clsTok, { prefixLen: 29, cidrs: [prov29.provisioned[0].cidr], ownerEntity: 'CIFO' });
+  } catch (e) { provDupErr = e; }
+  assert.ok(provDupErr && provDupErr.statusCode === 409, 'Re-provisioning occupied CIDR must throw HTTP 409 Conflict');
+
+  // Batch Provision 2x /30 Reserved
+  const prov30Batch = clsBox.apiProvisionFreeIpBlocks(clsTok, {
+    prefixLen: 30, quantity: 2, ownerEntity: 'CIFO', regionCode: 'BDG',
+    rawClientName: 'PT Batch Booking', status: 'Reserved', ticketNo: 'WO-PROV-30'
+  });
+  assert.strictEqual(prov30Batch.count, 2);
+  assert.strictEqual(prov30Batch.provisioned[0].status, 'Reserved');
+  assert.notStrictEqual(prov30Batch.provisioned[0].cidr, prov30Batch.provisioned[1].cidr);
+
+  // Provision 2x /32 Single Free Host IPs (must skip .0, .255 and occupied ranges!)
+  const prov32 = clsBox.apiProvisionFreeIpBlocks(clsTok, {
+    prefixLen: 32, quantity: 2, ownerEntity: 'CIFO', regionCode: 'BDG',
+    customerId: clsCustNew.customerId, status: 'Active', ticketNo: 'WO-PROV-32'
+  });
+  assert.strictEqual(prov32.count, 2);
+  assert.strictEqual(prov32.provisioned[0].recordType, 'ADDRESS');
+  prov32.provisioned.forEach(p => {
+    assert.ok(!p.ipAddress.endsWith('.0') && !p.ipAddress.endsWith('.255'), '/32 provision must never pick network .0 or broadcast .255');
+  });
+
+  // Provision full empty /24 pool (198.18.21.0/24)
+  const prov24 = clsBox.apiProvisionFreeIpBlocks(clsTok, {
+    prefixLen: 24, quantity: 1, ownerEntity: 'CIFO', regionCode: 'BDG',
+    customerId: clsCustNew.customerId, role: 'Broadband/PPPoE Pool', status: 'Active', ticketNo: 'WO-PROV-24'
+  });
+  assert.strictEqual(prov24.count, 1);
+  assert.strictEqual(prov24.provisioned[0].cidr, '198.18.21.0/24');
+  assert.strictEqual(prov24.provisioned[0].recordId, poolEmpty24.subnetId, 'Provisioning existing empty /24 must update that /24 pool cleanly');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 
