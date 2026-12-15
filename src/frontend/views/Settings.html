@@ -199,8 +199,56 @@
     </div>
 
     <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="font-display font-bold text-[14px]">Full-Section Verification Console (<code>/api/v1/check/all</code>)</div>
+          <div class="text-[10.5px] text-slate-400">Uji endpoint pengecekan menyeluruh lintas seluruh 11 section CIS &amp; integritas 20 tabel database dalam 1 panggilan API.</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="apiSectionCheckTarget" class="field !w-auto !py-1.5 !text-[11.5px] font-mono">
+            <option value="all">Semua Section (/api/v1/check/all)</option>
+            <option value="dashboard">dashboard &mdash; Executive KPI</option>
+            <option value="customers">customers &mdash; Pelanggan &amp; Interaksi</option>
+            <option value="bundling">bundling &mdash; Multi-Site &amp; Sites</option>
+            <option value="interconnections">interconnections &mdash; Local Loop</option>
+            <option value="inventory">inventory &mdash; DC, Rack, Switch, Port, VLAN</option>
+            <option value="snmp">snmp &mdash; Telemetri &amp; Health Audit</option>
+            <option value="ipam">ipam &mdash; Prefix, Alamat, Rekonsiliasi &amp; Audit</option>
+            <option value="quality">quality &mdash; Data Quality Center</option>
+            <option value="notifications">notifications &mdash; Notification Center</option>
+            <option value="reports">reports &mdash; Kesiapan Dataset Laporan</option>
+            <option value="settings">settings &mdash; Schema, Users, Rules &amp; Referensi</option>
+          </select>
+          <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer px-2">
+            <input type="checkbox" id="apiSectionCheckIncludeData">
+            <span>includeData=true</span>
+          </label>
+          <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="copyApiSectionCheckCurl()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="copy"></span><span>Salin cURL</span>
+          </button>
+          <button type="button" id="btnRunFullSectionCheck" class="btn-primary !py-1.5 !text-[11.5px]" onclick="runApiSectionCheckAction()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="activity"></span><span>Jalankan Pengecekan</span>
+          </button>
+        </div>
+      </div>
+      <div class="p-5 space-y-4">
+        <div id="apiSectionCheckSummary" class="text-[11.5px] text-slate-500">Klik <b>Jalankan Pengecekan</b> untuk memverifikasi status kesehatan seluruh 11 section CIS secara langsung.</div>
+        <div id="apiSectionCheckGrid" class="hidden grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5"></div>
+        <div id="apiSectionCheckJsonWrap" class="hidden space-y-1.5">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Respons JSON</span>
+            <button type="button" class="btn-ghost !py-0.5 !px-2 !text-[10.5px]" onclick="copyApiSectionCheckJson()">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="copy"></span><span>Salin JSON</span>
+            </button>
+          </div>
+          <pre id="apiSectionCheckJsonPre" class="ipam-cli-pre !max-h-[340px] !text-[11px]"></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card overflow-hidden">
       <div class="px-5 py-3.5 border-b border-slate-100">
-        <div class="font-display font-bold text-[14px]">Referensi Endpoint REST API v1</div>
+        <div class="font-display font-bold text-[14px]">Referensi Endpoint REST API v1 (Cakupan Penuh Seluruh Section)</div>
         <div class="text-[10.5px] text-slate-400">Sertakan header <code>X-API-Key: &lt;API_KEY&gt;</code> (atau <code>Authorization: Bearer &lt;sessionToken&gt;</code>). Klik <b>Salin cURL</b> pada endpoint mana saja untuk pengujian instan.</div>
       </div>
       <div id="apiEndpointCatalog" class="table-wrap"></div>

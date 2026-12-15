@@ -1713,7 +1713,14 @@
         </div>
 
         <div>
-          <label class="field-label">Scope Akses (Default Read-Only)</label>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+            <label class="field-label !mb-0">Scope Akses (Default Full Check Read-Only)</label>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button type="button" class="sw-filter-pill" onclick="applyApiKeyScopePreset('full_check')">Full Check Semua Section</button>
+              <button type="button" class="sw-filter-pill" onclick="applyApiKeyScopePreset('inventory_snmp')">Inventory &amp; SNMP</button>
+              <button type="button" class="sw-filter-pill" onclick="applyApiKeyScopePreset('ipam_full')">IPAM Read + Write</button>
+            </div>
+          </div>
           <div id="apiKeyScopesBox" class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1"></div>
         </div>
 
