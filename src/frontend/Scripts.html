@@ -84,7 +84,9 @@ const state = {
   ipamSelectedDetail: null,
   ipamFilterTimer: null,
   ipamAuditLogTimer: null,
-  pendingIpamXlsx: null
+  pendingIpamXlsx: null,
+  apiKeysData: null,
+  lastCreatedApiKeyPlain: ''
 };
 
 function renderExpandableTextHtml(text, maxLen = 58) {
@@ -5552,14 +5554,17 @@ function loadSettingsView() {
 
 function switchSettingsTab(tab) {
   state.settingsTab = tab;
-  ['master', 'rules', 'users', 'audit', 'system'].forEach(t => {
-    document.getElementById('admTab-' + t).classList.toggle('active', t === tab);
-    document.getElementById('admPanel-' + t).classList.toggle('hidden', t !== tab);
+  ['master', 'rules', 'users', 'audit', 'api', 'system'].forEach(t => {
+    const btn = document.getElementById('admTab-' + t);
+    const panel = document.getElementById('admPanel-' + t);
+    if (btn) btn.classList.toggle('active', t === tab);
+    if (panel) panel.classList.toggle('hidden', t !== tab);
   });
   if (tab === 'master') loadMasterDataAll();
   if (tab === 'rules') loadValidationRules();
   if (tab === 'users') loadUsersTab();
   if (tab === 'audit') loadAuditLogs(1);
+  if (tab === 'api') loadApiKeysTab();
   if (tab === 'system') loadSystemSettings();
 }
 
@@ -9103,6 +9108,271 @@ async function copyIpamProvSnippet() {
   } catch (_) {
     showToast('Salin teks dari kotak CLI secara manual.', 'warning');
   }
+}
+
+/**************** EXTERNAL REST API V1 & API KEY MANAGEMENT ****************/
+
+const CIS_REST_API_ENDPOINTS = [
+  { method: 'GET', path: '/api/v1/status', scope: '(Any Active Key)', desc: 'Status gateway API, versi aplikasi, dan verifikasi scope API Key aktif' },
+  { method: 'GET', path: '/api/v1/openapi.json', scope: 'Public', desc: 'Spesifikasi OpenAPI 3.0.3 (siap impor ke Postman / Swagger / Insomnia)' },
+  { method: 'GET', path: '/api/v1/summary', scope: 'reports:read', desc: 'Ringkasan KPI eksekutif: pelanggan, interkoneksi, kualitas data & utilisasi IPAM' },
+  { method: 'GET', path: '/api/v1/customers?page=1&pageSize=50', scope: 'customers:read', desc: 'Daftar Master Pelanggan terpaginasi (filter: search, customerType, status, city, sourceSheet)' },
+  { method: 'GET', path: '/api/v1/customers/{customerId}', scope: 'customers:read', desc: 'Detail lengkap pelanggan: profil, interkoneksi, alokasi IPAM, site cabang & isu kualitas' },
+  { method: 'GET', path: '/api/v1/bundling', scope: 'bundling:read', desc: 'Data induk Multi-Site Bundling dan statistik rekonsiliasi cabang' },
+  { method: 'GET', path: '/api/v1/sites', scope: 'bundling:read', desc: 'Daftar seluruh site cabang pelanggan (filter: customerId, status, search)' },
+  { method: 'GET', path: '/api/v1/inventory/overview', scope: 'inventory:read', desc: 'Seluruh hierarki Data Center, Rack, Switch, Port, VLAN & telemetri SNMP (tanpa community)' },
+  { method: 'GET', path: '/api/v1/inventory/data-centers', scope: 'inventory:read', desc: 'Daftar seluruh Data Center / POP' },
+  { method: 'GET', path: '/api/v1/inventory/racks', scope: 'inventory:read', desc: 'Daftar Rack beserta spesifikasi teknis (filter: dcId, status)' },
+  { method: 'GET', path: '/api/v1/inventory/switches', scope: 'inventory:read', desc: 'Daftar Switch & status SNMP (Management IP dimasking kecuali memiliki scope inventory:mgmt_ip)' },
+  { method: 'GET', path: '/api/v1/inventory/switches/{switchId}/ports', scope: 'inventory:read', desc: 'Daftar port fisik, LAG/Bonding, VLAN, rate, dan metrik SNMP perangkat' },
+  { method: 'GET', path: '/api/v1/inventory/vlans', scope: 'inventory:read', desc: 'Daftar VLAN policy (filter: switchId, vlanId)' },
+  { method: 'GET', path: '/api/v1/interconnections', scope: 'interconnections:read', desc: 'Daftar interkoneksi Local Loop & VLAN (filter: customerId, dcId, switchId, vlanId, status)' },
+  { method: 'GET', path: '/api/v1/ipam/prefixes', scope: 'ipam:read', desc: 'Hierarki prefix CIDR multi-entitas (filter: ownerEntity, includeCrossEntity, regionCode, vrf)' },
+  { method: 'GET', path: '/api/v1/ipam/addresses', scope: 'ipam:read', desc: 'Daftar alokasi host IP beserta EFFECTIVE_SLASH, tautan pelanggan CIS & status live' },
+  { method: 'GET', path: '/api/v1/ipam/search?q=203.0.113.10', scope: 'ipam:read', desc: 'Reverse Lookup IP/CIDR/pelanggan/MAC/VLAN dalam 1 request' },
+  { method: 'GET', path: '/api/v1/ipam/slash-analytics', scope: 'ipam:read', desc: 'Distribusi utilisasi IP berdasarkan Prefix Length (/24 - /32)' },
+  { method: 'GET', path: '/api/v1/ipam/availability?prefixLen=29&quantity=1', scope: 'ipam:read', desc: 'Matriks ketersediaan prefix kosong (/24 - /32) dan kandidat Best-Fit' },
+  { method: 'POST', path: '/api/v1/ipam/provision', scope: 'ipam:write', desc: 'Eksekusi alokasi / reservasi prefix otomatis anti-overlap (HTTP 409) + CLI snippet' },
+  { method: 'GET', path: '/api/v1/data-quality/issues', scope: 'reports:read', desc: 'Daftar isu Data Quality Watchdog (filter: severity, status, customerId)' }
+];
+
+function getCisApiOrigin() {
+  try {
+    if (window.location && /^https?:$/i.test(window.location.protocol)) {
+      return window.location.origin;
+    }
+  } catch (_) {}
+  return 'http://<HOST-SERVER>';
+}
+
+async function loadApiKeysTab() {
+  const baseEl = document.getElementById('apiBaseUrlDisplay');
+  const origin = getCisApiOrigin();
+  if (baseEl) baseEl.textContent = origin + '/api/v1';
+
+  const catEl = document.getElementById('apiEndpointCatalog');
+  if (catEl) {
+    catEl.innerHTML = `<table>
+      <thead><tr><th>Method</th><th>Endpoint</th><th>Scope</th><th>Deskripsi</th><th class="text-right">Aksi</th></tr></thead>
+      <tbody>
+        ${CIS_REST_API_ENDPOINTS.map(ep => {
+          const mCls = ep.method === 'GET' ? 'badge-green' : ep.method === 'POST' ? 'badge-blue' : 'badge-red';
+          const sCls = ep.scope.includes(':write') ? 'badge-yellow' : (ep.scope === 'Public' ? 'badge-gray' : 'badge-blue');
+          return `
+            <tr>
+              <td><span class="badge ${mCls} font-mono !text-[10px]">${ep.method}</span></td>
+              <td class="font-mono font-bold text-[11.5px] text-ink whitespace-nowrap">${escapeHtml(ep.path)}</td>
+              <td><span class="badge ${sCls} font-mono !text-[10px]">${escapeHtml(ep.scope)}</span></td>
+              <td class="text-[11.5px] text-slate-600">${escapeHtml(ep.desc)}</td>
+              <td class="text-right whitespace-nowrap">
+                <button type="button" class="btn-ghost !text-[11px]" onclick="copyApiEndpointCurl('${escapeHtml(ep.method)}','${escapeHtml(ep.path)}')">Salin cURL</button>
+              </td>
+            </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+  }
+
+  const tblEl = document.getElementById('apiKeysTable');
+  if (!tblEl) return;
+  try {
+    const res = await apiCall('apiGetApiKeys');
+    state.apiKeysData = res;
+    const keys = res.keys || [];
+    tblEl.innerHTML = keys.length
+      ? `<table>
+          <thead><tr><th>Nama Integrasi</th><th>Key Prefix</th><th>Scope Akses</th><th>Allowlist &amp; Limit</th><th>Penggunaan</th><th>Status</th><th class="text-right">Aksi</th></tr></thead>
+          <tbody>
+            ${keys.map(k => {
+              const scopeBadges = (k.SCOPES || []).map(sc => {
+                const cls = sc.includes(':write') ? 'badge-yellow' : (sc.includes('mgmt_ip') ? 'badge-red' : 'badge-blue');
+                return `<span class="badge ${cls} font-mono !text-[9.5px]">${escapeHtml(sc)}</span>`;
+              }).join(' ');
+              const lastTs = k.LAST_USED_AT ? new Date(k.LAST_USED_AT).toLocaleString('id-ID') : 'Belum pernah dipakai';
+              return `
+                <tr>
+                  <td>
+                    <div class="font-bold text-[12px] text-ink">${escapeHtml(k.NAME)}</div>
+                    <div class="text-[10px] text-slate-400 font-mono">${escapeHtml(k.API_KEY_ID)}${k.NOTES ? ' · ' + escapeHtml(k.NOTES) : ''}</div>
+                  </td>
+                  <td class="font-mono text-[11.5px] font-bold text-slate-700">${escapeHtml(k.KEY_PREFIX)}&hellip;</td>
+                  <td class="max-w-[260px]"><div class="flex flex-wrap gap-1">${scopeBadges}</div></td>
+                  <td class="text-[11px]">
+                    <div class="font-mono">${k.ALLOWED_IPS ? escapeHtml(k.ALLOWED_IPS) : '<span class="text-slate-400">Any IP</span>'}</div>
+                    <div class="text-[10px] text-slate-400">${k.RATE_LIMIT_PER_MIN} req/menit${k.EXPIRES_AT ? ' · Exp ' + escapeHtml(k.EXPIRES_AT) : ''}</div>
+                  </td>
+                  <td class="text-[11px]">
+                    <div class="font-mono font-bold text-ink">${(k.REQUEST_COUNT || 0).toLocaleString('id-ID')} req</div>
+                    <div class="text-[10px] text-slate-400">${escapeHtml(lastTs)}${k.LAST_USED_IP ? ' (' + escapeHtml(k.LAST_USED_IP) + ')' : ''}</div>
+                  </td>
+                  <td>${serviceStatusBadge(k.STATUS === 'Revoked' ? 'Suspended' : 'Active')}</td>
+                  <td class="text-right whitespace-nowrap">
+                    <button type="button" class="btn-ghost !text-[11px]" onclick="openApiKeyModal('${escapeHtml(k.API_KEY_ID)}')">Edit</button>
+                    <button type="button" class="btn-ghost !text-[11px] ${k.STATUS === 'Active' ? 'text-amber-700' : 'text-emerald-700'}" onclick="toggleApiKeyStatusAction('${escapeHtml(k.API_KEY_ID)}','${k.STATUS === 'Active' ? 'Revoked' : 'Active'}')">${k.STATUS === 'Active' ? 'Cabut' : 'Aktifkan'}</button>
+                    <button type="button" class="btn-ghost !text-[11px] text-rose-600" onclick="deleteApiKeyAction('${escapeHtml(k.API_KEY_ID)}','${escapeHtml(k.NAME)}')">Hapus</button>
+                  </td>
+                </tr>`;
+            }).join('')}
+          </tbody>
+        </table>`
+      : '<div class="empty-state !py-8 text-xs">Belum ada API Key terdaftar. Klik <b>Buat API Key Baru</b> untuk mengaktifkan koneksi sistem eksternal ke CIS.</div>';
+  } catch (err) {
+    tblEl.innerHTML = `<div class="p-4 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function openApiKeyModal(apiKeyId = '') {
+  const catalog = state.apiKeysData?.scopesCatalog || [];
+  const defScopes = state.apiKeysData?.defaultScopes || ['customers:read', 'bundling:read', 'inventory:read', 'interconnections:read', 'ipam:read', 'reports:read'];
+  const existing = apiKeyId ? (state.apiKeysData?.keys || []).find(k => k.API_KEY_ID === apiKeyId) : null;
+
+  document.getElementById('apiKeyId').value = existing ? existing.API_KEY_ID : '';
+  document.getElementById('apiKeyModalTitle').textContent = existing ? `Edit API Key · ${existing.NAME}` : 'Buat API Key Baru';
+  document.getElementById('apiKeyName').value = existing ? existing.NAME : '';
+  document.getElementById('apiKeyRateLimit').value = existing ? (existing.RATE_LIMIT_PER_MIN || 120) : 120;
+  document.getElementById('apiKeyAllowedIps').value = existing ? (existing.ALLOWED_IPS || '') : '';
+  document.getElementById('apiKeyExpiresAt').value = existing ? (existing.EXPIRES_AT || '') : '';
+  document.getElementById('apiKeyNotes').value = existing ? (existing.NOTES || '') : '';
+  const stWrap = document.getElementById('apiKeyStatusWrap');
+  if (stWrap) stWrap.classList.toggle('hidden', !existing);
+  const stSel = document.getElementById('apiKeyStatus');
+  if (stSel) stSel.value = existing ? (existing.STATUS || 'Active') : 'Active';
+
+  const selectedSet = new Set(existing ? (existing.SCOPES || []) : defScopes);
+  const box = document.getElementById('apiKeyScopesBox');
+  if (box) {
+    box.innerHTML = catalog.map(sc => {
+      const badgeCls = sc.group === 'Write' ? 'badge-yellow' : (sc.group === 'Sensitive' ? 'badge-red' : 'badge-blue');
+      return `
+        <label class="flex items-start gap-2 rounded-xl border border-slate-200 p-2.5 cursor-pointer hover:border-brand/60">
+          <input type="checkbox" class="api-key-scope-cb mt-0.5" value="${escapeHtml(sc.code)}" ${selectedSet.has(sc.code) ? 'checked' : ''}>
+          <span class="min-w-0">
+            <span class="flex items-center gap-1.5">
+              <span class="font-mono text-[11px] font-bold text-ink">${escapeHtml(sc.code)}</span>
+              <span class="badge ${badgeCls} !text-[9px] !py-0 !px-1.5">${escapeHtml(sc.group)}</span>
+            </span>
+            <span class="block text-[10px] text-slate-500 mt-0.5">${escapeHtml(sc.description)}</span>
+          </span>
+        </label>`;
+    }).join('');
+  }
+  openModal('apiKeyModal');
+}
+
+async function submitApiKeyModal(e) {
+  e.preventDefault();
+  const keyId = valueOf('apiKeyId');
+  const scopes = Array.from(document.querySelectorAll('.api-key-scope-cb:checked')).map(el => el.value);
+  if (!scopes.length) {
+    showToast('Pilih minimal satu scope akses.', 'error');
+    return;
+  }
+  setBtnLoading('btnSaveApiKey', true, 'Menyimpan...');
+  try {
+    const payload = {
+      name: valueOf('apiKeyName'),
+      scopes,
+      allowedIps: valueOf('apiKeyAllowedIps'),
+      rateLimitPerMin: parseInt(valueOf('apiKeyRateLimit'), 10) || 120,
+      expiresAt: valueOf('apiKeyExpiresAt'),
+      notes: valueOf('apiKeyNotes')
+    };
+    if (keyId) {
+      payload.status = valueOf('apiKeyStatus') || 'Active';
+      const res = await apiCall('apiUpdateApiKey', keyId, payload);
+      closeModal('apiKeyModal');
+      showToast(res.message);
+    } else {
+      const res = await apiCall('apiCreateApiKey', payload);
+      closeModal('apiKeyModal');
+      showToast(res.message);
+      state.lastCreatedApiKeyPlain = res.plainKey || '';
+      const banner = document.getElementById('apiKeyCreatedBanner');
+      const plainEl = document.getElementById('apiKeyCreatedPlain');
+      const curlEl = document.getElementById('apiKeyCreatedCurl');
+      if (plainEl) plainEl.textContent = res.plainKey || '';
+      if (curlEl) {
+        curlEl.textContent = `curl -s -H "X-API-Key: ${res.plainKey}" "${getCisApiOrigin()}/api/v1/customers?page=1&pageSize=10"`;
+      }
+      if (banner) banner.classList.remove('hidden');
+    }
+    await loadApiKeysTab();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveApiKey', false, 'Simpan API Key');
+  }
+}
+
+async function toggleApiKeyStatusAction(apiKeyId, nextStatus) {
+  try {
+    const res = await apiCall('apiUpdateApiKey', apiKeyId, { status: nextStatus });
+    showToast(res.message);
+    await loadApiKeysTab();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function deleteApiKeyAction(apiKeyId, name) {
+  const ok = await showConfirm({
+    title: `Hapus API Key "${name}"?`,
+    message: 'Semua sistem eksternal yang menggunakan API Key ini akan langsung ditolak (HTTP 401).',
+    confirmText: 'Cabut & Hapus',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiDeleteApiKey', apiKeyId);
+    showToast(res.message);
+    await loadApiKeysTab();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function dismissCreatedApiKeyBanner() {
+  state.lastCreatedApiKeyPlain = '';
+  const banner = document.getElementById('apiKeyCreatedBanner');
+  if (banner) banner.classList.add('hidden');
+}
+
+async function copyApiBaseUrl() {
+  try {
+    await navigator.clipboard.writeText(getCisApiOrigin() + '/api/v1');
+    showToast('Base URL API disalin ke clipboard.');
+  } catch (_) {}
+}
+
+async function copyCreatedApiKey() {
+  if (!state.lastCreatedApiKeyPlain) return;
+  try {
+    await navigator.clipboard.writeText(state.lastCreatedApiKeyPlain);
+    showToast('API Key disalin ke clipboard.');
+  } catch (_) {}
+}
+
+async function copyCreatedApiKeyCurl() {
+  const txt = document.getElementById('apiKeyCreatedCurl')?.textContent || '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast('Perintah cURL disalin ke clipboard.');
+  } catch (_) {}
+}
+
+async function copyApiEndpointCurl(method, endpointPath) {
+  const keyPlaceholder = state.lastCreatedApiKeyPlain || '<API_KEY>';
+  const fullUrl = getCisApiOrigin() + endpointPath;
+  const cmd = method === 'POST'
+    ? `curl -s -X POST -H "X-API-Key: ${keyPlaceholder}" -H "Content-Type: application/json" -d '{"prefixLen":29,"quantity":1,"status":"Reserved"}' "${fullUrl}"`
+    : (endpointPath.includes('openapi.json')
+        ? `curl -s "${fullUrl}"`
+        : `curl -s -H "X-API-Key: ${keyPlaceholder}" "${fullUrl}"`);
+  try {
+    await navigator.clipboard.writeText(cmd);
+    showToast(`Contoh cURL ${method} ${endpointPath} disalin.`);
+  } catch (_) {}
 }
 
 function openIpamLinkModal(recordType, recordId) {
