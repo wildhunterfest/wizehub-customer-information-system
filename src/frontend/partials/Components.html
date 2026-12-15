@@ -1408,8 +1408,8 @@
   <div class="modal-panel modal-lg">
     <div class="modal-header flex items-start justify-between gap-3">
       <div>
-        <div class="eyebrow mb-1">Smart Find &middot; Best-Fit Allocation Engine</div>
-        <h2 class="font-display font-extrabold text-[17px]">Cari Blok IP Kosong Optimal</h2>
+        <div class="eyebrow mb-1">Best-Fit Allocation Engine</div>
+        <h2 class="font-display font-extrabold text-[17px]">Pencarian Prefix Tersedia (Best-Fit)</h2>
       </div>
       <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSmartFindModal')">×</button>
     </div>
@@ -1433,7 +1433,7 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Ukuran Blok *</label>
+            <label class="field-label">Prefix Length (CIDR) *</label>
             <select id="ipSfPrefixLen" class="field font-mono font-bold">
               <option value="32">/32 (1 IP &mdash; Single Host / Loopback)</option>
               <option value="31">/31 (2 usable &mdash; RFC 3021 PTP)</option>
@@ -1454,7 +1454,7 @@
           </div>
         </div>
         <div class="flex items-center justify-between gap-2">
-          <div class="text-[11px] text-slate-500">Engine memprioritaskan pool <code>/24</code> yang sudah terisi sebagian agar blok kosong baru tidak terfragmentasi.</div>
+          <div class="text-[11px] text-slate-500">Engine memprioritaskan pool <code>/24</code> yang telah terutilisasi sebagian untuk meminimalkan fragmentasi pool baru.</div>
           <button id="btnRunIpamSmartFind" type="submit" class="btn-primary shrink-0">
             <span class="ui-ico ui-ico-xs" data-ui-icon="compass"></span><span>Cari Kandidat</span>
           </button>
@@ -1473,8 +1473,8 @@
   <div class="modal-panel modal-md">
     <div class="modal-header flex items-start justify-between gap-3">
       <div>
-        <div class="eyebrow mb-1">CIDR Engine &middot; Split Subnet Anti-Overlap</div>
-        <h2 id="ipSplitParentLabel" class="font-display font-extrabold text-[16px] font-mono">Split Subnet</h2>
+        <div class="eyebrow mb-1">CIDR Engine &middot; Split Prefix Anti-Overlap</div>
+        <h2 id="ipSplitParentLabel" class="font-display font-extrabold text-[16px] font-mono">Split Prefix</h2>
       </div>
       <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSplitModal')">×</button>
     </div>
@@ -1483,7 +1483,7 @@
         <input type="hidden" id="ipSplitParentId">
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label class="field-label">Pecah Menjadi Ukuran *</label>
+            <label class="field-label">Target Prefix Length *</label>
             <select id="ipSplitTargetLen" class="field font-mono font-bold">
               <option value="25">/25 (126 usable)</option>
               <option value="26">/26 (62 usable)</option>
@@ -1496,13 +1496,13 @@
             </select>
           </div>
           <div>
-            <label class="field-label">Jumlah Sub-Blok Dibuat</label>
+            <label class="field-label">Jumlah Child Prefix</label>
             <input id="ipSplitCount" type="number" min="1" max="32" value="2" class="field font-mono font-bold">
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
-            <label class="field-label">Role Default Sub-Blok</label>
+            <label class="field-label">Role Default Child Prefix</label>
             <select id="ipSplitRole" class="field">
               <option>Dedicated Client</option>
               <option>PTP Customer</option>
@@ -1520,13 +1520,13 @@
         </div>
         <label class="flex items-center gap-2 text-[12px] text-slate-700">
           <input type="checkbox" id="ipSplitAutoGw" checked>
-          <span>Otomatis isi alamat usable pertama sebagai Gateway (untuk <code>/24</code>&ndash;<code>/30</code>)</span>
+          <span>Tetapkan alamat usable pertama sebagai Gateway (<code>/24</code>&ndash;<code>/30</code>)</span>
         </label>
       </div>
       <div class="modal-footer flex justify-end gap-2">
         <button type="button" class="btn-secondary" onclick="closeModal('ipamSplitModal')">Batal</button>
         <button id="btnSubmitIpamSplit" type="submit" class="btn-primary">
-          <span class="ui-ico ui-ico-xs" data-ui-icon="scissors"></span><span>Pecah Subnet</span>
+          <span class="ui-ico ui-ico-xs" data-ui-icon="scissors"></span><span>Split Prefix</span>
         </button>
       </div>
     </form>

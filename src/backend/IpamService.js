@@ -2213,7 +2213,7 @@ function apiDeleteIpamSubnet(sessionToken, subnetId, force) {
           /^(active|reserved|quarantine)$/i.test(clean_(c.STATUS));
       });
       if (activeHosts.length > 0 || activeChildren.length > 0) {
-        throw makeConflictError_("Subnet " + clean_(sub.CIDR) + " tidak dapat dihapus: masih terdapat " + activeHosts.length + " IP dan " + activeChildren.length + " sub-blok berstatus Active/Reserved/Quarantine. Lakukan Reclaim terlebih dahulu.");
+        throw makeConflictError_("Prefix " + clean_(sub.CIDR) + " tidak dapat dihapus: masih terdapat " + activeHosts.length + " host IP dan " + activeChildren.length + " child prefix berstatus Active/Reserved/Quarantine. Lakukan Reclaim terlebih dahulu.");
       }
     }
 
@@ -4256,7 +4256,7 @@ function apiSplitIpamSubnet(sessionToken, subnetId, targetPrefixLen, options) {
     var requestedCount = Math.max(1, Math.min(32, parseInt(options.count, 10) || 2));
     var freeBlocks = findNextFreeIpv4Subnets_(parent, targetLen, allSubnets, allAddrs, requestedCount);
     if (!freeBlocks.length) {
-      throw makeConflictError_("Tidak ada rentang kosong berukuran /" + targetLen + " di dalam " + parent.CIDR + ".");
+      throw makeConflictError_("Tidak tersedia rentang kosong berukuran /" + targetLen + " di dalam " + parent.CIDR + ".");
     }
 
     var now = new Date();
@@ -4321,7 +4321,7 @@ function apiSplitIpamSubnet(sessionToken, subnetId, targetPrefixLen, options) {
 
     appendObjectsBatch_(DB.IPAM_SUBNETS, created);
     logAction_(auth.actor, "SPLIT", "IPAM_SUBNET", clean_(parent.SUBNET_ID),
-      "Split " + clean_(parent.CIDR) + " menjadi " + created.length + " sub-blok /" + targetLen + ": " +
+      "Split " + clean_(parent.CIDR) + " menjadi " + created.length + " child prefix /" + targetLen + ": " +
       created.map(function(c) { return c.CIDR; }).join(", ") + (ticketNo ? " [Tiket: " + ticketNo + "]" : ""));
 
     return {
@@ -4338,7 +4338,7 @@ function apiSplitIpamSubnet(sessionToken, subnetId, targetPrefixLen, options) {
           usableHosts: parseIpOrCidr_(c.CIDR).usableHosts
         };
       }),
-      message: "Berhasil memecah " + clean_(parent.CIDR) + " menjadi " + created.length + " sub-blok /" + targetLen + "."
+      message: "Split prefix " + clean_(parent.CIDR) + " berhasil: " + created.length + " child prefix /" + targetLen + " dibuat."
     };
   });
 }
@@ -4500,8 +4500,8 @@ function apiSmartFindFreeBlocks(sessionToken, criteria) {
     matrix: avail.matrix,
     recommendations: avail.candidates,
     message: avail.candidates.length
-      ? ("Ditemukan " + avail.candidates.length + " kandidat blok /" + targetPrefixLen + " optimal.")
-      : ("Tidak ditemukan blok kosong /" + targetPrefixLen + " untuk filter tersebut.")
+      ? ("Ditemukan " + avail.candidates.length + " kandidat prefix /" + targetPrefixLen + " tersedia.")
+      : ("Tidak ditemukan prefix /" + targetPrefixLen + " tersedia untuk filter tersebut.")
   };
 }
 
@@ -5291,7 +5291,7 @@ function apiConsolidateIpamHostClusters(sessionToken, options) {
   });
 
   if (!targets.length) {
-    return { success: true, createdCount: 0, cidrs: [], message: "Tidak ada cluster host baru yang perlu dikonversi menjadi sub-blok." };
+    return { success: true, createdCount: 0, cidrs: [], message: "Tidak ada cluster host baru yang perlu dikonsolidasi menjadi child prefix." };
   }
 
   return withLock_(function() {
@@ -5388,7 +5388,7 @@ function apiConsolidateIpamHostClusters(sessionToken, options) {
 
     if (newSubnets.length > 0) {
       logAction_(auth.actor, "CONSOLIDATE", "IPAM_SUBNET", "AUTO_CLASSIFY",
-        "Konsolidasi otomatis " + newSubnets.length + " sub-blok dari cluster host IP: " +
+        "Konsolidasi otomatis " + newSubnets.length + " child prefix dari cluster host IP: " +
         newSubnets.slice(0, 10).map(function(s) { return s.CIDR; }).join(", ") +
         (newSubnets.length > 10 ? " (+" + (newSubnets.length - 10) + " lainnya)" : ""));
     }
@@ -5398,8 +5398,8 @@ function apiConsolidateIpamHostClusters(sessionToken, options) {
       createdCount: newSubnets.length,
       cidrs: newSubnets.map(function(s) { return s.CIDR; }),
       message: newSubnets.length
-        ? ("Berhasil mengonversi " + newSubnets.length + " cluster IP host menjadi sub-blok CIDR resmi.")
-        : "Semua cluster host sudah memiliki sub-blok CIDR resmi."
+        ? ("Konsolidasi selesai: " + newSubnets.length + " cluster host IP dipromosikan menjadi child prefix CIDR resmi.")
+        : "Seluruh cluster host sudah memiliki child prefix CIDR resmi."
     };
   });
 }
@@ -5589,7 +5589,7 @@ function computeIpamFreeAvailability_(allSubnets, allAddrs, criteria, dcMap, hid
                 regionCode: u.regionCode,
                 vlanId: u.vlanId,
                 gatewayRouter: u.gatewayRouter,
-                strategy: strategy === "spacious" ? "Clean Pool (Spacious)" : (u.usedCount > 0 ? "Best-Fit (minimalkan fragmentasi)" : "Blok /24 baru tersedia")
+                strategy: strategy === "spacious" ? "Low-Utilization Pool" : (u.usedCount > 0 ? "Best-Fit (Optimasi Fragmentasi)" : "Available /24 Pool")
               });
             }
           }
@@ -5687,8 +5687,8 @@ function apiGetIpamFreeAvailability(sessionToken, criteria) {
     availableForSelected: availForSelected,
     candidates: res.candidates,
     message: res.candidates.length
-      ? ("Tersedia " + availForSelected + " blok /" + res.selectedPrefixLen + " kosong (menampilkan " + res.candidates.length + " kandidat terbaik).")
-      : ("Tidak ada blok /" + res.selectedPrefixLen + " kosong pada filter Entitas/Region/VRF tersebut.")
+      ? ("Tersedia " + availForSelected + " prefix /" + res.selectedPrefixLen + " (menampilkan " + res.candidates.length + " kandidat terbaik).")
+      : ("Tidak tersedia prefix /" + res.selectedPrefixLen + " pada filter Entitas/Region/VRF tersebut.")
   };
 }
 
@@ -5698,7 +5698,7 @@ function apiProvisionFreeIpBlocks(sessionToken, payload) {
   payload = payload || {};
   var prefixLen = parseInt(payload.prefixLen, 10) || 29;
   if (prefixLen < 24 || prefixLen > 32) {
-    throw new Error("Ukuran slash penyediaan IP harus antara /24 s/d /32.");
+    throw new Error("Prefix length provisioning harus berada dalam rentang /24 hingga /32.");
   }
   var quantity = Math.max(1, Math.min(10, parseInt(payload.quantity, 10) || 1));
   var requestedCidrs = Array.isArray(payload.cidrs) && payload.cidrs.length
@@ -5739,7 +5739,7 @@ function apiProvisionFreeIpBlocks(sessionToken, payload) {
       requestedCidrs.forEach(function(rc) {
         var found = candByCidr[rc];
         if (!found) {
-          throw makeConflictError_("Konflik alokasi: " + rc + " sudah tidak kosong atau tidak sesuai filter pool.");
+          throw makeConflictError_("Konflik alokasi: " + rc + " sudah terutilisasi atau tidak sesuai filter pool.");
         }
         picked.push(found);
       });
@@ -5837,7 +5837,7 @@ function apiProvisionFreeIpBlocks(sessionToken, payload) {
           LIVE_STATUS: "Unknown",
           LAST_SEEN_AT: "",
           SOURCE_LABEL: "Provisioner",
-          DESCRIPTION: clean_(payload.description) || (statusFinal === "Reserved" ? "Booking /32" : "Alokasi /32"),
+          DESCRIPTION: clean_(payload.description) || (statusFinal === "Reserved" ? "Reservasi /32" : "Alokasi /32"),
           NOTES: clean_(payload.notes),
           CREATED_AT: now,
           CREATED_BY: auth.actor,
@@ -6056,7 +6056,7 @@ function apiProvisionFreeIpBlocks(sessionToken, payload) {
       provisioned: provisioned,
       vendor: snippetVendor,
       cliSnippet: cliSnippet,
-      message: "Berhasil menyediakan " + provisioned.length + " blok /" + prefixLen + " (" +
+      message: "Alokasi prefix berhasil: " + provisioned.length + "x /" + prefixLen + " (" +
         provisioned.map(function(p) { return p.cidr; }).join(", ") + ") dengan status " + statusFinal + "."
     };
   });
