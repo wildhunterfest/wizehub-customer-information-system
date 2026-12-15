@@ -54,6 +54,17 @@ function apiGetCustomers(sessionToken, filters) {
     var cs = clean_(filters.completenessStatus).toLowerCase();
     data = data.filter(function(x) { return clean_(x.COMPLETENESS_STATUS).toLowerCase() === cs; });
   }
+  if (clean_(filters.externalId || filters.idPelanggan)) {
+    var extTarget = typeof normalizeExternalCustomerId_ === "function"
+      ? normalizeExternalCustomerId_(filters.externalId || filters.idPelanggan)
+      : clean_(filters.externalId || filters.idPelanggan).toUpperCase();
+    data = data.filter(function(x) {
+      var xExt = typeof normalizeExternalCustomerId_ === "function"
+        ? normalizeExternalCustomerId_(x.ID_PELANGGAN, parseJsonSafe_(x.EXTENDED_FIELDS_JSON, {}))
+        : clean_(x.ID_PELANGGAN).toUpperCase();
+      return extTarget && xExt === extTarget;
+    });
+  }
   if (clean_(filters.customerStatus)) {
     var st = clean_(filters.customerStatus).toLowerCase();
     data = data.filter(function(x) { return clean_(x.CUSTOMER_STATUS).toLowerCase() === st; });
@@ -180,12 +191,16 @@ function apiGetLocalLoopCustomerOptions(sessionToken) {
 
 function apiGetCustomerDetail(sessionToken, customerId) {
   var auth = requireAuth_(sessionToken, "customer:view");
-  var customer = findById_(DB.CUSTOMERS, "CUSTOMER_ID", customerId);
+  var resolved = typeof resolveCanonicalCustomerId_ === "function"
+    ? resolveCanonicalCustomerId_(customerId)
+    : { customer: findById_(DB.CUSTOMERS, "CUSTOMER_ID", customerId), resolvedFromMergedId: "" };
+  var customer = resolved.customer;
   if (!customer) throw new Error("Pelanggan tidak ditemukan.");
   if (!canUserAccessCustomer_(auth, customer)) {
     throw new Error("Akses ditolak untuk data pelanggan ini.");
   }
 
+  var canonicalId = clean_(customer.CUSTOMER_ID);
   var custObj = toClientObject_(customer);
   custObj.MRR_AFTER_TAX = formatRupiah_(custObj.MRR_AFTER_TAX);
   var extFields = normalizeExtendedCurrencyFields_(parseExtendedFieldsSafe_(customer));
@@ -197,16 +212,16 @@ function apiGetCustomerDetail(sessionToken, customerId) {
 
   var maps = buildMasterMaps_();
   var custMap = {};
-  custMap[clean_(customer.CUSTOMER_ID)] = customer;
+  custMap[canonicalId] = customer;
 
   var connections = readObjects_(DB.CONNECTIONS)
     .filter(function(c) {
-      return !isTrue_(c.IS_DELETED) && clean_(c.CUSTOMER_ID) === clean_(customerId);
+      return !isTrue_(c.IS_DELETED) && clean_(c.CUSTOMER_ID) === canonicalId;
     })
     .map(function(c) { return enrichConnectionRow_(c, maps, custMap); });
 
   var issues = readObjects_(DB.ISSUES)
-    .filter(function(i) { return clean_(i.CUSTOMER_ID) === clean_(customerId); })
+    .filter(function(i) { return clean_(i.CUSTOMER_ID) === canonicalId; })
     .sort(function(a, b) {
       return new Date(b.DETECTED_AT || 0).getTime() - new Date(a.DETECTED_AT || 0).getTime();
     })
@@ -214,7 +229,7 @@ function apiGetCustomerDetail(sessionToken, customerId) {
 
   var interactions = readObjects_(DB.INTERACTIONS)
     .filter(function(x) {
-      return !isTrue_(x.IS_DELETED) && clean_(x.CUSTOMER_ID) === clean_(customerId);
+      return !isTrue_(x.IS_DELETED) && clean_(x.CUSTOMER_ID) === canonicalId;
     })
     .map(function(x) {
       var obj = toClientObject_(x);
@@ -230,7 +245,7 @@ function apiGetCustomerDetail(sessionToken, customerId) {
   if (auth.permissions["audit:view"] || auth.role === ROLES.STAFF) {
     logs = readObjects_(DB.LOGS)
       .filter(function(l) {
-        return clean_(l.ENTITY_ID) === clean_(customerId) ||
+        return clean_(l.ENTITY_ID) === canonicalId ||
           connIds.indexOf(clean_(l.ENTITY_ID)) !== -1;
       })
       .sort(function(a, b) {
@@ -241,21 +256,23 @@ function apiGetCustomerDetail(sessionToken, customerId) {
   }
 
   var customerSites = readObjects_(DB.SITES).filter(function(s) {
-    return !isTrue_(s.IS_DELETED) && clean_(s.CUSTOMER_ID) === clean_(customerId);
+    return !isTrue_(s.IS_DELETED) && clean_(s.CUSTOMER_ID) === canonicalId;
   }).map(formatSiteForClient_);
   var siteStatsMap = buildSiteStatsMap_(customerSites);
   var ipamAllocations = typeof getCustomerIpamAllocations_ === "function"
-    ? getCustomerIpamAllocations_(customerId)
+    ? getCustomerIpamAllocations_(canonicalId)
     : { subnets: [], addresses: [], totalCount: 0 };
 
   return {
     customer: custObj,
+    canonicalCustomerId: canonicalId,
+    resolvedFromMergedId: resolved.resolvedFromMergedId || "",
     extendedFields: extFields,
     sheetGroups: SHEET_COLUMN_GROUPS,
     sheetSchema: SHEET_COLUMNS_SCHEMA,
     interconnections: connections,
     sites: customerSites,
-    siteStats: siteStatsMap[clean_(customerId)] || emptySiteStats_(),
+    siteStats: siteStatsMap[canonicalId] || emptySiteStats_(),
     ipamAllocations: ipamAllocations,
     issues: issues,
     interactions: interactions,
@@ -385,14 +402,31 @@ function apiAddCustomer(sessionToken, data) {
       };
     }
 
+    // Hard-guard against creating a second active CUSTOMER_ID with the exact same ID_PELANGGAN
+    var duplicatesAll = findCustomerDuplicates_(candidate, null);
+    var exactExtDup = duplicatesAll.find(function(d) { return !!d.exactExternalIdMatch; });
+    if (exactExtDup) {
+      return {
+        success: false,
+        validationFailed: true,
+        duplicateExternalId: true,
+        existingCustomerId: exactExtDup.customerId,
+        duplicates: duplicatesAll,
+        fieldErrors: [{
+          field: "ID_PELANGGAN",
+          message: "ID Pelanggan '" + exactExtDup.externalId + "' sudah terdaftar pada " + exactExtDup.customerId + " (" + exactExtDup.customerName + "). Gabungkan sebagai Site di bawah induk tersebut agar tidak membuat CUSTOMER_ID ganda."
+        }],
+        message: "ID Pelanggan '" + exactExtDup.externalId + "' sudah dipakai oleh " + exactExtDup.customerId + " (" + exactExtDup.customerName + "). Gunakan opsi gabung ke pelanggan induk (Site) agar 1 pelanggan tetap memiliki 1 CUSTOMER_ID tunggal."
+      };
+    }
+
     if (!isTrue_(data.ignoreDuplicateWarning)) {
-      var duplicates = findCustomerDuplicates_(candidate, null);
-      if (duplicates.length > 0) {
+      if (duplicatesAll.length > 0) {
         return {
           success: false,
           requiresDuplicateConfirm: true,
-          duplicates: duplicates,
-          message: "Ditemukan " + duplicates.length + " potensi data pelanggan duplikat."
+          duplicates: duplicatesAll,
+          message: "Ditemukan " + duplicatesAll.length + " potensi data pelanggan duplikat."
         };
       }
     }

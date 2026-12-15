@@ -27,6 +27,7 @@
     <button class="tab-pill" id="dqTab-invalid" onclick="setQualityTab('invalid')">Invalid</button>
     <button class="tab-pill" id="dqTab-needs_review" onclick="setQualityTab('needs_review')">Needs Review</button>
     <button class="tab-pill" id="dqTab-resolved" onclick="setQualityTab('resolved')">Resolved</button>
+    <button class="tab-pill" id="dqTab-duplicates" onclick="setQualityTab('duplicates')"><span class="ui-ico ui-ico-sm" data-ui-icon="git-merge"></span><span>Duplikat Pelanggan</span><span id="dqDupTabBadge" class="hidden ml-1 px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 font-mono text-[10px] font-bold">0</span></button>
     <button class="tab-pill" id="dqTab-snmp_audit" onclick="setQualityTab('snmp_audit')"><span class="ui-ico ui-ico-sm" data-ui-icon="activity"></span><span>Audit &amp; Log SNMP</span></button>
   </div>
 
@@ -71,6 +72,13 @@
       <div id="qualityTable" class="table-wrap">
         <div class="p-5"><div class="skeleton h-10"></div></div>
       </div>
+    </div>
+  </div>
+
+  <!-- CUSTOMER DUPLICATES AUDIT & SAFE CASCADE CONSOLIDATION PANEL -->
+  <div id="dqDuplicatesSection" class="hidden space-y-4">
+    <div id="customerDuplicatesContainer">
+      <div class="card p-6"><div class="skeleton h-12"></div></div>
     </div>
   </div>
 

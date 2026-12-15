@@ -97,11 +97,18 @@ function validateCustomerPayload_(customerObj, isDraft, rules) {
 }
 
 function findCustomerDuplicates_(candidate, excludeCustomerId) {
+  var candExtObj = parseJsonSafe_(candidate.EXTENDED_FIELDS_JSON, {});
+  var candExtId = typeof normalizeExternalCustomerId_ === "function"
+    ? normalizeExternalCustomerId_(candidate.idPelanggan || candidate.ID_PELANGGAN || candidate.externalCustomerId, candExtObj)
+    : clean_(candidate.idPelanggan || candidate.ID_PELANGGAN).toUpperCase();
   var candPhone = normalizePhone_(candidate.phone || candidate.PHONE);
   var candAltPhone = normalizePhone_(candidate.alternativePhone || candidate.ALTERNATIVE_PHONE);
   var candEmail = clean_(candidate.email || candidate.EMAIL).toLowerCase();
   var candName = clean_(candidate.customerName || candidate.CUSTOMER_NAME).toLowerCase();
   var candCompany = clean_(candidate.companyName || candidate.COMPANY_NAME).toLowerCase();
+  var candNormComp = typeof normalizeDedupCompanyName_ === "function"
+    ? normalizeDedupCompanyName_(candidate.companyName || candidate.COMPANY_NAME || candidate.customerName || candidate.CUSTOMER_NAME)
+    : "";
 
   var customers = readObjects_(DB.CUSTOMERS).filter(function(c) {
     return !isTrue_(c.IS_DELETED) && clean_(c.CUSTOMER_ID) !== clean_(excludeCustomerId);
@@ -111,12 +118,23 @@ function findCustomerDuplicates_(candidate, excludeCustomerId) {
 
   customers.forEach(function(c) {
     var reasons = [];
+    var existingExtObj = parseJsonSafe_(c.EXTENDED_FIELDS_JSON, {});
+    var existingExtId = typeof normalizeExternalCustomerId_ === "function"
+      ? normalizeExternalCustomerId_(c.ID_PELANGGAN, existingExtObj)
+      : clean_(c.ID_PELANGGAN).toUpperCase();
     var existingPhone = normalizePhone_(c.PHONE);
     var existingAlt = normalizePhone_(c.ALTERNATIVE_PHONE);
     var existingEmail = clean_(c.EMAIL).toLowerCase();
     var existingName = clean_(c.CUSTOMER_NAME).toLowerCase();
     var existingCompany = clean_(c.COMPANY_NAME).toLowerCase();
+    var existingNormComp = typeof normalizeDedupCompanyName_ === "function"
+      ? normalizeDedupCompanyName_(c.COMPANY_NAME || c.CUSTOMER_NAME)
+      : "";
 
+    var exactExternalIdMatch = !!(candExtId && existingExtId && candExtId === existingExtId);
+    if (exactExternalIdMatch) {
+      reasons.push("ID Pelanggan eksternal identik (" + candExtId + ")");
+    }
     if (candPhone && (candPhone === existingPhone || candPhone === existingAlt)) {
       reasons.push("Nomor telepon utama sama (" + c.PHONE + ")");
     }
@@ -126,19 +144,22 @@ function findCustomerDuplicates_(candidate, excludeCustomerId) {
     if (candEmail && existingEmail && candEmail === existingEmail) {
       reasons.push("Email sama (" + c.EMAIL + ")");
     }
-    if (candName && existingName && candName === existingName &&
-        (!candCompany || !existingCompany || candCompany === existingCompany)) {
+    if ((candName && existingName && candName === existingName &&
+        (!candCompany || !existingCompany || candCompany === existingCompany)) ||
+        (candNormComp && existingNormComp && candNormComp === existingNormComp && (!candExtId || !existingExtId || candExtId === existingExtId))) {
       reasons.push("Nama pelanggan / perusahaan identik");
     }
 
     if (reasons.length > 0) {
       matches.push({
         customerId: clean_(c.CUSTOMER_ID),
+        externalId: existingExtId,
         customerName: clean_(c.CUSTOMER_NAME),
         companyName: clean_(c.COMPANY_NAME),
         phone: clean_(c.PHONE),
         email: clean_(c.EMAIL),
         status: clean_(c.CUSTOMER_STATUS),
+        exactExternalIdMatch: exactExternalIdMatch,
         reasons: reasons
       });
     }

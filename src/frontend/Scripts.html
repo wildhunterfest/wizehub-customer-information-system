@@ -4690,15 +4690,196 @@ async function archiveConnection(connectionId) {
 
 function setQualityTab(tab) {
   state.qualityTab = tab;
-  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'snmp_audit'].forEach(t => {
+  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'duplicates', 'snmp_audit'].forEach(t => {
     const el = document.getElementById('dqTab-' + t);
     if (el) el.classList.toggle('active', t === tab);
   });
   const isSnmpAudit = tab === 'snmp_audit';
-  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit);
+  const isDupAudit = tab === 'duplicates';
+  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit || isDupAudit);
   document.getElementById('dqSnmpAuditSection')?.classList.toggle('hidden', !isSnmpAudit);
+  document.getElementById('dqDuplicatesSection')?.classList.toggle('hidden', !isDupAudit);
   if (isSnmpAudit) loadSnmpAuditPanel();
+  else if (isDupAudit) loadCustomerDuplicatesPanel();
   else loadQualityIssues();
+}
+
+async function openCustomerDuplicatesAudit() {
+  switchView('quality');
+  setQualityTab('duplicates');
+}
+
+async function loadCustomerDuplicatesPanel() {
+  const container = document.getElementById('customerDuplicatesContainer');
+  if (!container) return;
+  container.innerHTML = '<div class="card p-6 space-y-3"><div class="skeleton h-8 w-64"></div><div class="skeleton h-20"></div></div>';
+  try {
+    const audit = await apiCall('apiAuditCustomerDuplicates');
+    const sum = audit.summary || {};
+    const clusters = audit.clusters || [];
+    const reviews = audit.reviewClusters || [];
+    const badge = document.getElementById('dqDupTabBadge');
+    if (badge) {
+      badge.textContent = String(sum.duplicateClusters || 0);
+      badge.classList.toggle('hidden', !(sum.duplicateClusters > 0));
+    }
+
+    const rel = sum.affectedRelations || {};
+    const relTotal = (rel.sites || 0) + (rel.interconnections || 0) + (rel.ipamAddresses || 0) + (rel.ipamSubnets || 0) + (rel.interactions || 0);
+    const canEdit = !!(state.permissions && state.permissions['customer:edit']);
+
+    const reasonLabel = r => {
+      if (r === 'EXACT_ID_PELANGGAN') return 'ID Pelanggan Identik';
+      if (r === 'EXACT_COMPANY_AND_SHEET') return 'Perusahaan & Entitas Sama';
+      if (r === 'EXACT_COMPANY_AND_CONTACT') return 'Perusahaan & Kontak Sama';
+      return r;
+    };
+
+    const clusterCardsHtml = clusters.length
+      ? clusters.map(cl => {
+          const allMembers = [cl.master].concat(cl.duplicates || []);
+          const reasonsHtml = (cl.matchReasons || []).map(r => `<span class="badge badge-yellow !text-[9.5px]">${escapeHtml(reasonLabel(r))}</span>`).join(' ');
+          return `
+            <div class="card overflow-hidden">
+              <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/50">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-display font-extrabold text-[13.5px] text-ink">${escapeHtml(cl.companyName)}</span>
+                    ${cl.externalId ? `<span class="badge badge-blue font-mono !text-[10px]">${escapeHtml(cl.externalId)}</span>` : ''}
+                    ${cl.sourceSheet ? sourceBadge(cl.sourceSheet) : ''}
+                    ${reasonsHtml}
+                  </div>
+                  <div class="text-[11px] text-slate-500 mt-0.5">${cl.totalRecords} record aktif akan dikonsolidasi ke 1 <b>CUSTOMER_ID kanonik</b>: <code class="font-mono font-bold text-emerald-700">${escapeHtml(cl.recommendedMasterId)}</code></div>
+                </div>
+                ${canEdit ? `<button type="button" class="btn-primary !py-1.5 !text-[11px]" onclick="consolidateSingleDuplicateCluster('${escapeHtml(cl.clusterKey)}','${escapeHtml(cl.recommendedMasterId)}','${escapeHtml(cl.companyName)}',${cl.duplicateCount})">
+                  ${uiIcon('git-merge', 'ui-ico-xs')}<span>Gabung ke ${escapeHtml(cl.recommendedMasterId)}</span>
+                </button>` : ''}
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead><tr><th>Peran</th><th>CUSTOMER_ID</th><th>ID Pelanggan</th><th>Layanan / MRR</th><th>Kontak / IP</th><th>Relasi Tertaut</th><th>Status</th></tr></thead>
+                  <tbody>
+                    ${allMembers.map((m, idx) => {
+                      const isMaster = idx === 0;
+                      const rl = m.relations || {};
+                      const relPills = [
+                        rl.sites ? `${rl.sites} Site` : '',
+                        rl.interconnections ? `${rl.interconnections} Interkoneksi` : '',
+                        (rl.ipamAddresses || rl.ipamSubnets) ? `${(rl.ipamAddresses || 0) + (rl.ipamSubnets || 0)} IPAM` : '',
+                        rl.interactions ? `${rl.interactions} Interaksi` : ''
+                      ].filter(Boolean);
+                      return `<tr class="${isMaster ? 'bg-emerald-50/40' : ''}">
+                        <td>${isMaster ? '<span class="badge badge-green !text-[9.5px]">MASTER KANONIK</span>' : '<span class="badge badge-red !text-[9.5px]">DUPLIKAT</span>'}</td>
+                        <td class="font-mono font-bold text-[11.5px]"><button type="button" class="text-brand hover:underline" onclick="openCustomerDetail('${escapeHtml(m.customerId)}')">${escapeHtml(m.customerId)}</button></td>
+                        <td class="font-mono text-[11px] text-slate-600">${escapeHtml(m.externalId || '—')}</td>
+                        <td class="text-[11px]">
+                          <div class="font-semibold text-ink">${escapeHtml(m.customerType || '—')}${m.bandwidth ? ' · ' + escapeHtml(m.bandwidth) : ''}</div>
+                          <div class="text-emerald-700 font-mono text-[10.5px]">${escapeHtml(m.mrrAfterTax || '—')}</div>
+                        </td>
+                        <td class="text-[11px] font-mono text-slate-600">
+                          <div>${escapeHtml(m.phone || '—')}</div>
+                          <div class="text-[10px] text-slate-400">${escapeHtml(m.ipAddress || '')}</div>
+                        </td>
+                        <td class="text-[10.5px]">${relPills.length ? relPills.map(p => `<span class="badge badge-gray !text-[9.5px]">${escapeHtml(p)}</span>`).join(' ') : '<span class="text-slate-400">0 relasi</span>'}</td>
+                        <td>${serviceStatusBadge(m.status)}</td>
+                      </tr>`;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+        }).join('')
+      : `<div class="card p-8 text-center space-y-2">
+          <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 grid place-items-center mx-auto">${uiIcon('shield-check', 'ui-ico-lg')}</div>
+          <div class="font-display font-bold text-[15px] text-ink">Tidak Ada Duplikat Pelanggan</div>
+          <div class="text-[12px] text-slate-500">Seluruh <b>${(sum.totalActiveCustomers || 0).toLocaleString('id-ID')}</b> pelanggan aktif sudah memiliki 1 <code>CUSTOMER_ID</code> kanonik tunggal yang aman untuk koneksi Bot &amp; REST API.</div>
+        </div>`;
+
+    const reviewHtml = reviews.length
+      ? `<div class="card overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-slate-100">
+            <div class="font-display font-bold text-[13px] text-amber-800">Tinjauan Manual: Nama Perusahaan Sama dengan ID_PELANGGAN Berbeda (${reviews.length})</div>
+            <div class="text-[10.5px] text-slate-500">Tidak digabung otomatis karena memiliki ID eksternal berbeda (kemungkinan entitas penagihan / cabang terpisah).</div>
+          </div>
+          <div class="p-4 space-y-2">
+            ${reviews.map(rv => `<div class="rounded-xl border border-amber-200 bg-amber-50/50 p-3 text-[11.5px]">
+              <div class="font-bold text-ink">${escapeHtml(rv.normalizedName)}</div>
+              <div class="text-amber-800 text-[11px] mt-0.5">${escapeHtml(rv.reason)}</div>
+              <div class="flex flex-wrap gap-1.5 mt-1.5">${(rv.members || []).map(m => `<span class="badge badge-gray font-mono !text-[10px]">${escapeHtml(m.customerId)} (${escapeHtml(m.externalId || 'no-ext-id')})</span>`).join('')}</div>
+            </div>`).join('')}
+          </div>
+        </div>`
+      : '';
+
+    container.innerHTML = `
+      <div class="card p-5 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="eyebrow mb-1">Single Canonical Customer Identity &middot; Bot &amp; API Integrity</div>
+            <h2 class="font-display font-extrabold text-[17px] text-ink">Audit &amp; Konsolidasi Duplikat Pelanggan</h2>
+            <p class="text-[11.5px] text-slate-500 mt-0.5">Menyatukan seluruh record ganda menjadi <b>1 CUSTOMER_ID kanonik</b>. Layanan/MRR berbeda otomatis disimpan sebagai Site, dan seluruh relasi (Sites, Interkoneksi, IPAM, Interaksi, Audit) dipindahkan otomatis tanpa kehilangan data.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadCustomerDuplicatesPanel()">
+              ${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Audit Ulang</span>
+            </button>
+            ${(canEdit && clusters.length > 0) ? `<button type="button" id="btnConsolidateAllDups" class="btn-primary !py-1.5 !text-[11.5px]" onclick="consolidateAllDuplicatesAction(${clusters.length}, ${sum.excessDuplicateRecords || 0})">
+              ${uiIcon('git-merge', 'ui-ico-xs')}<span>Gabung Semua Duplikat (${sum.excessDuplicateRecords || 0})</span>
+            </button>` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-5 gap-3">
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Pelanggan Aktif</div><div class="font-display text-xl font-extrabold text-ink mt-1">${(sum.totalActiveCustomers || 0).toLocaleString('id-ID')}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Klaster Duplikat</div><div class="font-display text-xl font-extrabold ${clusters.length ? 'text-rose-600' : 'text-emerald-700'} mt-1">${clusters.length}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">ID Ganda Berlebih</div><div class="font-display text-xl font-extrabold ${sum.excessDuplicateRecords ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.excessDuplicateRecords || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Unik Pasca-Merge</div><div class="font-display text-xl font-extrabold text-emerald-700 mt-1">${(sum.uniqueCustomersAfterDedup || 0).toLocaleString('id-ID')}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Relasi Dipindah</div><div class="font-display text-xl font-extrabold text-brand mt-1">${relTotal}</div></div>
+        </div>
+      </div>
+      ${clusterCardsHtml}
+      ${reviewHtml}`;
+  } catch (err) {
+    container.innerHTML = `<div class="card p-5 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function consolidateSingleDuplicateCluster(clusterKey, masterId, companyName, dupCount) {
+  const ok = await showConfirm({
+    title: `Gabung Duplikat "${companyName}" ke ${masterId}?`,
+    message: `${dupCount} CUSTOMER_ID duplikat akan diarsipkan (status Merged) dan seluruh relasi Sites, Interkoneksi, IPAM, serta layanan/MRR berbeda akan dipindahkan ke ${masterId}.`,
+    confirmText: 'Gabung Sekarang'
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiConsolidateCustomerDuplicates', { clusterKey, masterId });
+    showToast(res.message);
+    await loadCustomerDuplicatesPanel();
+    loadCustomers();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function consolidateAllDuplicatesAction(clusterCount, excessCount) {
+  const ok = await showConfirm({
+    title: `Konsolidasi Seluruh ${clusterCount} Klaster Duplikat?`,
+    message: `${excessCount} CUSTOMER_ID duplikat akan digabung ke masing-masing Master Kanonik secara lossless (layanan/MRR berbeda disimpan di Sites dan seluruh FK Sites/Interkoneksi/IPAM/Interaksi diperbarui otomatis).`,
+    confirmText: 'Gabung Semua Duplikat'
+  });
+  if (!ok) return;
+  setBtnLoading('btnConsolidateAllDups', true, 'Menggabungkan...');
+  try {
+    const res = await apiCall('apiConsolidateCustomerDuplicates', {});
+    showToast(res.message);
+    await loadCustomerDuplicatesPanel();
+    loadCustomers();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnConsolidateAllDups', false, 'Gabung Semua Duplikat');
+  }
 }
 
 async function openSnmpAuditCenter() {
@@ -9153,8 +9334,9 @@ const CIS_REST_API_ENDPOINTS = [
   { method: 'GET', path: '/api/v1/status', scope: '(Any Active Key)', desc: 'Status gateway API, versi aplikasi, dan verifikasi scope API Key aktif' },
   { method: 'GET', path: '/api/v1/openapi.json', scope: 'Public', desc: 'Spesifikasi OpenAPI 3.0.3 (siap impor ke Postman / Swagger / Insomnia)' },
   { method: 'GET', path: '/api/v1/summary', scope: 'reports:read', desc: 'Ringkasan KPI eksekutif: pelanggan, interkoneksi, kualitas data & utilisasi IPAM' },
-  { method: 'GET', path: '/api/v1/customers?page=1&pageSize=50', scope: 'customers:read', desc: 'Daftar Master Pelanggan terpaginasi (filter: search, customerType, status, city, sourceSheet)' },
-  { method: 'GET', path: '/api/v1/customers/{customerId}', scope: 'customers:read', desc: 'Detail lengkap pelanggan: profil, interkoneksi, alokasi IPAM, site cabang & isu kualitas' },
+  { method: 'GET', path: '/api/v1/customers?page=1&pageSize=50', scope: 'customers:read', desc: 'Daftar Master Pelanggan terpaginasi (filter: search, externalId, customerType, status, city, sourceSheet)' },
+  { method: 'GET', path: '/api/v1/customers/duplicates', scope: 'customers:read', desc: 'Audit klaster duplikat pelanggan (ID_PELANGGAN / perusahaan sama) beserta rekomendasi CUSTOMER_ID kanonik' },
+  { method: 'GET', path: '/api/v1/customers/{customerId}', scope: 'customers:read', desc: 'Detail lengkap pelanggan (otomatis resolve alias CUSTOMER_ID hasil merge ke master kanonik)' },
   { method: 'GET', path: '/api/v1/customers/{customerId}/interactions', scope: 'customers:read', desc: 'Log interaksi & tindak lanjut (follow-up) pelanggan tertentu' },
   { method: 'GET', path: '/api/v1/interactions', scope: 'customers:read', desc: 'Daftar seluruh log interaksi pelanggan (filter: customerId, status, search, limit)' },
   { method: 'GET', path: '/api/v1/bundling', scope: 'bundling:read', desc: 'Data induk Multi-Site Bundling dan statistik rekonsiliasi cabang' },

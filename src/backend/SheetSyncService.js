@@ -360,22 +360,65 @@ function syncSourceSheetsToMasterNoLock_(options) {
 
   var bySheetAndKey = {};
   var bySheetAndRow = {};
+  var byExtId = {};
+  var bySheetAndNormName = {};
   existingCustomers.forEach(function(c) {
+    if (isTrue_(c.IS_DELETED)) return;
+    var extObj = parseExtendedFieldsSafe_(c);
+    var normExtId = typeof normalizeExternalCustomerId_ === "function"
+      ? normalizeExternalCustomerId_(c.ID_PELANGGAN, extObj)
+      : clean_(c.ID_PELANGGAN).toUpperCase();
+    if (normExtId && !byExtId[normExtId]) {
+      byExtId[normExtId] = c;
+    }
     var sName = clean_(c.SOURCE_SHEET).toUpperCase();
+    var normNm = typeof normalizeDedupCompanyName_ === "function"
+      ? normalizeDedupCompanyName_(c.COMPANY_NAME || c.CUSTOMER_NAME)
+      : "";
+    if (normNm && !bySheetAndNormName[sName + "|" + normNm]) {
+      bySheetAndNormName[sName + "|" + normNm] = c;
+    }
     if (!sName) return;
     var sKey = clean_(c.SOURCE_KEY);
     var sRow = clean_(c.SOURCE_ROW);
-    if (sKey && !sKey.match(/^ROW_\d+$/)) {
+    if (sKey && !sKey.match(/^ROW_\d+$/) && !bySheetAndKey[sName + "|" + sKey]) {
       bySheetAndKey[sName + "|" + sKey] = c;
     }
-    if (sRow) {
+    if (sRow && !bySheetAndRow[sName + "|" + sRow]) {
       bySheetAndRow[sName + "|" + sRow] = c;
     }
   });
 
+  // Track existing sites for attaching multi-row services of the SAME canonical customer without minting a second CUS-xxxx
+  var existingSitesAll = readObjects_(DB.SITES) || [];
+  var maxSyncSiteNum = 0;
+  var existingSiteSigsSync = {};
+  existingSitesAll.forEach(function(stRow) {
+    var sm = clean_(stRow.SITE_RECORD_ID).match(/^SIT-(\d+)$/i);
+    if (sm) maxSyncSiteNum = Math.max(maxSyncSiteNum, parseInt(sm[1], 10));
+    if (isTrue_(stRow.IS_DELETED)) return;
+    var sSig = [
+      clean_(stRow.CUSTOMER_ID),
+      clean_(stRow.SITE_NAME).toLowerCase(),
+      clean_(stRow.NO_FB).toLowerCase(),
+      clean_(stRow.IP_ADDRESS).toLowerCase(),
+      clean_(stRow.PRICE_EXC_PPN).toLowerCase(),
+      clean_(stRow.BANDWIDTH).toLowerCase()
+    ].join("|");
+    existingSiteSigsSync[sSig] = true;
+  });
+  function allocateSyncSiteId() {
+    maxSyncSiteNum++;
+    var s = String(maxSyncSiteNum);
+    while (s.length < 4) s = "0" + s;
+    return "SIT-" + s;
+  }
+
   var toInsert = [];
   var toUpdate = [];
+  var newSitesFromSync = [];
   var claimedIds = {};
+  var claimedObjById = {};
   var perSheetStats = {};
 
   targetSheets.forEach(function(sheetName) {
@@ -403,11 +446,33 @@ function syncSourceSheetsToMasterNoLock_(options) {
       if (!parsed) continue;
       stat.rows++;
 
+      var parsedExt = parseExtendedFieldsSafe_(parsed);
+      var parsedNormExtId = typeof normalizeExternalCustomerId_ === "function"
+        ? normalizeExternalCustomerId_(parsed.ID_PELANGGAN, parsedExt)
+        : clean_(parsed.ID_PELANGGAN).toUpperCase();
+      var parsedNormName = typeof normalizeDedupCompanyName_ === "function"
+        ? normalizeDedupCompanyName_(parsed.COMPANY_NAME || parsed.CUSTOMER_NAME)
+        : "";
+
       var match = null;
       if (parsed.SOURCE_KEY && !parsed.SOURCE_KEY.match(/^ROW_\d+$/)) {
         match = bySheetAndKey[upperSheet + "|" + parsed.SOURCE_KEY];
       }
-      if (!match || claimedIds[match.CUSTOMER_ID]) {
+      if (!match && parsedNormExtId) {
+        match = byExtId[parsedNormExtId];
+      }
+      if (!match && parsedNormName) {
+        var nameCand = bySheetAndNormName[upperSheet + "|" + parsedNormName] || bySheetAndNormName["|" + parsedNormName];
+        if (nameCand) {
+          var candExtId = typeof normalizeExternalCustomerId_ === "function"
+            ? normalizeExternalCustomerId_(nameCand.ID_PELANGGAN, parseExtendedFieldsSafe_(nameCand))
+            : clean_(nameCand.ID_PELANGGAN).toUpperCase();
+          if (!parsedNormExtId || !candExtId || parsedNormExtId === candExtId) {
+            match = nameCand;
+          }
+        }
+      }
+      if (!match) {
         var rowMatch = bySheetAndRow[upperSheet + "|" + rowNum];
         if (rowMatch && !claimedIds[rowMatch.CUSTOMER_ID]) {
           // Pastikan tidak menimpa baris lain yang ID eksternalnya jelas berbeda.
@@ -418,12 +483,67 @@ function syncSourceSheetsToMasterNoLock_(options) {
         }
       }
 
-      if (match && !claimedIds[match.CUSTOMER_ID]) {
+      if (match && claimedIds[match.CUSTOMER_ID]) {
+        // Multi-row service for the SAME canonical customer in source sheet:
+        // NEVER mint a duplicate CUS-xxxx! Attach distinct service/billing row as CUSTOMER_SITES under match.CUSTOMER_ID.
+        var masterRef = claimedObjById[match.CUSTOMER_ID] || match;
+        var siteLabel = clean_(parsed.SITE_NAME) || clean_(parsedExt.SITE) ||
+          (clean_(parsed.SERVICE_TYPE) ? (clean_(parsed.SERVICE_TYPE) + (clean_(parsed.BANDWIDTH) ? " " + clean_(parsed.BANDWIDTH) : "")) : (upperSheet + " Row " + rowNum));
+        var sitePrice = clean_(parsedExt.HARGA_SEBELUM_PPN) || clean_(parsed.MRR_AFTER_TAX);
+        var diffFromMaster = (clean_(parsed.MRR_AFTER_TAX) && clean_(parsed.MRR_AFTER_TAX) !== clean_(masterRef.MRR_AFTER_TAX)) ||
+          (clean_(parsed.SITE_NAME) && clean_(parsed.SITE_NAME).toLowerCase() !== clean_(masterRef.SITE_NAME).toLowerCase()) ||
+          (clean_(parsed.IP_ADDRESS) && clean_(parsed.IP_ADDRESS) !== clean_(masterRef.IP_ADDRESS)) ||
+          (clean_(parsed.BANDWIDTH) && clean_(parsed.BANDWIDTH).toLowerCase() !== clean_(masterRef.BANDWIDTH).toLowerCase());
+        var syncSiteSig = [
+          clean_(masterRef.CUSTOMER_ID),
+          siteLabel.toLowerCase(),
+          clean_(parsedExt.NO_FB).toLowerCase(),
+          clean_(parsed.IP_ADDRESS).toLowerCase(),
+          sitePrice.toLowerCase(),
+          clean_(parsed.BANDWIDTH).toLowerCase()
+        ].join("|");
+        if (diffFromMaster && !existingSiteSigsSync[syncSiteSig]) {
+          existingSiteSigsSync[syncSiteSig] = true;
+          newSitesFromSync.push({
+            SITE_RECORD_ID: allocateSyncSiteId(),
+            CUSTOMER_ID: clean_(masterRef.CUSTOMER_ID),
+            COMPANY_NAME: clean_(masterRef.COMPANY_NAME || masterRef.CUSTOMER_NAME),
+            SOURCE_SHEET: upperSheet,
+            SOURCE_TAB: "SHEET_SYNC_MULTI_ROW",
+            NO_FB: clean_(parsedExt.NO_FB),
+            EXTERNAL_CUSTOMER_ID: parsedNormExtId,
+            SITE_NAME: siteLabel,
+            BANDWIDTH: clean_(parsed.BANDWIDTH),
+            SERVICE_NAME: clean_(parsed.SERVICE_TYPE),
+            TECH_CLIENT_NAME: clean_(parsedExt.NAMA_BY_TEKNIS),
+            SITE_BY_OLT: clean_(parsedExt.SITE_BY_OLT),
+            SN_ONU: clean_(parsed.SN_ONU),
+            TECH_SERVICE: clean_(parsedExt.LAYANAN_BY_TEKNIS),
+            IP_ADDRESS: clean_(parsed.IP_ADDRESS),
+            ADDITIONAL_IP: clean_(parsedExt.IP_ADDRESS_TAMBAHAN),
+            START_DATE: clean_(parsedExt.TANGGAL_MASUK),
+            END_DATE: clean_(parsedExt.TANGGAL_KELUAR),
+            INSTALL_ADDRESS: clean_(parsed.ADDRESS),
+            PRICE_EXC_PPN: sitePrice,
+            SITE_STATUS: clean_(parsed.CUSTOMER_STATUS) || "Active",
+            MATCH_STATUS: "Matched",
+            STATUS_REASON: "Baris layanan tambahan dari sheet " + upperSheet + " baris #" + rowNum + " digabung ke induk tunggal",
+            NOTES: "Multi-service row #" + rowNum + (clean_(parsed.MRR_AFTER_TAX) ? (" · " + clean_(parsed.MRR_AFTER_TAX)) : ""),
+            CREATED_AT: now,
+            CREATED_BY: actor,
+            UPDATED_AT: now,
+            UPDATED_BY: actor,
+            IS_DELETED: false
+          });
+        }
+        stat.unchanged++;
+      } else if (match) {
         claimedIds[match.CUSTOMER_ID] = true;
         var beforeHash = buildSourceComparisonHash_(match);
         var updatedObj = Object.assign({}, match, parsed);
         // Pertahankan provinsi/catatan internal jika tidak ada di sheet sumber.
         if (!clean_(updatedObj.PROVINCE) && clean_(match.PROVINCE)) updatedObj.PROVINCE = match.PROVINCE;
+        claimedObjById[match.CUSTOMER_ID] = updatedObj;
         var afterHash = buildSourceComparisonHash_(updatedObj);
 
         if (beforeHash !== afterHash) {
@@ -450,6 +570,13 @@ function syncSourceSheetsToMasterNoLock_(options) {
           LAST_SYNCED_AT: nowIso
         }, parsed);
         toInsert.push(insertedObj);
+        claimedIds[newId] = true;
+        claimedObjById[newId] = insertedObj;
+        if (parsed.SOURCE_KEY && !parsed.SOURCE_KEY.match(/^ROW_\d+$/)) {
+          bySheetAndKey[upperSheet + "|" + parsed.SOURCE_KEY] = insertedObj;
+        }
+        if (parsedNormExtId) byExtId[parsedNormExtId] = insertedObj;
+        if (parsedNormName) bySheetAndNormName[upperSheet + "|" + parsedNormName] = insertedObj;
         stat.inserted++;
       }
     }
@@ -459,6 +586,7 @@ function syncSourceSheetsToMasterNoLock_(options) {
 
   if (toInsert.length > 0) appendObjectsBatch_(DB.CUSTOMERS, toInsert);
   if (toUpdate.length > 0) writeObjectsBatch_(DB.CUSTOMERS, toUpdate);
+  if (newSitesFromSync.length > 0) appendObjectsBatch_(DB.SITES, newSitesFromSync);
 
   var validationSummary = null;
   if (toInsert.length > 0 || toUpdate.length > 0 || options.forceValidate) {
@@ -681,6 +809,7 @@ function syncEditedSourceRows_(sheetName, startRow, endRow, actor) {
   var existingCustomers = readObjects_(DB.CUSTOMERS);
   var bySheetAndKey = {};
   var bySheetAndRow = {};
+  var byExtIdEdit = {};
   var maxCusNum = 0;
 
   existingCustomers.forEach(function(c) {
@@ -689,12 +818,17 @@ function syncEditedSourceRows_(sheetName, startRow, endRow, actor) {
       var n = parseInt(m[1], 10);
       if (!isNaN(n) && n > maxCusNum) maxCusNum = n;
     }
+    if (isTrue_(c.IS_DELETED)) return;
+    var normExt = typeof normalizeExternalCustomerId_ === "function"
+      ? normalizeExternalCustomerId_(c.ID_PELANGGAN, parseExtendedFieldsSafe_(c))
+      : clean_(c.ID_PELANGGAN).toUpperCase();
+    if (normExt && !byExtIdEdit[normExt]) byExtIdEdit[normExt] = c;
     var sName = clean_(c.SOURCE_SHEET).toUpperCase();
     if (!sName) return;
-    if (clean_(c.SOURCE_KEY) && !clean_(c.SOURCE_KEY).match(/^ROW_\d+$/)) {
+    if (clean_(c.SOURCE_KEY) && !clean_(c.SOURCE_KEY).match(/^ROW_\d+$/) && !bySheetAndKey[sName + "|" + clean_(c.SOURCE_KEY)]) {
       bySheetAndKey[sName + "|" + clean_(c.SOURCE_KEY)] = c;
     }
-    if (clean_(c.SOURCE_ROW)) {
+    if (clean_(c.SOURCE_ROW) && !bySheetAndRow[sName + "|" + clean_(c.SOURCE_ROW)]) {
       bySheetAndRow[sName + "|" + clean_(c.SOURCE_ROW)] = c;
     }
   });
@@ -711,10 +845,16 @@ function syncEditedSourceRows_(sheetName, startRow, endRow, actor) {
     var rowNum = safeStart + idx;
     var parsed = parseSourceRowToMasterData_(sheetName, mapInfo, editedValues[idx], rowNum);
     if (!parsed) continue;
+    var pNormExt = typeof normalizeExternalCustomerId_ === "function"
+      ? normalizeExternalCustomerId_(parsed.ID_PELANGGAN, parseExtendedFieldsSafe_(parsed))
+      : clean_(parsed.ID_PELANGGAN).toUpperCase();
 
     var match = null;
     if (parsed.SOURCE_KEY && !parsed.SOURCE_KEY.match(/^ROW_\d+$/)) {
       match = bySheetAndKey[upperSheet + "|" + parsed.SOURCE_KEY];
+    }
+    if (!match && pNormExt) {
+      match = byExtIdEdit[pNormExt];
     }
     if (!match) {
       match = bySheetAndRow[upperSheet + "|" + rowNum];
@@ -726,7 +866,7 @@ function syncEditedSourceRows_(sheetName, startRow, endRow, actor) {
         UPDATED_BY: actor || "SHEET_EDIT",
         LAST_SYNCED_AT: nowIso
       });
-      toUpdate.push(updated);
+      if (match._row) toUpdate.push(updated);
       affectedIds.push(updated.CUSTOMER_ID);
     } else {
       maxCusNum++;
@@ -746,6 +886,10 @@ function syncEditedSourceRows_(sheetName, startRow, endRow, actor) {
         LAST_SYNCED_AT: nowIso
       }, parsed);
       toInsert.push(created);
+      if (parsed.SOURCE_KEY && !parsed.SOURCE_KEY.match(/^ROW_\d+$/)) {
+        bySheetAndKey[upperSheet + "|" + parsed.SOURCE_KEY] = created;
+      }
+      if (pNormExt) byExtIdEdit[pNormExt] = created;
       affectedIds.push(newId);
     }
   }

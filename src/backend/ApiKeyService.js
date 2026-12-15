@@ -841,19 +841,26 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
       var needsRevCount = allActive.filter(function(c) { return isTrue_(c.NEEDS_REVIEW); }).length;
       var interactions = readObjects_(DB.INTERACTIONS).filter(function(r) { return !isTrue_(r.IS_DELETED); });
       var openFollowUps = interactions.filter(function(r) { return clean_(r.FOLLOW_UP_STATUS).toLowerCase() === "open"; }).length;
+      var dupAudit = typeof auditCustomerDuplicatesInternal_ === "function" ? auditCustomerDuplicatesInternal_({}) : { summary: { duplicateClusters: 0, excessDuplicateRecords: 0 }, clusters: [] };
       metrics = {
         totalActive: allActive.length,
         archived: archived.length,
         localLoop: localLoopCount,
         needsReview: needsRevCount,
+        duplicateClusters: (dupAudit.summary && dupAudit.summary.duplicateClusters) || 0,
+        excessDuplicateRecords: (dupAudit.summary && dupAudit.summary.excessDuplicateRecords) || 0,
         interactionsTotal: interactions.length,
         openFollowUps: openFollowUps
       };
+      if (metrics.duplicateClusters > 0) {
+        status = "WARN";
+        alerts.push(metrics.duplicateClusters + " klaster pelanggan duplikat (" + metrics.excessDuplicateRecords + " CUSTOMER_ID ganda) ditemukan — jalankan konsolidasi di Data Quality.");
+      }
       if (needsRevCount > 0) {
         status = "WARN";
         alerts.push(needsRevCount + " pelanggan ditandai Needs Review.");
       }
-      if (includeData) data = { sampleCustomers: (custRes.items || []).slice(0, limit) };
+      if (includeData) data = { sampleCustomers: (custRes.items || []).slice(0, limit), duplicateClusters: (dupAudit.clusters || []).slice(0, limit) };
 
     } else if (key === "bundling") {
       var bnd = apiGetReconciliationOverview(sessionToken, {}) || {};
