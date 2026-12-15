@@ -4264,6 +4264,63 @@ function runTests() {
   const extSummary = apiBox.apiGetExternalSummary_(apiTok);
   assert.ok(extSummary.generatedAt && extSummary.customers && extSummary.ipam, 'External summary must return structured KPIs');
 
+  console.log('28. Testing Full-Section Check API (/api/v1/check/all, /check/:section, Scope Filtering & Admin/SNMP/IPAM Sanitization)...');
+  assert.throws(() => apiBox.apiRunFullSectionCheck(roTok, { section: 'all' }), /akses|izin|permission/i, 'Viewer must not execute portal full-section check');
+
+  const fullCheck = apiBox.apiRunFullSectionCheck_(apiTok, { includeData: true, allowedScopes: ['*'], allowMgmtIp: false });
+  assert.strictEqual(fullCheck.summary.totalSections, 11, 'Full check must cover all 11 CIS sections');
+  assert.strictEqual(fullCheck.summary.checked, 11);
+  assert.strictEqual(fullCheck.summary.error, 0, 'Zero section check errors expected');
+  assert.strictEqual(fullCheck.summary.databaseTablesHealthy, 20);
+  assert.strictEqual(fullCheck.summary.databaseTablesExpected, 20);
+  ['dashboard', 'customers', 'bundling', 'interconnections', 'inventory', 'snmp', 'ipam', 'quality', 'notifications', 'reports', 'settings'].forEach(sec => {
+    assert.ok(fullCheck.sections[sec], 'Missing section in check/all: ' + sec);
+    assert.notStrictEqual(fullCheck.sections[sec].status, 'ERROR', 'Section errored: ' + sec);
+  });
+
+  // Verify strict sanitization inside check/all includeData
+  const invCheckSw = fullCheck.sections.inventory.data.switches.find(s => s.HOSTNAME === 'SW-API-TEST-01');
+  assert.ok(invCheckSw && invCheckSw.SNMP_COMMUNITY === undefined && invCheckSw.MANAGEMENT_IP === 'Restricted', 'check/all inventory data must strip SNMP_COMMUNITY and mask MANAGEMENT_IP');
+  const setCheckUsers = fullCheck.sections.settings.data.users || [];
+  assert.ok(setCheckUsers.length >= 1 && setCheckUsers.every(u => u.PASSWORD_HASH === undefined && u.PASSWORD_SALT === undefined), 'check/all settings users must never expose password hash/salt');
+
+  // Verify partial-scope check skips unauthorized sections gracefully
+  const partialCheck = apiBox.apiRunFullSectionCheck_(apiTok, { allowedScopes: ['customers:read', 'ipam:read'] });
+  assert.strictEqual(partialCheck.summary.checked, 2);
+  assert.strictEqual(partialCheck.summary.skipped, 9);
+  assert.strictEqual(partialCheck.sections.settings.status, 'SKIPPED_NO_SCOPE');
+  assert.notStrictEqual(partialCheck.sections.customers.status, 'SKIPPED_NO_SCOPE');
+
+  // Verify single-section check: valid, 403 missing scope, 404 unknown section
+  const singleSnmp = apiBox.apiCheckSingleSection_(apiTok, 'snmp', { allowedScopes: ['inventory:read'], allowMgmtIp: false });
+  assert.strictEqual(singleSnmp.section, 'snmp');
+  assert.ok(singleSnmp.metrics && singleSnmp.metrics.switchesTotal >= 1);
+
+  let errSecScope = null;
+  try { apiBox.apiCheckSingleSection_(apiTok, 'settings', { allowedScopes: ['customers:read'] }); } catch (e) { errSecScope = e; }
+  assert.ok(errSecScope && errSecScope.statusCode === 403, 'Single section check without scope must return 403');
+
+  let errSec404 = null;
+  try { apiBox.apiCheckSingleSection_(apiTok, 'nonexistent_module', { allowedScopes: ['*'] }); } catch (e) { errSec404 = e; }
+  assert.ok(errSec404 && errSec404.statusCode === 404, 'Unknown section must return 404');
+
+  // Verify dedicated external admin/report/ipam-audit/notif helpers
+  const extAdm = apiBox.apiGetExternalAdminOverview_(apiTok);
+  assert.strictEqual(extAdm.schema.healthyTables, 20);
+  assert.ok(extAdm.users.every(u => u.PASSWORD_HASH === undefined && u.PASSWORD_SALT === undefined));
+  const extRepCust = apiBox.apiGetExternalReport_(apiTok, 'customers', {});
+  assert.strictEqual(extRepCust.reportType, 'customers');
+  const extRepDc = apiBox.apiGetExternalReport_(apiTok, 'datacenter', { allowMgmtIp: false });
+  assert.strictEqual(extRepDc.reportType, 'datacenter');
+  const extIpamAudit = apiBox.apiGetExternalIpamAudit_(apiTok, {});
+  assert.ok(extIpamAudit.summary && typeof extIpamAudit.summary.zombieCount === 'number');
+  const extIpamRecon = apiBox.apiGetExternalIpamReconciliation_(apiTok, {});
+  assert.ok(extIpamRecon.summary && typeof extIpamRecon.summary.linked === 'number');
+  const extNotif = apiBox.apiGetExternalNotifications_(apiTok, {});
+  assert.ok(extNotif.unreadSummary && typeof extNotif.unreadSummary.total === 'number');
+  const portalCheck = apiBox.apiRunFullSectionCheck(apiTok, { section: 'all', includeData: false });
+  assert.strictEqual(portalCheck.summary.totalSections, 11);
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

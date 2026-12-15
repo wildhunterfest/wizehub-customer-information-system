@@ -5,12 +5,13 @@
  ******************************************************/
 
 var API_KEY_SCOPES = [
-  { code: "customers:read", label: "Customers (Read)", group: "Read", description: "Membaca daftar & detail Master Pelanggan CIS" },
+  { code: "customers:read", label: "Customers & Interactions (Read)", group: "Read", description: "Membaca Master Pelanggan CIS, detail profil, riwayat tipe & log interaksi" },
   { code: "bundling:read", label: "Bundling & Sites (Read)", group: "Read", description: "Membaca data Multi-Site Bundling & daftar site cabang" },
-  { code: "inventory:read", label: "DC & Network Inventory (Read)", group: "Read", description: "Membaca Data Center, Rack, Switch, Port, VLAN & Telemetri SNMP (tanpa community/password)" },
+  { code: "inventory:read", label: "DC Inventory & SNMP (Read)", group: "Read", description: "Membaca Data Center, Rack, Switch, Port, VLAN, status SNMP & trap (tanpa community/password)" },
   { code: "interconnections:read", label: "Interconnections & Local Loop (Read)", group: "Read", description: "Membaca data interkoneksi Local Loop & VLAN pelanggan" },
-  { code: "ipam:read", label: "IPAM (Read)", group: "Read", description: "Membaca Hierarki Prefix, Alamat IP, Reverse Lookup, Distribusi Prefix & Available Pool Matrix" },
-  { code: "reports:read", label: "Summary & Data Quality (Read)", group: "Read", description: "Membaca KPI Executive Summary, Data Quality Issues & Audit Trail" },
+  { code: "ipam:read", label: "IPAM (Read)", group: "Read", description: "Membaca Hierarki Prefix, Alamat IP, Reverse Lookup, Distribusi Prefix, Rekonsiliasi & Audit IPAM" },
+  { code: "reports:read", label: "Summary, Quality, Notif & Reports (Read)", group: "Read", description: "Membaca Executive KPI, Data Quality Issues, Notification Center, Reports & Audit Trail" },
+  { code: "settings:read", label: "Administration & Settings (Read)", group: "Read", description: "Membaca daftar Operator tersanitasi, Validation Rules, Master References & integritas tabel sistem" },
   { code: "ipam:write", label: "IPAM Provisioning (Write)", group: "Write", description: "Menjalankan Provisioning, Split, Merge, Assign & Reclaim pada modul IPAM" },
   { code: "inventory:mgmt_ip", label: "Management IP Access (Sensitive)", group: "Sensitive", description: "Menampilkan alamat Management IP perangkat switch tanpa masking" }
 ];
@@ -21,7 +22,22 @@ var API_KEY_DEFAULT_SCOPES = [
   "inventory:read",
   "interconnections:read",
   "ipam:read",
-  "reports:read"
+  "reports:read",
+  "settings:read"
+];
+
+var API_CHECK_SECTION_CATALOG = [
+  { key: "dashboard", label: "Dashboard & Executive KPI", scope: "reports:read", endpoint: "/api/v1/summary" },
+  { key: "customers", label: "Customers & Interactions", scope: "customers:read", endpoint: "/api/v1/customers" },
+  { key: "bundling", label: "Multi-Site Bundling & Sites", scope: "bundling:read", endpoint: "/api/v1/bundling" },
+  { key: "interconnections", label: "Interconnections & Local Loop", scope: "interconnections:read", endpoint: "/api/v1/interconnections" },
+  { key: "inventory", label: "Data Center & Switch Inventory", scope: "inventory:read", endpoint: "/api/v1/inventory/overview" },
+  { key: "snmp", label: "SNMP Telemetry & Health Audit", scope: "inventory:read", endpoint: "/api/v1/inventory/snmp/status" },
+  { key: "ipam", label: "IP Address Management (IPAM)", scope: "ipam:read", endpoint: "/api/v1/ipam/dashboard" },
+  { key: "quality", label: "Data Quality Center", scope: "reports:read", endpoint: "/api/v1/data-quality/issues" },
+  { key: "notifications", label: "Notification Center", scope: "reports:read", endpoint: "/api/v1/notifications" },
+  { key: "reports", label: "Reports & Analytics", scope: "reports:read", endpoint: "/api/v1/reports/customers" },
+  { key: "settings", label: "Administration, Schema & Rules", scope: "settings:read", endpoint: "/api/v1/settings/overview" }
 ];
 
 var API_KEY_VALID_SCOPE_SET_ = (function() {
@@ -434,4 +450,734 @@ function apiGetExternalSummary_(sessionToken) {
     charts: dash.charts || {},
     ipam: ipamOv.summary || {}
   };
+}
+
+function apiSanitizeExternalSystemSettings_(rows) {
+  var secretRe = /SECRET|PASS|TOKEN|KEY|AUTH_KEY|COMMUNITY|CREDENTIAL/i;
+  return (rows || []).map(function(r) {
+    var o = Object.assign({}, r || {});
+    var k = clean_(o.SETTING_KEY);
+    if (secretRe.test(k) && k !== "AUTH_ENABLED") {
+      o.SETTING_VALUE = "***REDACTED***";
+      o.REDACTED = true;
+    }
+    return o;
+  });
+}
+
+function apiSanitizeExternalUser_(u) {
+  return {
+    USER_ID: clean_(u.USER_ID),
+    NAME: clean_(u.NAME),
+    EMAIL: clean_(u.EMAIL),
+    ROLE: clean_(u.ROLE),
+    STATUS: clean_(u.STATUS),
+    HAS_PASSWORD: !!u.HAS_PASSWORD || clean_(u.PASSWORD_HASH) !== "",
+    LAST_LOGIN_AT: u.LAST_LOGIN_AT instanceof Date ? u.LAST_LOGIN_AT.toISOString() : clean_(u.LAST_LOGIN_AT),
+    CREATED_AT: u.CREATED_AT instanceof Date ? u.CREATED_AT.toISOString() : clean_(u.CREATED_AT)
+  };
+}
+
+function apiGetExternalInteractions_(sessionToken, filters) {
+  requireAuth_(sessionToken, "customer:view");
+  filters = filters || {};
+  var cid = clean_(filters.customerId);
+  var status = clean_(filters.followUpStatus || filters.status).toLowerCase();
+  var q = clean_(filters.search || filters.q).toLowerCase();
+  var limit = Math.min(500, Math.max(1, parseInt(filters.limit, 10) || 200));
+
+  var rows = readObjects_(DB.INTERACTIONS)
+    .filter(function(r) { return !isTrue_(r.IS_DELETED); })
+    .filter(function(r) {
+      if (cid && clean_(r.CUSTOMER_ID) !== cid) return false;
+      if (status && clean_(r.FOLLOW_UP_STATUS).toLowerCase() !== status) return false;
+      if (q) {
+        var hay = [r.INTERACTION_ID, r.CUSTOMER_ID, r.INTERACTION_TYPE, r.CHANNEL, r.SUMMARY, r.PIC].join(" ").toLowerCase();
+        if (hay.indexOf(q) === -1) return false;
+      }
+      return true;
+    });
+  rows.sort(function(a, b) {
+    return String(b.CREATED_AT || "").localeCompare(String(a.CREATED_AT || ""));
+  });
+  return {
+    total: rows.length,
+    items: rows.slice(0, limit).map(toClientObject_)
+  };
+}
+
+function apiGetExternalSnmpStatus_(sessionToken, allowMgmtIp, filters) {
+  filters = filters || {};
+  var inv = apiGetExternalInventory_(sessionToken, allowMgmtIp);
+  var audit = apiGetSnmpInventoryAudit(sessionToken, filters);
+  var listener = typeof apiGetSnmpListenerStatus === "function" ? apiGetSnmpListenerStatus(sessionToken) : {};
+  var safeListener = Object.assign({}, listener || {});
+  delete safeListener.webhookSecret;
+  delete safeListener.secret;
+
+  if (!allowMgmtIp && Array.isArray(audit.offlineSwitches)) {
+    audit.offlineSwitches = audit.offlineSwitches.map(function(s) {
+      var cp = Object.assign({}, s);
+      if (cp.managementIp) cp.managementIp = "Restricted";
+      return cp;
+    });
+  }
+
+  var stateCounts = { connected: 0, disconnected: 0, auth_error: 0, stale: 0, unconfigured: 0, total: (inv.switches || []).length };
+  (inv.switches || []).forEach(function(sw) {
+    var st = clean_(sw.SNMP_HEALTH && sw.SNMP_HEALTH.state).toLowerCase();
+    if (st === "connected") stateCounts.connected++;
+    else if (st === "disconnected" || st === "error") stateCounts.disconnected++;
+    else if (st === "auth_error") stateCounts.auth_error++;
+    else if (st === "stale") stateCounts.stale++;
+    else stateCounts.unconfigured++;
+  });
+
+  return {
+    generatedAt: new Date().toISOString(),
+    switchConnectivity: stateCounts,
+    listener: safeListener,
+    summary: audit.summary || {},
+    offlineSwitches: audit.offlineSwitches || [],
+    downActiveClients: audit.downActiveClients || [],
+    opticWarnings: audit.opticWarnings || [],
+    errorPorts: audit.errorPorts || [],
+    unbilledPorts: audit.unbilledPorts || [],
+    recentEvents: audit.recentEvents || []
+  };
+}
+
+function apiGetExternalNotifications_(sessionToken, filters) {
+  filters = filters || {};
+  var unreadOnly = isTrue_(filters.unreadOnly);
+  var category = clean_(filters.category).toLowerCase() || "all";
+  var limit = Math.min(300, Math.max(1, parseInt(filters.limit, 10) || 100));
+  var list = apiGetNotifications(sessionToken, unreadOnly) || [];
+
+  var isSnmpNotif = function(n) {
+    var hay = (clean_(n.TITLE) + " " + clean_(n.MESSAGE) + " " + clean_(n.RELATED_ISSUE_ID)).toLowerCase();
+    return hay.indexOf("snmp") !== -1 || hay.indexOf("port ") !== -1 || hay.indexOf("switch") !== -1 || hay.indexOf("optic") !== -1 || hay.indexOf("crc") !== -1;
+  };
+
+  var unreadAll = 0;
+  var unreadSnmp = 0;
+  var unreadIssue = 0;
+  list.forEach(function(n) {
+    if (!isTrue_(n.IS_READ)) {
+      unreadAll++;
+      if (isSnmpNotif(n)) unreadSnmp++;
+      else unreadIssue++;
+    }
+  });
+
+  var filtered = list.filter(function(n) {
+    if (category === "snmp") return isSnmpNotif(n);
+    if (category === "issue") return !isSnmpNotif(n);
+    return true;
+  });
+
+  return {
+    total: filtered.length,
+    unreadSummary: { total: unreadAll, snmp: unreadSnmp, issue: unreadIssue },
+    items: filtered.slice(0, limit)
+  };
+}
+
+function apiGetExternalIpamReconciliation_(sessionToken, filters) {
+  filters = filters || {};
+  var ov = apiGetIpamOverview(sessionToken, {
+    ownerEntity: clean_(filters.ownerEntity || filters.entity),
+    includeCrossEntity: isTrue_(filters.includeCrossEntity),
+    regionCode: clean_(filters.regionCode || filters.region),
+    search: clean_(filters.search || filters.q)
+  });
+  var addrs = ov.addresses || [];
+  var linked = [];
+  var review = [];
+  var unmatched = [];
+  addrs.forEach(function(a) {
+    var st = clean_(a.CIS_MATCH_STATUS).toLowerCase();
+    if (clean_(a.CUSTOMER_ID) && st !== "needs review") linked.push(a);
+    else if (st === "needs review" || clean_(a.MATCH_CANDIDATES_JSON)) review.push(a);
+    else if (clean_(a.RAW_CLIENT_NAME) || clean_(a.CUSTOMER_NAME)) unmatched.push(a);
+  });
+  var limit = Math.min(300, Math.max(1, parseInt(filters.limit, 10) || 100));
+  return {
+    summary: {
+      totalAddresses: addrs.length,
+      linked: linked.length,
+      needsReview: review.length,
+      unmatched: unmatched.length
+    },
+    needsReviewItems: review.slice(0, limit),
+    unmatchedItems: unmatched.slice(0, limit)
+  };
+}
+
+function apiGetExternalIpamAudit_(sessionToken, filters) {
+  filters = filters || {};
+  var ov = apiGetIpamOverview(sessionToken, {
+    ownerEntity: clean_(filters.ownerEntity || filters.entity),
+    includeCrossEntity: isTrue_(filters.includeCrossEntity),
+    regionCode: clean_(filters.regionCode || filters.region)
+  });
+  var subnets = ov.subnets || [];
+  var addrs = ov.addresses || [];
+  var nowMs = new Date().getTime();
+
+  var zombies = addrs.filter(function(a) { return !!a.IS_ZOMBIE || clean_(a.STATUS).toLowerCase() === "zombie"; });
+  var quarantine = addrs.filter(function(a) { return clean_(a.STATUS).toLowerCase() === "quarantine"; });
+  var readyReclaim = quarantine.filter(function(a) {
+    var qEnd = clean_(a.QUARANTINE_UNTIL);
+    return !qEnd || new Date(qEnd).getTime() <= nowMs;
+  });
+  var conflicts = addrs.filter(function(a) { return !!a.HAS_CONFLICT || clean_(a.STATUS).toLowerCase() === "conflict"; });
+  var highUtilSubnets = subnets.filter(function(s) { return Number(s.UTILIZATION_PCT || 0) >= 80; });
+  var limit = Math.min(200, Math.max(1, parseInt(filters.limit, 10) || 100));
+
+  return {
+    summary: {
+      totalSubnets: subnets.length,
+      totalAddresses: addrs.length,
+      zombieCount: zombies.length,
+      quarantineCount: quarantine.length,
+      readyToReclaimCount: readyReclaim.length,
+      conflictCount: conflicts.length,
+      highUtilizationSubnets: highUtilSubnets.length
+    },
+    zombies: zombies.slice(0, limit),
+    quarantine: quarantine.slice(0, limit),
+    conflicts: conflicts.slice(0, limit),
+    highUtilizationSubnets: highUtilSubnets.slice(0, limit)
+  };
+}
+
+function apiGetExternalReport_(sessionToken, reportType, filters) {
+  filters = filters || {};
+  var kind = clean_(reportType).toLowerCase();
+  if (kind === "customers") {
+    var custPage = apiGetCustomers(sessionToken, {
+      search: clean_(filters.search || filters.q),
+      customerType: clean_(filters.customerType),
+      status: clean_(filters.status),
+      sourceSheet: clean_(filters.sourceSheet),
+      page: parseInt(filters.page, 10) || 1,
+      pageSize: Math.min(500, Math.max(1, parseInt(filters.pageSize, 10) || 100))
+    });
+    var dash = apiGetDashboardData(sessionToken);
+    return {
+      reportType: "customers",
+      generatedAt: new Date().toISOString(),
+      summary: dash.summary || {},
+      byType: (dash.charts && dash.charts.byType) || {},
+      page: custPage.page,
+      pageSize: custPage.pageSize,
+      total: custPage.total,
+      items: custPage.items || []
+    };
+  }
+  if (kind === "interconnections") {
+    var conns = apiGetInterconnectionReport(sessionToken, filters) || [];
+    return {
+      reportType: "interconnections",
+      generatedAt: new Date().toISOString(),
+      total: conns.length,
+      items: conns
+    };
+  }
+  if (kind === "quality") {
+    var issues = apiGetDataIssues(sessionToken, filters) || [];
+    var bySeverity = { High: 0, Medium: 0, Low: 0 };
+    issues.forEach(function(it) {
+      var sv = clean_(it.SEVERITY) || "Medium";
+      bySeverity[sv] = (bySeverity[sv] || 0) + 1;
+    });
+    return {
+      reportType: "quality",
+      generatedAt: new Date().toISOString(),
+      total: issues.length,
+      bySeverity: bySeverity,
+      items: issues
+    };
+  }
+  if (kind === "bundling") {
+    var bnd = apiGetReconciliationOverview(sessionToken, filters) || {};
+    return {
+      reportType: "bundling",
+      generatedAt: new Date().toISOString(),
+      totals: bnd.totals || {},
+      clients: bnd.clients || [],
+      sites: bnd.sites || []
+    };
+  }
+  if (kind === "datacenter" || kind === "inventory") {
+    var inv = apiGetExternalInventory_(sessionToken, !!filters.allowMgmtIp);
+    return {
+      reportType: "datacenter",
+      generatedAt: new Date().toISOString(),
+      summary: {
+        dataCenters: inv.dataCenters.length,
+        racks: inv.racks.length,
+        switches: inv.switches.length,
+        ports: inv.ports.length,
+        vlans: inv.vlans.length
+      },
+      dataCenters: inv.dataCenters,
+      racks: inv.racks,
+      switches: inv.switches
+    };
+  }
+  var err = new Error("Tipe report tidak dikenali: '" + kind + "'. Pilihan valid: customers, interconnections, quality, bundling, datacenter.");
+  err.statusCode = 404;
+  throw err;
+}
+
+function getDatabaseSchemaIntegrity_() {
+  var ss = getDatabase_();
+  var expected = Object.keys(HEADERS);
+  var tables = {};
+  var healthy = 0;
+  var missing = [];
+  expected.forEach(function(name) {
+    var sh = ss.getSheetByName(name);
+    if (!sh) {
+      missing.push(name);
+      tables[name] = { present: false, rows: 0 };
+    } else {
+      healthy++;
+      tables[name] = { present: true, rows: Math.max(0, sh.getLastRow() - 1) };
+    }
+  });
+  return {
+    expectedTables: expected.length,
+    healthyTables: healthy,
+    missingTables: missing,
+    tables: tables
+  };
+}
+
+function apiGetExternalAdminOverview_(sessionToken) {
+  requireAuth_(sessionToken, "customer:view");
+  ensureApiKeysTableReady_();
+  var users = (apiGetUsers(sessionToken) || []).map(apiSanitizeExternalUser_);
+  var rules = apiGetValidationRules(sessionToken) || [];
+  var refs = apiGetReferences(sessionToken, "") || [];
+  var settings = apiSanitizeExternalSystemSettings_(apiGetSystemSettings(sessionToken) || []);
+  var syncStatus = typeof apiGetSyncStatus === "function" ? apiGetSyncStatus(sessionToken) : {};
+  var apiKeys = readObjects_(DB.API_KEYS).filter(function(r) { return !isTrue_(r.IS_DELETED); }).map(formatApiKeyForClient_);
+  var schema = getDatabaseSchemaIntegrity_();
+
+  return {
+    generatedAt: new Date().toISOString(),
+    schema: schema,
+    syncStatus: syncStatus,
+    counts: {
+      usersTotal: users.length,
+      usersActive: users.filter(function(u) { return clean_(u.STATUS).toLowerCase() === "active"; }).length,
+      validationRulesTotal: rules.length,
+      validationRulesActive: rules.filter(function(r) { return isTrue_(r.ACTIVE); }).length,
+      referencesTotal: refs.length,
+      apiKeysTotal: apiKeys.length,
+      apiKeysActive: apiKeys.filter(function(k) { return clean_(k.STATUS) === "Active"; }).length
+    },
+    users: users,
+    validationRules: rules,
+    references: refs,
+    systemSettings: settings,
+    apiKeys: apiKeys
+  };
+}
+
+function runSectionCheckItem_(sessionToken, sectionDef, opts) {
+  var t0 = new Date().getTime();
+  var key = sectionDef.key;
+  var allowedScopes = Array.isArray(opts.allowedScopes) ? opts.allowedScopes : ["*"];
+  var hasScope = allowedScopes.indexOf("*") !== -1 || allowedScopes.indexOf(sectionDef.scope) !== -1;
+
+  if (!hasScope) {
+    return {
+      section: key,
+      label: sectionDef.label,
+      status: "SKIPPED_NO_SCOPE",
+      requiredScope: sectionDef.scope,
+      endpoint: sectionDef.endpoint,
+      durationMs: new Date().getTime() - t0,
+      metrics: {},
+      alerts: ["API Key tidak memiliki scope '" + sectionDef.scope + "' untuk memeriksa section ini."]
+    };
+  }
+
+  var includeData = !!opts.includeData;
+  var limit = Math.min(100, Math.max(1, parseInt(opts.limit, 10) || 15));
+  var allowMgmtIp = !!opts.allowMgmtIp;
+  var status = "OK";
+  var metrics = {};
+  var alerts = [];
+  var data = undefined;
+
+  try {
+    if (key === "dashboard") {
+      var dash = apiGetDashboardData(sessionToken);
+      var s = dash.summary || {};
+      metrics = {
+        totalCustomers: s.totalCustomers || 0,
+        activeCustomers: s.activeCustomers || 0,
+        localLoopCustomers: s.localLoopCustomers || 0,
+        openIssues: s.openIssues || 0,
+        completenessAvg: s.completenessAvg || 0,
+        entityCounts: (dash.syncStatus && dash.syncStatus.counts) || {}
+      };
+      if ((s.openIssues || 0) > 0) {
+        status = "WARN";
+        alerts.push(s.openIssues + " data quality issue terbuka perlu ditindaklanjuti.");
+      }
+      if (includeData) data = { charts: dash.charts || {}, recentCustomers: (dash.recentCustomers || []).slice(0, limit) };
+
+    } else if (key === "customers") {
+      var custRes = apiGetCustomers(sessionToken, { page: 1, pageSize: limit });
+      var allActive = readObjects_(DB.CUSTOMERS).filter(function(c) { return !isTrue_(c.IS_DELETED); });
+      var archived = readObjects_(DB.CUSTOMERS).filter(function(c) { return isTrue_(c.IS_DELETED); });
+      var localLoopCount = allActive.filter(function(c) { return clean_(c.CUSTOMER_TYPE).toLowerCase().indexOf("local") !== -1; }).length;
+      var needsRevCount = allActive.filter(function(c) { return isTrue_(c.NEEDS_REVIEW); }).length;
+      var interactions = readObjects_(DB.INTERACTIONS).filter(function(r) { return !isTrue_(r.IS_DELETED); });
+      var openFollowUps = interactions.filter(function(r) { return clean_(r.FOLLOW_UP_STATUS).toLowerCase() === "open"; }).length;
+      metrics = {
+        totalActive: allActive.length,
+        archived: archived.length,
+        localLoop: localLoopCount,
+        needsReview: needsRevCount,
+        interactionsTotal: interactions.length,
+        openFollowUps: openFollowUps
+      };
+      if (needsRevCount > 0) {
+        status = "WARN";
+        alerts.push(needsRevCount + " pelanggan ditandai Needs Review.");
+      }
+      if (includeData) data = { sampleCustomers: (custRes.items || []).slice(0, limit) };
+
+    } else if (key === "bundling") {
+      var bnd = apiGetReconciliationOverview(sessionToken, {}) || {};
+      var tot = bnd.totals || {};
+      var unmatchedSites = (bnd.sites || []).filter(function(x) { return clean_(x.MATCH_STATUS).toLowerCase() !== "matched"; }).length;
+      metrics = {
+        bundledClients: (bnd.clients || []).length,
+        totalSites: (bnd.sites || []).length,
+        activeSites: tot.activeSites || 0,
+        churnSites: tot.churnSites || 0,
+        terminateSites: tot.terminateSites || 0,
+        unmatchedSites: unmatchedSites
+      };
+      if (unmatchedSites > 0) {
+        status = "WARN";
+        alerts.push(unmatchedSites + " site cabang bundling belum cocok otomatis ke Master Pelanggan.");
+      }
+      if (includeData) data = { clients: (bnd.clients || []).slice(0, limit), sites: (bnd.sites || []).slice(0, limit) };
+
+    } else if (key === "interconnections") {
+      var conns = apiGetInterconnections(sessionToken, {}) || [];
+      var activeConns = conns.filter(function(c) { return clean_(c.CONNECTION_STATUS || "Active").toLowerCase() === "active"; }).length;
+      var missingPort = conns.filter(function(c) { return !clean_(c.PORT_ID) && !clean_(c.PORT_NAME); }).length;
+      metrics = {
+        totalInterconnections: conns.length,
+        active: activeConns,
+        inactive: conns.length - activeConns,
+        missingPortMapping: missingPort
+      };
+      if (missingPort > 0) {
+        status = "WARN";
+        alerts.push(missingPort + " interkoneksi belum terpetakan ke port switch.");
+      }
+      if (includeData) data = { items: conns.slice(0, limit) };
+
+    } else if (key === "inventory") {
+      var inv = apiGetExternalInventory_(sessionToken, allowMgmtIp);
+      var physPorts = (inv.ports || []).filter(function(p) { return !p.IS_BONDING; });
+      var lagPorts = (inv.ports || []).filter(function(p) { return !!p.IS_BONDING; });
+      var upPorts = physPorts.filter(function(p) { return clean_(p.OPERATIONAL_STATUS).toLowerCase() === "up"; }).length;
+      var downPorts = physPorts.filter(function(p) { return ["down", "inactive", "faulty"].indexOf(clean_(p.OPERATIONAL_STATUS).toLowerCase()) !== -1; }).length;
+      metrics = {
+        dataCenters: (inv.dataCenters || []).length,
+        racks: (inv.racks || []).length,
+        switches: (inv.switches || []).length,
+        physicalPorts: physPorts.length,
+        portsUp: upPorts,
+        portsDown: downPorts,
+        lagBondingCount: lagPorts.length,
+        vlanPolicies: (inv.vlans || []).length
+      };
+      if (downPorts > 0) {
+        status = "WARN";
+        alerts.push(downPorts + " port fisik dalam status Down/Faulty.");
+      }
+      if (includeData) {
+        data = {
+          dataCenters: (inv.dataCenters || []).slice(0, limit),
+          switches: (inv.switches || []).slice(0, limit)
+        };
+      }
+
+    } else if (key === "snmp") {
+      var snmp = apiGetExternalSnmpStatus_(sessionToken, allowMgmtIp, {});
+      var sc = snmp.switchConnectivity || {};
+      var sm = snmp.summary || {};
+      metrics = {
+        switchesTotal: sc.total || 0,
+        snmpConnected: sc.connected || 0,
+        snmpDisconnected: (sc.disconnected || 0) + (sc.auth_error || 0) + (sc.stale || 0),
+        snmpUnconfigured: sc.unconfigured || 0,
+        downActiveClients: sm.downActiveClients || 0,
+        opticWarnings: sm.opticWarnings || 0,
+        errorPorts: sm.errorPorts || 0,
+        unbilledActivePorts: sm.unbilledPorts || 0,
+        recentEvents: sm.recentEvents || 0
+      };
+      if ((sm.downActiveClients || 0) > 0 || (sm.offlineSwitches || 0) > 0) {
+        status = (sm.downActiveClients || 0) > 0 ? "CRITICAL" : "WARN";
+        if ((sm.offlineSwitches || 0) > 0) alerts.push(sm.offlineSwitches + " switch tidak merespons polling SNMP.");
+        if ((sm.downActiveClients || 0) > 0) alerts.push(sm.downActiveClients + " port pelanggan aktif berstatus Down.");
+      } else if ((sm.opticWarnings || 0) > 0 || (sm.errorPorts || 0) > 0) {
+        status = "WARN";
+        if ((sm.opticWarnings || 0) > 0) alerts.push(sm.opticWarnings + " port menunjukkan peringatan daya optik DDM.");
+        if ((sm.errorPorts || 0) > 0) alerts.push(sm.errorPorts + " port menunjukkan kenaikan CRC/Error.");
+      }
+      if (includeData) {
+        data = {
+          offlineSwitches: (snmp.offlineSwitches || []).slice(0, limit),
+          downActiveClients: (snmp.downActiveClients || []).slice(0, limit),
+          opticWarnings: (snmp.opticWarnings || []).slice(0, limit),
+          errorPorts: (snmp.errorPorts || []).slice(0, limit)
+        };
+      }
+
+    } else if (key === "ipam") {
+      var ipamAudit = apiGetExternalIpamAudit_(sessionToken, { limit: limit });
+      var ipamRecon = apiGetExternalIpamReconciliation_(sessionToken, { limit: limit });
+      var slashStat = typeof apiGetIpamSlashAnalytics === "function" ? apiGetIpamSlashAnalytics(sessionToken, {}) : {};
+      var as = ipamAudit.summary || {};
+      var rs = ipamRecon.summary || {};
+      metrics = {
+        totalSubnets: as.totalSubnets || 0,
+        totalAddresses: as.totalAddresses || 0,
+        linkedToCis: rs.linked || 0,
+        pendingReconciliation: (rs.needsReview || 0) + (rs.unmatched || 0),
+        zombieCount: as.zombieCount || 0,
+        quarantineCount: as.quarantineCount || 0,
+        readyToReclaim: as.readyToReclaimCount || 0,
+        conflictCount: as.conflictCount || 0,
+        highUtilizationSubnets: as.highUtilizationSubnets || 0,
+        prefixLengthBuckets: Array.isArray(slashStat.buckets) ? slashStat.buckets.filter(function(b) { return (b.blockCount || 0) > 0; }).length : 0
+      };
+      if ((as.conflictCount || 0) > 0) {
+        status = "CRITICAL";
+        alerts.push(as.conflictCount + " konflik alokasi IP terdeteksi.");
+      } else if ((as.zombieCount || 0) > 0 || (as.highUtilizationSubnets || 0) > 0 || (rs.needsReview || 0) > 0) {
+        status = "WARN";
+        if ((as.zombieCount || 0) > 0) alerts.push(as.zombieCount + " Zombie IP (churn) siap dikarantina/reclaim.");
+        if ((as.highUtilizationSubnets || 0) > 0) alerts.push(as.highUtilizationSubnets + " prefix mencapai utilisasi >= 80%.");
+        if ((rs.needsReview || 0) > 0) alerts.push(rs.needsReview + " entri IPAM perlu konfirmasi rekonsiliasi CIS.");
+      }
+      if (includeData) {
+        data = {
+          conflicts: ipamAudit.conflicts,
+          zombies: ipamAudit.zombies,
+          highUtilizationSubnets: ipamAudit.highUtilizationSubnets,
+          needsReviewItems: ipamRecon.needsReviewItems
+        };
+      }
+
+    } else if (key === "quality") {
+      var openIssues = apiGetDataIssues(sessionToken, { status: "Open" }) || [];
+      var highCnt = openIssues.filter(function(i) { return clean_(i.SEVERITY).toLowerCase() === "high"; }).length;
+      var medCnt = openIssues.filter(function(i) { return clean_(i.SEVERITY).toLowerCase() === "medium"; }).length;
+      var lowCnt = openIssues.length - highCnt - medCnt;
+      metrics = {
+        openTotal: openIssues.length,
+        highSeverity: highCnt,
+        mediumSeverity: medCnt,
+        lowSeverity: lowCnt
+      };
+      if (highCnt > 0) {
+        status = "WARN";
+        alerts.push(highCnt + " isu kualitas data berprioritas High masih terbuka.");
+      } else if (openIssues.length > 0) {
+        status = "WARN";
+        alerts.push(openIssues.length + " isu kualitas data terbuka.");
+      }
+      if (includeData) data = { openIssues: openIssues.slice(0, limit) };
+
+    } else if (key === "notifications") {
+      var notifRes = apiGetExternalNotifications_(sessionToken, { limit: limit });
+      var uSum = notifRes.unreadSummary || {};
+      metrics = {
+        total: notifRes.total || 0,
+        unreadTotal: uSum.total || 0,
+        unreadSnmp: uSum.snmp || 0,
+        unreadIssue: uSum.issue || 0
+      };
+      if ((uSum.snmp || 0) > 0) {
+        status = "WARN";
+        alerts.push(uSum.snmp + " notifikasi alert SNMP belum dibaca.");
+      }
+      if (includeData) data = { latest: (notifRes.items || []).slice(0, limit) };
+
+    } else if (key === "reports") {
+      var dashR = apiGetDashboardData(sessionToken);
+      var connsR = apiGetInterconnections(sessionToken, {}) || [];
+      var issuesR = apiGetDataIssues(sessionToken, {}) || [];
+      metrics = {
+        customersDatasetRows: (dashR.summary && dashR.summary.totalCustomers) || 0,
+        interconnectionsDatasetRows: connsR.length,
+        dataQualityDatasetRows: issuesR.length,
+        availableReportEndpoints: [
+          "/api/v1/reports/customers",
+          "/api/v1/reports/interconnections",
+          "/api/v1/reports/quality",
+          "/api/v1/reports/bundling",
+          "/api/v1/reports/datacenter"
+        ]
+      };
+      if (includeData) data = { availableReportTypes: ["customers", "interconnections", "quality", "bundling", "datacenter"] };
+
+    } else if (key === "settings") {
+      var adm = apiGetExternalAdminOverview_(sessionToken);
+      var sch = adm.schema || {};
+      var cnt = adm.counts || {};
+      metrics = {
+        databaseTablesHealthy: sch.healthyTables || 0,
+        databaseTablesExpected: sch.expectedTables || 0,
+        usersActive: cnt.usersActive || 0,
+        validationRulesActive: cnt.validationRulesActive || 0,
+        referencesTotal: cnt.referencesTotal || 0,
+        apiKeysActive: cnt.apiKeysActive || 0
+      };
+      if (Array.isArray(sch.missingTables) && sch.missingTables.length > 0) {
+        status = "CRITICAL";
+        alerts.push("Tabel database belum tersedia: " + sch.missingTables.join(", "));
+      }
+      if (includeData) {
+        data = {
+          tables: sch.tables || {},
+          users: (adm.users || []).slice(0, limit),
+          validationRulesCount: (adm.validationRules || []).length
+        };
+      }
+    }
+  } catch (err) {
+    status = "ERROR";
+    alerts.push(String((err && err.message) || err));
+  }
+
+  var out = {
+    section: key,
+    label: sectionDef.label,
+    status: status,
+    scope: sectionDef.scope,
+    endpoint: sectionDef.endpoint,
+    durationMs: new Date().getTime() - t0,
+    metrics: metrics,
+    alerts: alerts
+  };
+  if (includeData && data !== undefined) out.data = data;
+  return out;
+}
+
+function apiRunFullSectionCheck_(sessionToken, options) {
+  var startAll = new Date().getTime();
+  options = options || {};
+  var requestedRaw = options.sections;
+  var filterSet = null;
+  if (Array.isArray(requestedRaw) && requestedRaw.length) {
+    filterSet = {};
+    requestedRaw.forEach(function(s) { filterSet[clean_(s).toLowerCase()] = true; });
+  } else if (typeof requestedRaw === "string" && clean_(requestedRaw)) {
+    filterSet = {};
+    clean_(requestedRaw).split(/[\s,;]+/).filter(Boolean).forEach(function(s) { filterSet[s.toLowerCase()] = true; });
+  }
+
+  var defs = API_CHECK_SECTION_CATALOG.filter(function(d) { return !filterSet || !!filterSet[d.key]; });
+  var sectionsMap = {};
+  var counts = { totalSections: defs.length, checked: 0, ok: 0, warn: 0, critical: 0, skipped: 0, error: 0 };
+
+  defs.forEach(function(def) {
+    var item = runSectionCheckItem_(sessionToken, def, options);
+    sectionsMap[def.key] = item;
+    if (item.status === "SKIPPED_NO_SCOPE") counts.skipped++;
+    else {
+      counts.checked++;
+      if (item.status === "OK") counts.ok++;
+      else if (item.status === "WARN") counts.warn++;
+      else if (item.status === "CRITICAL") counts.critical++;
+      else counts.error++;
+    }
+  });
+
+  var schemaInfo = getDatabaseSchemaIntegrity_();
+  counts.databaseTablesHealthy = schemaInfo.healthyTables;
+  counts.databaseTablesExpected = schemaInfo.expectedTables;
+
+  var overallStatus = "OK";
+  if (counts.critical > 0 || counts.error > 0 || schemaInfo.missingTables.length > 0) overallStatus = "CRITICAL";
+  else if (counts.warn > 0) overallStatus = "WARN";
+
+  return {
+    checkedAt: new Date().toISOString(),
+    durationMs: new Date().getTime() - startAll,
+    overallStatus: overallStatus,
+    summary: counts,
+    availableSections: API_CHECK_SECTION_CATALOG.map(function(d) {
+      return { key: d.key, label: d.label, scope: d.scope, endpoint: d.endpoint };
+    }),
+    sections: sectionsMap
+  };
+}
+
+function apiCheckSingleSection_(sessionToken, sectionKey, options) {
+  options = options || {};
+  var key = clean_(sectionKey).toLowerCase();
+  var def = null;
+  for (var i = 0; i < API_CHECK_SECTION_CATALOG.length; i++) {
+    if (API_CHECK_SECTION_CATALOG[i].key === key) {
+      def = API_CHECK_SECTION_CATALOG[i];
+      break;
+    }
+  }
+  if (!def) {
+    var eNotFound = new Error("Section '" + key + "' tidak dikenali. Pilihan valid: " + API_CHECK_SECTION_CATALOG.map(function(d) { return d.key; }).join(", "));
+    eNotFound.statusCode = 404;
+    throw eNotFound;
+  }
+  var allowedScopes = Array.isArray(options.allowedScopes) ? options.allowedScopes : ["*"];
+  if (allowedScopes.indexOf("*") === -1 && allowedScopes.indexOf(def.scope) === -1) {
+    var eForb = new Error("Akses ditolak: API Key tidak memiliki scope '" + def.scope + "' untuk mengecek section '" + key + "'.");
+    eForb.statusCode = 403;
+    throw eForb;
+  }
+  var item = runSectionCheckItem_(sessionToken, def, Object.assign({ includeData: true }, options));
+  item.checkedAt = new Date().toISOString();
+  return item;
+}
+
+/**
+ * Portal-accessible RPC endpoint for live testing inside Settings -> REST API & Keys
+ */
+function apiRunFullSectionCheck(sessionToken, options) {
+  var auth = requireAuth_(sessionToken, "settings:manage");
+  options = options || {};
+  var allowMgmtIp = !!auth.permissions["sensitive:view_mgmt_ip"];
+  var single = clean_(options.section);
+  if (single && single !== "all") {
+    return apiCheckSingleSection_(sessionToken, single, {
+      includeData: options.includeData !== false,
+      limit: options.limit || 15,
+      allowedScopes: ["*"],
+      allowMgmtIp: allowMgmtIp
+    });
+  }
+  return apiRunFullSectionCheck_(sessionToken, {
+    sections: options.sections || "",
+    includeData: !!options.includeData,
+    limit: options.limit || 15,
+    allowedScopes: ["*"],
+    allowMgmtIp: allowMgmtIp
+  });
 }

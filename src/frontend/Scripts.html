@@ -9148,27 +9148,46 @@ async function copyIpamProvSnippet() {
 /**************** EXTERNAL REST API V1 & API KEY MANAGEMENT ****************/
 
 const CIS_REST_API_ENDPOINTS = [
+  { method: 'GET', path: '/api/v1/check/all', scope: '(All Read Scopes)', desc: 'Pengecekan terpadu seluruh 11 section CIS + integritas 20 tabel database dalam 1 request (?sections=...&includeData=true)' },
+  { method: 'GET', path: '/api/v1/check/{section}', scope: '(Section Scope)', desc: 'Deep-check 1 section spesifik: dashboard, customers, bundling, interconnections, inventory, snmp, ipam, quality, notifications, reports, settings' },
   { method: 'GET', path: '/api/v1/status', scope: '(Any Active Key)', desc: 'Status gateway API, versi aplikasi, dan verifikasi scope API Key aktif' },
   { method: 'GET', path: '/api/v1/openapi.json', scope: 'Public', desc: 'Spesifikasi OpenAPI 3.0.3 (siap impor ke Postman / Swagger / Insomnia)' },
   { method: 'GET', path: '/api/v1/summary', scope: 'reports:read', desc: 'Ringkasan KPI eksekutif: pelanggan, interkoneksi, kualitas data & utilisasi IPAM' },
   { method: 'GET', path: '/api/v1/customers?page=1&pageSize=50', scope: 'customers:read', desc: 'Daftar Master Pelanggan terpaginasi (filter: search, customerType, status, city, sourceSheet)' },
   { method: 'GET', path: '/api/v1/customers/{customerId}', scope: 'customers:read', desc: 'Detail lengkap pelanggan: profil, interkoneksi, alokasi IPAM, site cabang & isu kualitas' },
+  { method: 'GET', path: '/api/v1/customers/{customerId}/interactions', scope: 'customers:read', desc: 'Log interaksi & tindak lanjut (follow-up) pelanggan tertentu' },
+  { method: 'GET', path: '/api/v1/interactions', scope: 'customers:read', desc: 'Daftar seluruh log interaksi pelanggan (filter: customerId, status, search, limit)' },
   { method: 'GET', path: '/api/v1/bundling', scope: 'bundling:read', desc: 'Data induk Multi-Site Bundling dan statistik rekonsiliasi cabang' },
   { method: 'GET', path: '/api/v1/sites', scope: 'bundling:read', desc: 'Daftar seluruh site cabang pelanggan (filter: customerId, status, search)' },
+  { method: 'GET', path: '/api/v1/interconnections', scope: 'interconnections:read', desc: 'Daftar interkoneksi Local Loop & VLAN (filter: customerId, dcId, switchId, vlanId, status)' },
   { method: 'GET', path: '/api/v1/inventory/overview', scope: 'inventory:read', desc: 'Seluruh hierarki Data Center, Rack, Switch, Port, VLAN & telemetri SNMP (tanpa community)' },
   { method: 'GET', path: '/api/v1/inventory/data-centers', scope: 'inventory:read', desc: 'Daftar seluruh Data Center / POP' },
   { method: 'GET', path: '/api/v1/inventory/racks', scope: 'inventory:read', desc: 'Daftar Rack beserta spesifikasi teknis (filter: dcId, status)' },
   { method: 'GET', path: '/api/v1/inventory/switches', scope: 'inventory:read', desc: 'Daftar Switch & status SNMP (Management IP dimasking kecuali memiliki scope inventory:mgmt_ip)' },
-  { method: 'GET', path: '/api/v1/inventory/switches/{switchId}/ports', scope: 'inventory:read', desc: 'Daftar port fisik, LAG/Bonding, VLAN, rate, dan metrik SNMP perangkat' },
+  { method: 'GET', path: '/api/v1/inventory/ports', scope: 'inventory:read', desc: 'Pengecekan global seluruh port switch lintas perangkat (filter: switchId, status, role, vlanId, isLag, occupied)' },
+  { method: 'GET', path: '/api/v1/inventory/switches/{switchId}/ports', scope: 'inventory:read', desc: 'Daftar port fisik, LAG/Bonding, VLAN, rate, dan metrik SNMP perangkat tertentu' },
   { method: 'GET', path: '/api/v1/inventory/vlans', scope: 'inventory:read', desc: 'Daftar VLAN policy (filter: switchId, vlanId)' },
-  { method: 'GET', path: '/api/v1/interconnections', scope: 'interconnections:read', desc: 'Daftar interkoneksi Local Loop & VLAN (filter: customerId, dcId, switchId, vlanId, status)' },
+  { method: 'GET', path: '/api/v1/inventory/snmp/status', scope: 'inventory:read', desc: 'Audit SNMP menyeluruh: switch offline, port pelanggan aktif down, optic DDM warning, CRC error & port aktif belum tertagih' },
+  { method: 'GET', path: '/api/v1/inventory/snmp/traps', scope: 'inventory:read', desc: 'Feed event & SNMP Trap log perangkat switch (filter: switchId, category, search, limit)' },
+  { method: 'GET', path: '/api/v1/ipam/dashboard', scope: 'ipam:read', desc: 'Ringkasan dashboard IPAM multi-entitas & agregasi blok CIDR' },
   { method: 'GET', path: '/api/v1/ipam/prefixes', scope: 'ipam:read', desc: 'Hierarki prefix CIDR multi-entitas (filter: ownerEntity, includeCrossEntity, regionCode, vrf)' },
-  { method: 'GET', path: '/api/v1/ipam/addresses', scope: 'ipam:read', desc: 'Daftar alokasi host IP beserta EFFECTIVE_SLASH, tautan pelanggan CIS & status live' },
+  { method: 'GET', path: '/api/v1/ipam/addresses', scope: 'ipam:read', desc: 'Daftar alokasi host IP beserta Prefix Length efektif, tautan pelanggan CIS & status live' },
   { method: 'GET', path: '/api/v1/ipam/search?q=203.0.113.10', scope: 'ipam:read', desc: 'Reverse Lookup IP/CIDR/pelanggan/MAC/VLAN dalam 1 request' },
-  { method: 'GET', path: '/api/v1/ipam/slash-analytics', scope: 'ipam:read', desc: 'Distribusi utilisasi IP berdasarkan Prefix Length (/24 - /32)' },
-  { method: 'GET', path: '/api/v1/ipam/availability?prefixLen=29&quantity=1', scope: 'ipam:read', desc: 'Matriks ketersediaan prefix kosong (/24 - /32) dan kandidat Best-Fit' },
+  { method: 'GET', path: '/api/v1/ipam/prefix-analytics', scope: 'ipam:read', desc: 'Distribusi utilisasi IP berdasarkan Prefix Length (/24 - /32)' },
+  { method: 'GET', path: '/api/v1/ipam/availability?prefixLen=29&quantity=1', scope: 'ipam:read', desc: 'Matriks ketersediaan prefix tersedia (/24 - /32) dan kandidat Best-Fit' },
+  { method: 'GET', path: '/api/v1/ipam/reconciliation', scope: 'ipam:read', desc: 'Status rekonsiliasi klien IPAM ke Master Pelanggan CIS (linked, needsReview, unmatched)' },
+  { method: 'GET', path: '/api/v1/ipam/audit', scope: 'ipam:read', desc: 'Audit anomali IPAM: Zombie IP, Quarantine siap reclaim, Konflik IP & Prefix utilisasi >= 80%' },
+  { method: 'GET', path: '/api/v1/ipam/audit-logs', scope: 'ipam:read', desc: 'Audit Trail riwayat mutasi alokasi & prefix IPAM' },
   { method: 'POST', path: '/api/v1/ipam/provision', scope: 'ipam:write', desc: 'Eksekusi alokasi / reservasi prefix otomatis anti-overlap (HTTP 409) + CLI snippet' },
-  { method: 'GET', path: '/api/v1/data-quality/issues', scope: 'reports:read', desc: 'Daftar isu Data Quality Watchdog (filter: severity, status, customerId)' }
+  { method: 'GET', path: '/api/v1/data-quality/issues', scope: 'reports:read', desc: 'Daftar isu Data Quality Watchdog (filter: severity, status, customerId)' },
+  { method: 'GET', path: '/api/v1/notifications', scope: 'reports:read', desc: 'Feed Notification Center (filter: category=all|snmp|issue, unreadOnly=true, limit)' },
+  { method: 'GET', path: '/api/v1/reports/{type}', scope: 'reports:read', desc: 'Dataset laporan terstruktur per domain: customers, interconnections, quality, bundling, datacenter' },
+  { method: 'GET', path: '/api/v1/audit-logs', scope: 'reports:read', desc: 'Audit Log seluruh aktivitas operasional WizeHub CIS' },
+  { method: 'GET', path: '/api/v1/settings/overview', scope: 'settings:read', desc: 'Ringkasan Administrasi tersanitasi: integritas 20 tabel DB, status sync, operator, rules & referensi' },
+  { method: 'GET', path: '/api/v1/settings/users', scope: 'settings:read', desc: 'Daftar direktori operator aktif/non-aktif tersanitasi (tanpa hash/salt password)' },
+  { method: 'GET', path: '/api/v1/settings/validation-rules', scope: 'settings:read', desc: 'Daftar aturan validasi kualitas data (Validation Rules)' },
+  { method: 'GET', path: '/api/v1/settings/references', scope: 'settings:read', desc: 'Daftar Master Data References (filter opsional: ?category=...)' },
+  { method: 'GET', path: '/api/v1/settings/sync-status', scope: 'settings:read', desc: 'Status sinkronisasi entitas sumber (CIFO, SIMAYA, FORTIVA)' }
 ];
 
 function getCisApiOrigin() {
@@ -9258,7 +9277,7 @@ async function loadApiKeysTab() {
 
 function openApiKeyModal(apiKeyId = '') {
   const catalog = state.apiKeysData?.scopesCatalog || [];
-  const defScopes = state.apiKeysData?.defaultScopes || ['customers:read', 'bundling:read', 'inventory:read', 'interconnections:read', 'ipam:read', 'reports:read'];
+  const defScopes = state.apiKeysData?.defaultScopes || ['customers:read', 'bundling:read', 'inventory:read', 'interconnections:read', 'ipam:read', 'reports:read', 'settings:read'];
   const existing = apiKeyId ? (state.apiKeysData?.keys || []).find(k => k.API_KEY_ID === apiKeyId) : null;
 
   document.getElementById('apiKeyId').value = existing ? existing.API_KEY_ID : '';
@@ -9327,7 +9346,7 @@ async function submitApiKeyModal(e) {
       const curlEl = document.getElementById('apiKeyCreatedCurl');
       if (plainEl) plainEl.textContent = res.plainKey || '';
       if (curlEl) {
-        curlEl.textContent = `curl -s -H "X-API-Key: ${res.plainKey}" "${getCisApiOrigin()}/api/v1/customers?page=1&pageSize=10"`;
+        curlEl.textContent = `curl -s -H "X-API-Key: ${res.plainKey}" "${getCisApiOrigin()}/api/v1/check/all"`;
       }
       if (banner) banner.classList.remove('hidden');
     }
@@ -9408,6 +9427,122 @@ async function copyApiEndpointCurl(method, endpointPath) {
     await navigator.clipboard.writeText(cmd);
     showToast(`Contoh cURL ${method} ${endpointPath} disalin.`);
   } catch (_) {}
+}
+
+function applyApiKeyScopePreset(preset) {
+  const map = {
+    full_check: ['customers:read', 'bundling:read', 'inventory:read', 'interconnections:read', 'ipam:read', 'reports:read', 'settings:read'],
+    inventory_snmp: ['inventory:read', 'interconnections:read', 'reports:read'],
+    ipam_full: ['ipam:read', 'ipam:write', 'customers:read']
+  };
+  const chosen = new Set(map[preset] || map.full_check);
+  document.querySelectorAll('.api-key-scope-cb').forEach(cb => {
+    cb.checked = chosen.has(cb.value);
+  });
+}
+
+function getApiSectionCheckEndpointPath() {
+  const target = valueOf('apiSectionCheckTarget') || 'all';
+  const inc = !!document.getElementById('apiSectionCheckIncludeData')?.checked;
+  const base = target === 'all' ? '/api/v1/check/all' : `/api/v1/check/${encodeURIComponent(target)}`;
+  return inc ? `${base}?includeData=true` : base;
+}
+
+async function copyApiSectionCheckCurl() {
+  await copyApiEndpointCurl('GET', getApiSectionCheckEndpointPath());
+}
+
+async function copyApiSectionCheckJson() {
+  const txt = document.getElementById('apiSectionCheckJsonPre')?.textContent || '';
+  if (!txt) return;
+  try {
+    await navigator.clipboard.writeText(txt);
+    showToast('Payload JSON hasil pengecekan disalin ke clipboard.');
+  } catch (_) {}
+}
+
+async function runApiSectionCheckAction() {
+  const target = valueOf('apiSectionCheckTarget') || 'all';
+  const includeData = !!document.getElementById('apiSectionCheckIncludeData')?.checked;
+  const sumEl = document.getElementById('apiSectionCheckSummary');
+  const gridEl = document.getElementById('apiSectionCheckGrid');
+  const jsonWrap = document.getElementById('apiSectionCheckJsonWrap');
+  const jsonPre = document.getElementById('apiSectionCheckJsonPre');
+
+  setBtnLoading('btnRunFullSectionCheck', true, 'Memeriksa...');
+  try {
+    const res = await apiCall('apiRunFullSectionCheck', { section: target, includeData, limit: 15 });
+    const statusBadge = st => {
+      const s = String(st || '').toUpperCase();
+      if (s === 'OK') return '<span class="badge badge-green font-mono !text-[10px]">OK</span>';
+      if (s === 'WARN') return '<span class="badge badge-yellow font-mono !text-[10px]">WARN</span>';
+      if (s === 'CRITICAL' || s === 'ERROR') return '<span class="badge badge-red font-mono !text-[10px]">' + escapeHtml(s) + '</span>';
+      return '<span class="badge badge-gray font-mono !text-[10px]">' + escapeHtml(s || 'INFO') + '</span>';
+    };
+
+    const items = res && res.sections
+      ? Object.values(res.sections)
+      : (res && res.section ? [res] : []);
+
+    if (sumEl) {
+      if (res && res.summary) {
+        const s = res.summary;
+        sumEl.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            ${statusBadge(res.overallStatus)}
+            <span class="font-bold text-ink">Status Keseluruhan: ${escapeHtml(res.overallStatus)}</span>
+            <span class="text-slate-500">· ${s.checked}/${s.totalSections} section diperiksa (${s.ok} OK, ${s.warn} WARN, ${s.critical} CRITICAL)</span>
+            <span class="text-slate-500">· Database ${s.databaseTablesHealthy}/${s.databaseTablesExpected} tabel</span>
+          </div>
+          <span class="font-mono text-[11px] font-bold text-slate-500">${res.durationMs || 0} ms</span>
+        </div>`;
+      } else if (res && res.section) {
+        sumEl.innerHTML = `<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            ${statusBadge(res.status)}
+            <span class="font-bold text-ink">${escapeHtml(res.label || res.section)}</span>
+            <code class="font-mono text-[10.5px] text-slate-500">${escapeHtml(res.endpoint || '')}</code>
+          </div>
+          <span class="font-mono text-[11px] font-bold text-slate-500">${res.durationMs || 0} ms</span>
+        </div>`;
+      }
+    }
+
+    if (gridEl) {
+      gridEl.innerHTML = items.map(it => {
+        const metricPairs = Object.entries(it.metrics || {})
+          .filter(([, v]) => typeof v === 'number' || typeof v === 'string')
+          .slice(0, 6)
+          .map(([k, v]) => `<span class="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-mono"><span class="text-slate-500">${escapeHtml(k)}:</span><b class="text-ink">${escapeHtml(String(v))}</b></span>`)
+          .join(' ');
+        const alertHtml = (it.alerts || []).length
+          ? `<div class="mt-2 space-y-1">${it.alerts.map(a => `<div class="text-[10.5px] text-amber-700 font-medium">${escapeHtml(a)}</div>`).join('')}</div>`
+          : '';
+        return `<div class="rounded-xl border border-slate-200 p-3 bg-white/80">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-display font-bold text-[12.5px] text-ink truncate">${escapeHtml(it.label || it.section)}</div>
+              <div class="font-mono text-[10px] text-slate-400">${escapeHtml(it.endpoint || '')} · ${it.durationMs || 0} ms</div>
+            </div>
+            ${statusBadge(it.status)}
+          </div>
+          <div class="flex flex-wrap gap-1 mt-2">${metricPairs}</div>
+          ${alertHtml}
+        </div>`;
+      }).join('');
+      gridEl.classList.toggle('hidden', !items.length);
+    }
+
+    if (jsonPre && jsonWrap) {
+      jsonPre.textContent = JSON.stringify(res, null, 2);
+      jsonWrap.classList.remove('hidden');
+    }
+  } catch (err) {
+    if (sumEl) sumEl.innerHTML = `<div class="text-rose-600 font-semibold">${escapeHtml(err.message)}</div>`;
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnRunFullSectionCheck', false, 'Jalankan Pengecekan');
+  }
 }
 
 function openIpamLinkModal(recordType, recordId) {
