@@ -10,12 +10,14 @@ function parseCliArgs(argv) {
     filePath: '',
     dryRun: false,
     reconcileOnly: false,
-    syncCis: false
+    syncCis: false,
+    normalizeEntities: false
   };
   for (const arg of args) {
     if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--reconcile-only') opts.reconcileOnly = true;
     else if (arg === '--sync-cis') opts.syncCis = true;
+    else if (arg === '--normalize-entities') opts.normalizeEntities = true;
     else if (!arg.startsWith('--') && !opts.filePath) opts.filePath = arg;
   }
   return opts;
@@ -62,7 +64,8 @@ async function seedIpamWithRuntime(runtime, opts = {}) {
     dryRun: !!opts.dryRun,
     importResult: null,
     reconcileResult: null,
-    syncCisResult: null
+    syncCisResult: null,
+    normalizeResult: null
   };
 
   try {
@@ -87,6 +90,10 @@ async function seedIpamWithRuntime(runtime, opts = {}) {
       summary.syncCisResult = await runtime.callRpc('apiSyncIpamFromCis', [token]);
     }
 
+    if (opts.normalizeEntities && !opts.dryRun) {
+      summary.normalizeResult = await runtime.callRpc('apiNormalizeIpamEntities', [token, { createAggregates: true }]);
+    }
+
     return summary;
   } finally {
     try {
@@ -100,10 +107,11 @@ async function seedIpamWithRuntime(runtime, opts = {}) {
 
 async function main() {
   const opts = parseCliArgs(process.argv);
-  if (!opts.filePath && !opts.reconcileOnly && !opts.syncCis) {
+  if (!opts.filePath && !opts.reconcileOnly && !opts.syncCis && !opts.normalizeEntities) {
     console.log('Penggunaan:');
-    console.log('  node scripts/seed-ipam.js <path-ke-file.xlsx-atau-.csv> [--dry-run] [--sync-cis]');
-    console.log('  node scripts/seed-ipam.js --reconcile-only [--sync-cis]');
+    console.log('  node scripts/seed-ipam.js <path-ke-file.xlsx-atau-.csv> [--dry-run] [--sync-cis] [--normalize-entities]');
+    console.log('  node scripts/seed-ipam.js --reconcile-only [--sync-cis] [--normalize-entities]');
+    console.log('  node scripts/seed-ipam.js --normalize-entities');
     process.exit(1);
   }
 
@@ -149,6 +157,9 @@ async function main() {
     }
     if (out.syncCisResult) {
       console.log(`[ipam:seed] Sync CIS & Switch: ${out.syncCisResult.message}`);
+    }
+    if (out.normalizeResult) {
+      console.log(`[ipam:seed] Normalisasi Multi-Entity: ${out.normalizeResult.message}`);
     }
 
     if (!opts.dryRun) {

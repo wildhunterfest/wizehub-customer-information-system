@@ -127,6 +127,151 @@ function createApp(runtime, pool, opts = {}) {
     }
   });
 
+  // PRD-CIS-IPAM-001 Section 7.1: Lightweight REST API v1 for NOC Scripts, Bots & Monitoring Integrations
+  async function withIpamRestAuth(req, res, handler, successStatus = 200) {
+    let ephemeralToken = '';
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      let token = authHeader.toLowerCase().startsWith('bearer ')
+        ? authHeader.slice(7).trim()
+        : String(req.headers['x-session-token'] || '').trim();
+      const apiKey = String(req.headers['x-api-key'] || '').trim();
+      const configuredApiKey = String(process.env.IPAM_API_KEY || '').trim();
+
+      if (!token && configuredApiKey && apiKey && apiKey === configuredApiKey) {
+        const sb = runtime.sandbox;
+        const users = sb.readObjects_(sb.DB.USERS) || [];
+        const activeAdmin = users.find(u => sb.clean_(u.STATUS).toLowerCase() === 'active' && sb.clean_(u.ROLE) === sb.ROLES.SUPER_ADMIN) ||
+          users.find(u => sb.clean_(u.STATUS).toLowerCase() === 'active' && sb.clean_(u.ROLE) === sb.ROLES.ADMIN);
+        if (!activeAdmin) {
+          return res.status(401).json({ ok: false, error: 'Tidak ada akun admin aktif untuk API Key.' });
+        }
+        ephemeralToken = sb.createSessionForUser_(activeAdmin);
+        token = ephemeralToken;
+      }
+      if (!token) {
+        return res.status(401).json({ ok: false, error: 'Sesi tidak valid. Sertakan header Authorization: Bearer <token> atau X-API-Key.' });
+      }
+      const result = await handler(token);
+      return res.status(successStatus).json({ ok: true, result });
+    } catch (err) {
+      const status = mapErrorStatus(err);
+      return res.status(status).json({
+        ok: false,
+        error: String((err && err.message) || err || 'IPAM REST API error').replace(/^Error:\s*/i, '')
+      });
+    } finally {
+      if (ephemeralToken) {
+        try {
+          runtime.sandbox.CacheService.getScriptCache().remove('SESSION_' + ephemeralToken);
+        } catch (_e) {}
+      }
+    }
+  }
+
+  app.get('/api/v1/ipam/dashboard', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGetIpamOverview', [token, {
+      ownerEntity: req.query.ownerEntity || req.query.entity || '',
+      includeCrossEntity: req.query.includeCrossEntity === 'true' || req.query.includeCrossEntity === '1',
+      regionCode: req.query.regionCode || req.query.region || '',
+      vrf: req.query.vrf || '',
+      role: req.query.role || '',
+      search: req.query.search || ''
+    }])
+  ));
+
+  app.get('/api/v1/ipam/search', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiLookupIpam', [token, String(req.query.q || req.query.search || '')])
+  ));
+
+  app.get('/api/v1/ipam/prefixes', (req, res) => withIpamRestAuth(req, res, async token => {
+    const ov = await runtime.callRpc('apiGetIpamOverview', [token, {
+      ownerEntity: req.query.ownerEntity || req.query.entity || '',
+      includeCrossEntity: req.query.includeCrossEntity === 'true' || req.query.includeCrossEntity === '1',
+      regionCode: req.query.regionCode || req.query.region || '',
+      vrf: req.query.vrf || '',
+      role: req.query.role || '',
+      search: req.query.search || ''
+    }]);
+    return { summary: ov.summary, entityCounts: ov.entityCounts, prefixes: ov.subnets };
+  }));
+
+  app.post('/api/v1/ipam/prefixes', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiSaveIpamSubnet', [token, req.body || {}]), 201
+  ));
+
+  app.delete('/api/v1/ipam/prefixes/:id', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiDeleteIpamSubnet', [token, req.params.id, req.query.force === 'true'])
+  ));
+
+  app.get('/api/v1/ipam/prefixes/:id/grid', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGetIpamSubnetDetail', [token, req.params.id])
+  ));
+
+  app.post('/api/v1/ipam/prefixes/:id/split', (req, res) => withIpamRestAuth(req, res, token => {
+    const body = req.body || {};
+    return runtime.callRpc('apiSplitIpamSubnet', [token, req.params.id, body.targetPrefixLen || body.prefixLen || 29, body]);
+  }, 201));
+
+  app.post('/api/v1/ipam/prefixes/merge', (req, res) => withIpamRestAuth(req, res, token => {
+    const body = req.body || {};
+    return runtime.callRpc('apiMergeIpamSubnets', [token, body.subnetIdA, body.subnetIdB, body.ticketNo || '']);
+  }));
+
+  app.get('/api/v1/ipam/smart-find', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiSmartFindFreeBlocks', [token, {
+      ownerEntity: req.query.ownerEntity || req.query.entity || '',
+      regionCode: req.query.regionCode || req.query.region || '',
+      vrf: req.query.vrf || '',
+      dcId: req.query.dcId || '',
+      prefixLen: parseInt(req.query.prefixLen || req.query.size || '29', 10),
+      limit: parseInt(req.query.limit || '5', 10)
+    }])
+  ));
+
+  app.post('/api/v1/ipam/assign', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiSaveIpamAddress', [token, req.body || {}]), 201
+  ));
+
+  app.post('/api/v1/ipam/addresses/:id/reclaim', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiReclaimIpamRecord', [token, Object.assign({}, req.body || {}, { recordType: 'ADDRESS', recordId: req.params.id })])
+  ));
+
+  app.post('/api/v1/ipam/prefixes/:id/reclaim', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiReclaimIpamRecord', [token, Object.assign({}, req.body || {}, { recordType: 'SUBNET', recordId: req.params.id })])
+  ));
+
+  app.get('/api/v1/ipam/addresses/:id/config-snippet', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGenerateIpamConfigSnippet', [token, {
+      recordType: 'ADDRESS',
+      recordId: req.params.id,
+      vendor: req.query.vendor || 'mikrotik',
+      interfaceName: req.query.interfaceName || '',
+      vlanId: req.query.vlanId || ''
+    }])
+  ));
+
+  app.get('/api/v1/ipam/prefixes/:id/config-snippet', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGenerateIpamConfigSnippet', [token, {
+      recordType: 'SUBNET',
+      recordId: req.params.id,
+      vendor: req.query.vendor || 'mikrotik',
+      interfaceName: req.query.interfaceName || '',
+      vlanId: req.query.vlanId || ''
+    }])
+  ));
+
+  app.get('/api/v1/ipam/audit-logs', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGetIpamAuditLogs', [token, {
+      search: req.query.search || req.query.q || '',
+      limit: parseInt(req.query.limit || '100', 10)
+    }])
+  ));
+
+  app.post('/api/v1/ipam/normalize-entities', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiNormalizeIpamEntities', [token, req.body || { createAggregates: true }])
+  ));
+
   app.post('/api/rpc', async (req, res) => {
     const fn = req.body && req.body.fn;
     const args = req.body && Array.isArray(req.body.args) ? req.body.args : [];

@@ -181,19 +181,21 @@ function createMockMysqlPool() {
   };
 }
 
-function httpRequest(urlStr, method = 'GET', bodyObj = null) {
+function httpRequest(urlStr, method = 'GET', bodyObj = null, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const u = new URL(urlStr);
     const bodyStr = bodyObj ? JSON.stringify(bodyObj) : null;
+    const headers = Object.assign({}, extraHeaders || {});
+    if (bodyStr) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(bodyStr);
+    }
     const req = http.request({
       hostname: u.hostname,
       port: u.port,
       path: u.pathname + u.search,
       method,
-      headers: bodyStr ? {
-        'Content-Type': 'application/json',
-        'Content-Length': Buffer.byteLength(bodyStr)
-      } : {}
+      headers
     }, res => {
       const chunks = [];
       res.on('data', d => chunks.push(d));
@@ -918,17 +920,69 @@ async function run() {
               '203.0.113.55,PT Demo IPAM MySQL,Global Public,Customer,Active,Administrator-DummyPass99'
             ].join('\n'), 'utf8');
             try {
-              const cliRes = await seedIpamWithRuntime(runtime2, { filePath: tmpCsv, reconcileOnly: true });
+              const cliRes = await seedIpamWithRuntime(runtime2, { filePath: tmpCsv, reconcileOnly: true, normalizeEntities: true });
               assert.strictEqual(cliRes.importResult.subnetsInserted, 1);
               assert.strictEqual(cliRes.importResult.addressesInserted, 1);
               assert.strictEqual(cliRes.importResult.matchedCount, 1, 'CLI seeder must auto-match existing CIS customer PT Demo IPAM MySQL');
               assert.strictEqual(cliRes.importResult.redactedCredentials, 1, 'CLI seeder must redact hyphenated Administrator- password');
               assert.ok(cliRes.reconcileResult && cliRes.reconcileResult.success === true);
+              assert.ok(cliRes.normalizeResult && cliRes.normalizeResult.success === true);
               const persisted55 = Array.from(pool._stats().tables.get('IPAM_ADDRESSES').values()).find(r => r.IP_ADDRESS === '203.0.113.55');
               assert.ok(persisted55 && persisted55.CUSTOMER_ID === ipCust.customerId && !String(persisted55.NOTES).includes('DummyPass99'));
+              assert.strictEqual(persisted55.OWNER_ENTITY, 'CIFO', 'Normalize CLI must persist OWNER_ENTITY in MySQL');
             } finally {
               try { fs.unlinkSync(tmpCsv); } catch (_e) {}
             }
+
+            // 9c. PRD-CIS-IPAM-001 REST API v1 (/api/v1/ipam/*) + HTTP 409 Conflict + Smart Find + CLI Snippet
+            const bearerHdr = { Authorization: 'Bearer ' + token };
+            const unauthRest = await httpRequest(`${baseUrl}/api/v1/ipam/dashboard`, 'GET');
+            assert.strictEqual(unauthRest.status, 401, 'Unauthenticated REST v1 call must return 401');
+
+            const restDash = await httpRequest(`${baseUrl}/api/v1/ipam/dashboard?ownerEntity=CIFO`, 'GET', null, bearerHdr);
+            assert.strictEqual(restDash.status, 200);
+            assert.strictEqual(JSON.parse(restDash.body).ok, true);
+
+            const restCreateA = await httpRequest(`${baseUrl}/api/v1/ipam/prefixes`, 'POST', {
+              cidr: '198.18.10.0/24', subnetName: 'REST Pool BDG A', ownerEntity: 'CIFO', regionCode: 'BDG',
+              vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-REST-01', vlanId: '410'
+            }, bearerHdr);
+            assert.strictEqual(restCreateA.status, 201);
+            const restSubIdA = JSON.parse(restCreateA.body).result.subnetId;
+
+            const restCreateB = await httpRequest(`${baseUrl}/api/v1/ipam/prefixes`, 'POST', {
+              cidr: '198.18.11.0/24', subnetName: 'REST Pool BDG B', ownerEntity: 'CIFO', regionCode: 'BDG',
+              vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-REST-01'
+            }, bearerHdr);
+            assert.strictEqual(restCreateB.status, 201);
+
+            // Duplicate / overlap must return HTTP 409 Conflict over REST
+            const restDup = await httpRequest(`${baseUrl}/api/v1/ipam/prefixes`, 'POST', {
+              cidr: '198.18.10.0/24', vrf: 'Global Public'
+            }, bearerHdr);
+            assert.strictEqual(restDup.status, 409, 'Duplicate subnet via REST v1 must return HTTP 409 Conflict');
+
+            const restSplit = await httpRequest(`${baseUrl}/api/v1/ipam/prefixes/${restSubIdA}/split`, 'POST', {
+              targetPrefixLen: 29, count: 2, autoGateway: true, ticketNo: 'WO-REST-01'
+            }, bearerHdr);
+            assert.strictEqual(restSplit.status, 201);
+            const splitChildId = JSON.parse(restSplit.body).result.subnets[0].subnetId;
+
+            const restSmart = await httpRequest(`${baseUrl}/api/v1/ipam/smart-find?ownerEntity=CIFO&regionCode=BDG&prefixLen=29`, 'GET', null, bearerHdr);
+            assert.strictEqual(restSmart.status, 200);
+            assert.ok(JSON.parse(restSmart.body).result.recommendations.length >= 1);
+
+            const restSnip = await httpRequest(`${baseUrl}/api/v1/ipam/prefixes/${splitChildId}/config-snippet?vendor=juniper`, 'GET', null, bearerHdr);
+            assert.strictEqual(restSnip.status, 200);
+            assert.ok(JSON.parse(restSnip.body).result.snippet.includes('set interfaces'));
+
+            const restNorm = await httpRequest(`${baseUrl}/api/v1/ipam/normalize-entities`, 'POST', { createAggregates: true }, bearerHdr);
+            assert.strictEqual(restNorm.status, 200);
+            assert.ok(JSON.parse(restNorm.body).result.createdAggregateCidrs.includes('198.18.10.0/23'));
+
+            const restLogs = await httpRequest(`${baseUrl}/api/v1/ipam/audit-logs?q=WO-REST-01`, 'GET', null, bearerHdr);
+            assert.strictEqual(restLogs.status, 200);
+            assert.ok(JSON.parse(restLogs.body).result.logs.length >= 1, 'REST audit logs must return WO-REST-01 split entry');
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
