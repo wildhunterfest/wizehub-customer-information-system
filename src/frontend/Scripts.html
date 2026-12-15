@@ -330,6 +330,9 @@ function setAuthBoxError(boxId, message) {
   if (message) {
     el.textContent = message;
     el.classList.remove('hidden');
+    if (boxId === 'loginErrorBox' || boxId === 'bootErrorBox') {
+      WizeHubKineticField.pulseError();
+    }
   } else {
     el.textContent = '';
     el.classList.add('hidden');
@@ -370,6 +373,7 @@ function showAuthPortalMode(mode, message = '', bootDefaults = {}) {
     const msgEl = document.getElementById('authRetryMsg');
     if (msgEl) msgEl.textContent = message || 'Gagal terhubung ke server.';
   }
+  WizeHubKineticField.reanchorLogin();
 }
 
 function resetSessionToAuthPortal(reasonMsg = '', mode = 'login', bootDefaults = {}) {
@@ -388,8 +392,9 @@ function resetSessionToAuthPortal(reasonMsg = '', mode = 'login', bootDefaults =
 
   document.querySelectorAll('.modal-backdrop').forEach(m => m.classList.add('hidden'));
   document.getElementById('appShell').classList.add('shell-hidden');
-  document.getElementById('authScreen').classList.remove('shell-hidden');
+  document.getElementById('authScreen').classList.remove('shell-hidden', 'auth-dispersing');
   showAuthPortalMode(mode, reasonMsg, bootDefaults);
+  WizeHubKineticField.enterLogin();
 }
 
 function completeAuthSession_(res) {
@@ -521,8 +526,20 @@ function onAuthenticated(token, user, operators = null) {
   state.permissions = user.permissions || {};
   if (Array.isArray(operators)) state.operatorsList = operators;
 
-  document.getElementById('authScreen').classList.add('shell-hidden');
-  document.getElementById('appShell').classList.remove('shell-hidden');
+  const authEl = document.getElementById('authScreen');
+  const shellEl = document.getElementById('appShell');
+  const cameFromLogin = authEl && !authEl.classList.contains('shell-hidden');
+  if (authEl) authEl.classList.add('shell-hidden');
+  if (shellEl) {
+    if (cameFromLogin) {
+      shellEl.classList.add('shell-entering');
+      shellEl.classList.remove('shell-hidden');
+      requestAnimationFrame(() => requestAnimationFrame(() => shellEl.classList.remove('shell-entering')));
+    } else {
+      shellEl.classList.remove('shell-hidden', 'shell-entering');
+    }
+  }
+  WizeHubKineticField.enterWorkspace('dashboard', cameFromLogin);
 
   document.getElementById('userDisplayName').textContent = user.name || user.email;
   document.getElementById('userDisplayRole').textContent = user.role;
@@ -635,9 +652,10 @@ function switchView(view) {
 
   const meta = VIEW_META[view] || ['Workspace', view];
   document.getElementById('breadcrumb').textContent = meta[0];
-  document.getElementById('topbarTitle').textContent = meta[1];
+  decodeElementText(document.getElementById('topbarTitle'), meta[1]);
   document.getElementById('notificationPanel').classList.add('hidden');
   toggleSidebar(false);
+  WizeHubKineticField.setWorkspaceView(view);
 
   if (view === 'dashboard') loadDashboard();
   if (view === 'customers') loadCustomers();
@@ -902,6 +920,7 @@ function applyThemeMode(theme, persist = true) {
     try { localStorage.setItem('cis_theme', next); } catch (e) {}
   }
   syncThemeToggleButtons(next);
+  WizeHubKineticField.syncTheme();
   Object.keys(state.chartSpecs || {}).forEach(key => {
     const spec = state.chartSpecs[key];
     if (spec && spec.canvasId && spec.configOrBuilder) {
@@ -9831,13 +9850,1070 @@ function applyVectorIcons() {
   });
 }
 
+/********************************************************
+ * UNIFIED KINETIC PARTICLE FIELD (CHAOSMOS-INSPIRED ENGINE)
+ * - Login Portal: 8-bit dot-matrix particle wordmark (WIZEHUB),
+ *   ambient orbital constellation, pointer repulsion, keystroke
+ *   micro-pulses & click physics impulses (Bang / Ring / Orbit / Tilt)
+ * - Login -> Workspace: Smooth radial dispersion sweep from wordmark
+ *   into a serene, view-aware geometric background field
+ * - Workspace: 8 context-aware network formations, scroll-velocity
+ *   damped spring parallax, soft pointer filaments & title decode
+ ********************************************************/
+const _decodeTimers = new WeakMap();
+
+function isKineticMotionEnabled() {
+  try {
+    const saved = localStorage.getItem('cis_motion');
+    if (saved === 'off') return false;
+    if (saved === 'on') return true;
+  } catch (_e) {}
+  return !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
+
+function syncMotionToggleButtons() {
+  const on = isKineticMotionEnabled();
+  document.querySelectorAll('.motion-toggle-label').forEach(el => {
+    el.textContent = on ? 'FX On' : 'FX Off';
+  });
+  ['motionToggleBtn', 'authMotionToggleBtn'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    btn.classList.toggle('motion-toggle-off', !on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
+function toggleKineticMotion() {
+  const next = !isKineticMotionEnabled();
+  try { localStorage.setItem('cis_motion', next ? 'on' : 'off'); } catch (_e) {}
+  syncMotionToggleButtons();
+  WizeHubKineticField.setEnabled(next);
+}
+
+function decodeElementText(el, finalText) {
+  if (!el) return;
+  const target = String(finalText == null ? '' : finalText);
+  const prevTimer = _decodeTimers.get(el);
+  if (prevTimer) {
+    clearInterval(prevTimer);
+    _decodeTimers.delete(el);
+  }
+  if (!isKineticMotionEnabled() || !target) {
+    el.textContent = target;
+    return;
+  }
+  const charset = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let frame = 0;
+  const totalFrames = 10;
+  const timer = setInterval(() => {
+    frame++;
+    const revealed = Math.floor((frame / totalFrames) * target.length);
+    const stable = target.slice(0, revealed);
+    const tailCount = Math.min(4, target.length - revealed);
+    let noise = '';
+    for (let i = 0; i < tailCount; i++) {
+      const ch = target[revealed + i];
+      noise += ch === ' ' ? ' ' : charset[Math.floor(Math.random() * charset.length)];
+    }
+    el.textContent = '';
+    el.appendChild(document.createTextNode(stable));
+    if (noise) {
+      const span = document.createElement('span');
+      span.className = 'decode-noise-glyph';
+      span.textContent = noise;
+      el.appendChild(span);
+    }
+    if (frame >= totalFrames) {
+      clearInterval(timer);
+      _decodeTimers.delete(el);
+      el.textContent = target;
+    }
+  }, 20);
+  _decodeTimers.set(el, timer);
+}
+
+const WizeHubKineticField = (function() {
+  let canvas = null;
+  let ctx = null;
+  let width = 1280;
+  let height = 720;
+  let dpr = 1;
+  let mode = 'login'; // 'login' | 'workspace'
+  let currentView = 'dashboard';
+  let enabled = true;
+  let initialized = false;
+  let rafId = 0;
+  let lastTime = 0;
+  let clickFxCycle = 0;
+  let errorFlashUntil = 0;
+  let lastScrollY = 0;
+  let scrollOffsetY = 0;
+  let scrollVelY = 0;
+  let resizeTimer = null;
+  let lastWordRect = null;
+  let anchorCheckCounter = 0;
+
+  const particles = [];
+  const rings = [];
+  const pointer = { x: -9999, y: -9999, active: false };
+
+  function hexToRgb(hex) {
+    const clean = String(hex || '#F04E23').replace('#', '');
+    const n = parseInt(clean, 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+
+  function isDark() {
+    return document.documentElement.getAttribute('data-theme') === 'dark';
+  }
+
+  function getPalettes() {
+    const dark = isDark();
+    return {
+      loginWize: dark
+        ? ['#F8FAFC', '#E2E8F0', '#94A3B8', '#818CF8', '#6EC8FF']
+        : ['#14161D', '#2D3038', '#334155', '#4F46E5', '#1E293B'],
+      loginHub: dark
+        ? ['#FF5D34', '#FF7849', '#FFB020', '#FF6B6B']
+        : ['#F04E23', '#FF6B3D', '#E65319', '#F59E0B'],
+      loginAmbient: dark
+        ? ['#FF5D34', '#FFB020', '#22B5A6', '#818CF8', '#6EC8FF']
+        : ['#F04E23', '#F59E0B', '#0D9488', '#6366F1', '#3B82F6'],
+      views: {
+        dashboard: dark
+          ? ['#FF5D34', '#FFB020', '#2DD4BF', '#818CF8', '#64748B']
+          : ['#F04E23', '#F59E0B', '#0D9488', '#6366F1', '#94A3B8'],
+        customers: dark
+          ? ['#FF6B6B', '#FF8552', '#818CF8', '#38BDF8', '#94A3B8']
+          : ['#F04E23', '#FB7185', '#6366F1', '#0284C7', '#94A3B8'],
+        'customer-detail': dark
+          ? ['#FF6B6B', '#FF8552', '#818CF8', '#38BDF8']
+          : ['#F04E23', '#FB7185', '#6366F1', '#0284C7'],
+        bundling: dark
+          ? ['#A78BFA', '#FF5D34', '#38BDF8', '#2DD4BF']
+          : ['#7C3AED', '#F04E23', '#0284C7', '#0D9488'],
+        connections: dark
+          ? ['#2DD4BF', '#FF5D34', '#38BDF8', '#FBBF24']
+          : ['#0D9488', '#F04E23', '#0284C7', '#D97706'],
+        ipam: dark
+          ? ['#34D399', '#60A5FA', '#FF5D34', '#A78BFA']
+          : ['#059669', '#2563EB', '#F04E23', '#7C3AED'],
+        quality: dark
+          ? ['#FBBF24', '#FB7185', '#FF5D34', '#2DD4BF']
+          : ['#D97706', '#E11D48', '#F04E23', '#0D9488'],
+        reports: dark
+          ? ['#818CF8', '#FF5D34', '#2DD4BF', '#FBBF24']
+          : ['#4F46E5', '#F04E23', '#0D9488', '#D97706'],
+        settings: dark
+          ? ['#94A3B8', '#FF5D34', '#818CF8', '#2DD4BF']
+          : ['#64748B', '#F04E23', '#6366F1', '#0D9488']
+      }
+    };
+  }
+
+  function makeParticle(x, y, rgb, opts) {
+    opts = opts || {};
+    return {
+      x: x,
+      y: y,
+      tx: opts.tx !== undefined ? opts.tx : x,
+      ty: opts.ty !== undefined ? opts.ty : y,
+      vx: opts.vx || 0,
+      vy: opts.vy || 0,
+      r: rgb[0], g: rgb[1], b: rgb[2],
+      tr: rgb[0], tg: rgb[1], tb: rgb[2],
+      alpha: opts.alpha !== undefined ? opts.alpha : 0,
+      tAlpha: opts.tAlpha !== undefined ? opts.tAlpha : 0.85,
+      size: opts.size || 2.6,
+      tSize: opts.tSize || 2.6,
+      kind: opts.kind || 'ambient',
+      shape: opts.shape || 'circle',
+      laneSpeed: opts.laneSpeed || 0,
+      phase: Math.random() * Math.PI * 2,
+      amp: opts.amp !== undefined ? opts.amp : (1.1 + Math.random() * 1.4),
+      stiffness: opts.stiffness || 78,
+      damping: opts.damping || 11.5
+    };
+  }
+
+  function setWordmarkTransparent(active) {
+    const wordEl = document.getElementById('loginKineticWord');
+    if (wordEl) wordEl.classList.toggle('kinetic-active', !!active);
+  }
+
+  function sampleLoginWordmarkTargets() {
+    const wordEl = document.getElementById('loginKineticWord');
+    if (!wordEl) return [];
+    const rect = wordEl.getBoundingClientRect();
+    if (rect.width < 30 || rect.height < 10) return [];
+
+    const pad = 10;
+    const ow = Math.ceil(rect.width + pad * 2);
+    const oh = Math.ceil(rect.height + pad * 2);
+    const off = document.createElement('canvas');
+    off.width = ow;
+    off.height = oh;
+    const octx = off.getContext('2d', { willReadFrequently: true });
+    if (!octx) return [];
+
+    const cs = window.getComputedStyle(wordEl);
+    const fontSize = parseFloat(cs.fontSize) || 28;
+    const fontFamily = cs.fontFamily || '"Press Start 2P", monospace';
+
+    octx.clearRect(0, 0, ow, oh);
+    octx.fillStyle = '#000';
+    octx.textAlign = 'center';
+    octx.textBaseline = 'middle';
+    octx.font = `700 ${fontSize}px ${fontFamily}`;
+    const word = wordEl.getAttribute('data-kinetic-word') || 'WIZEHUB';
+
+    // Ensure measured text fits snugly inside box
+    let drawFontSize = fontSize;
+    const measured = octx.measureText(word).width;
+    if (measured > rect.width * 1.04) {
+      drawFontSize = fontSize * ((rect.width * 1.02) / measured);
+      octx.font = `700 ${drawFontSize}px ${fontFamily}`;
+    }
+    octx.fillText(word, ow / 2, oh / 2 + 1);
+
+    const data = octx.getImageData(0, 0, ow, oh).data;
+    let opaque = 0;
+    for (let y = 0; y < oh; y += 2) {
+      for (let x = 0; x < ow; x += 2) {
+        if (data[(y * ow + x) * 4 + 3] > 120) opaque++;
+      }
+    }
+    if (opaque < 18) return [];
+
+    const estArea = opaque * 4;
+    const rawStep = Math.sqrt(estArea / Math.min(620, Math.max(360, Math.round(rect.width * 2.0))));
+    const step = rawStep <= 3.1 ? 3 : (rawStep <= 3.7 ? 3.5 : 4);
+    const pal = getPalettes();
+    const splitX = ow * 0.568; // Split between "WIZE" and "HUB"
+    lastWordRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+
+    const pts = [];
+    for (let y = 0; y < oh; y += step) {
+      const py = Math.round(y);
+      if (py >= oh) continue;
+      for (let x = 0; x < ow; x += step) {
+        const px = Math.round(x);
+        if (px >= ow) continue;
+        if (data[(py * ow + px) * 4 + 3] > 125) {
+          const isHub = px >= splitX;
+          const colors = isHub ? pal.loginHub : pal.loginWize;
+          const cHex = colors[Math.floor((px + py) / 10) % colors.length];
+          pts.push({
+            tx: rect.left - pad + px,
+            ty: rect.top - pad + py,
+            rgb: hexToRgb(cHex),
+            size: step * 0.42,
+            alpha: 0.98,
+            kind: 'glyph',
+            shape: 'square',
+            amp: 0.28
+          });
+        }
+      }
+    }
+
+    // Shuffle for organic radial arrival
+    for (let i = pts.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = pts[i];
+      pts[i] = pts[j];
+      pts[j] = tmp;
+    }
+    return pts;
+  }
+
+  function buildLoginAmbientTargets(count) {
+    const pal = getPalettes().loginAmbient;
+    const dark = isDark();
+    const cx = width * 0.5;
+    const cy = height * 0.54;
+    const cabHalfW = Math.min(230, width * 0.34);
+    const cabHalfH = 195;
+    const pts = [];
+
+    for (let i = 0; i < count; i++) {
+      let x = Math.random() * width;
+      let y = Math.random() * height;
+      // Gently push ambient dots out of the pixel cabinet reading area
+      if (Math.abs(x - cx) < cabHalfW && Math.abs(y - cy) < cabHalfH) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+        const rx = cabHalfW + 34 + Math.random() * Math.max(80, width * 0.25);
+        const ry = cabHalfH + 28 + Math.random() * Math.max(60, height * 0.2);
+        x = Math.max(18, Math.min(width - 18, cx + Math.cos(angle) * rx));
+        y = Math.max(18, Math.min(height - 18, cy + Math.sin(angle) * ry));
+      }
+      const hex = pal[i % pal.length];
+      pts.push({
+        tx: x,
+        ty: y,
+        rgb: hexToRgb(hex),
+        size: 2.0 + (i % 4) * 0.65,
+        alpha: dark ? (0.34 + (i % 5) * 0.08) : (0.28 + (i % 5) * 0.07),
+        kind: 'ambient',
+        shape: (i % 3 === 0) ? 'square' : 'circle',
+        amp: 4.5 + (i % 5) * 2.2
+      });
+    }
+    return pts;
+  }
+
+  function buildWorkspaceTargets(viewName) {
+    const palettes = getPalettes().views;
+    const pal = palettes[viewName] || palettes.dashboard;
+    const dark = isDark();
+    const sidebarOffset = width >= 1024 ? 260 : 0;
+    const areaX = sidebarOffset + 24;
+    const areaW = Math.max(260, width - sidebarOffset - 48);
+    const areaY = 82;
+    const areaH = Math.max(260, height - 102);
+    const pts = [];
+    const baseAlpha = dark ? 0.52 : 0.44;
+
+    if (viewName === 'dashboard' || viewName === 'settings') {
+      // Ordered Diagonal Lattice (Chaosmos .scene.order homage)
+      const cols = width >= 1280 ? 15 : (width >= 768 ? 11 : 7);
+      const rows = height >= 760 ? 10 : 8;
+      const dx = areaW / Math.max(1, cols - 1);
+      const dy = areaH / Math.max(1, rows - 1);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const idx = (c + r) % pal.length;
+          pts.push({
+            tx: areaX + c * dx,
+            ty: areaY + r * dy,
+            rgb: hexToRgb(pal[idx]),
+            size: viewName === 'settings' ? 2.1 : (2.3 + ((c + r) % 3) * 0.55),
+            alpha: baseAlpha * (0.68 + ((c * 3 + r) % 4) * 0.11),
+            shape: viewName === 'settings' ? 'square' : 'circle',
+            amp: viewName === 'settings' ? 1.0 : 2.6,
+            laneSpeed: 0
+          });
+        }
+      }
+    } else if (viewName === 'connections') {
+      // Laminar Fiber Optical Streams (drifting horizontally)
+      const lanes = 8;
+      const perLane = width >= 1024 ? 19 : 12;
+      for (let l = 0; l < lanes; l++) {
+        const ly = areaY + (areaH / (lanes + 1)) * (l + 1);
+        const speed = (14 + (l % 4) * 7) * (l % 2 === 0 ? 1 : -0.65);
+        for (let i = 0; i < perLane; i++) {
+          pts.push({
+            tx: areaX + (areaW / perLane) * i + ((l % 2) * 18),
+            ty: ly + Math.sin(i * 0.7 + l) * 8,
+            rgb: hexToRgb(pal[(l + i) % pal.length]),
+            size: (i % 5 === 0) ? 3.5 : 2.2,
+            alpha: baseAlpha * ((i % 5 === 0) ? 1.15 : 0.74),
+            shape: 'circle',
+            amp: 1.8,
+            laneSpeed: speed
+          });
+        }
+      }
+    } else if (viewName === 'ipam') {
+      // Structured CIDR 4x4 Subnet Cluster Matrix
+      const blocksX = width >= 1024 ? 4 : 2;
+      const blocksY = 3;
+      const subCols = 4;
+      const subRows = 3;
+      const bw = areaW / blocksX;
+      const bh = areaH / blocksY;
+      for (let by = 0; by < blocksY; by++) {
+        for (let bx = 0; bx < blocksX; bx++) {
+          const colorHex = pal[(bx + by) % pal.length];
+          const ox = areaX + bx * bw + bw * 0.16;
+          const oy = areaY + by * bh + bh * 0.18;
+          const sx = (bw * 0.68) / Math.max(1, subCols - 1);
+          const sy = (bh * 0.64) / Math.max(1, subRows - 1);
+          for (let r = 0; r < subRows; r++) {
+            for (let c = 0; c < subCols; c++) {
+              pts.push({
+                tx: ox + c * sx,
+                ty: oy + r * sy,
+                rgb: hexToRgb(colorHex),
+                size: 2.6,
+                alpha: baseAlpha * 0.85,
+                shape: 'square',
+                amp: 1.4,
+                laneSpeed: 0
+              });
+            }
+          }
+        }
+      }
+    } else if (viewName === 'bundling' || viewName === 'quality') {
+      // Concentric Multi-Site / Diagnostic Radar Rings
+      const cx = areaX + areaW * 0.52;
+      const cy = areaY + areaH * 0.48;
+      const maxR = Math.min(areaW, areaH) * 0.48;
+      const ringsCfg = [
+        { r: maxR * 0.25, n: 22 },
+        { r: maxR * 0.52, n: 38 },
+        { r: maxR * 0.78, n: 50 },
+        { r: maxR * 1.02, n: 46 }
+      ];
+      ringsCfg.forEach((rc, rIdx) => {
+        for (let i = 0; i < rc.n; i++) {
+          const a = (i / rc.n) * Math.PI * 2 + rIdx * 0.25;
+          pts.push({
+            tx: cx + Math.cos(a) * rc.r,
+            ty: cy + Math.sin(a) * rc.r,
+            rgb: hexToRgb(pal[(rIdx + i) % pal.length]),
+            size: 2.2 + (rIdx === 0 ? 0.9 : 0.4),
+            alpha: baseAlpha * (0.95 - rIdx * 0.11),
+            shape: 'circle',
+            amp: 2.8,
+            laneSpeed: 0
+          });
+        }
+      });
+    } else if (viewName === 'reports') {
+      // Harmonic Analytical Strata Waves
+      const bands = 5;
+      const cols = width >= 1024 ? 30 : 18;
+      for (let b = 0; b < bands; b++) {
+        const yBase = areaY + (areaH / (bands + 1)) * (b + 1);
+        for (let c = 0; c < cols; c++) {
+          const frac = c / Math.max(1, cols - 1);
+          const waveY = Math.sin(frac * Math.PI * 2.5 + b * 0.9) * (areaH * 0.085);
+          pts.push({
+            tx: areaX + frac * areaW,
+            ty: yBase + waveY,
+            rgb: hexToRgb(pal[b % pal.length]),
+            size: 2.3 + (b % 2) * 0.5,
+            alpha: baseAlpha * 0.86,
+            shape: 'circle',
+            amp: 2.4,
+            laneSpeed: 0
+          });
+        }
+      }
+    } else {
+      // Customers: Organic Multi-Hub Constellations
+      const hubs = [
+        { x: areaX + areaW * 0.22, y: areaY + areaH * 0.30, n: 42 },
+        { x: areaX + areaW * 0.76, y: areaY + areaH * 0.28, n: 40 },
+        { x: areaX + areaW * 0.48, y: areaY + areaH * 0.72, n: 48 },
+        { x: areaX + areaW * 0.82, y: areaY + areaH * 0.78, n: 26 }
+      ];
+      hubs.forEach((hb, hIdx) => {
+        for (let i = 0; i < hb.n; i++) {
+          const golden = i * 2.39996;
+          const dist = Math.sqrt(i / hb.n) * Math.min(areaW, areaH) * 0.24;
+          pts.push({
+            tx: Math.max(areaX, Math.min(areaX + areaW, hb.x + Math.cos(golden) * dist)),
+            ty: Math.max(areaY, Math.min(areaY + areaH, hb.y + Math.sin(golden) * dist)),
+            rgb: hexToRgb(pal[(hIdx + i) % pal.length]),
+            size: 2.1 + (i % 4) * 0.55,
+            alpha: baseAlpha * (0.72 + (i % 3) * 0.14),
+            shape: 'circle',
+            amp: 3.4,
+            laneSpeed: 0
+          });
+        }
+      });
+    }
+    return pts;
+  }
+
+  function applyTargets(targets, opts) {
+    opts = opts || {};
+    const burst = opts.burst || 0;
+    const originX = opts.originX !== undefined ? opts.originX : width * 0.5;
+    const originY = opts.originY !== undefined ? opts.originY : height * 0.4;
+    const radialBurst = !!opts.radialBurst;
+
+    // Expand pool if needed
+    while (particles.length < targets.length) {
+      const t = targets[particles.length];
+      const angle = Math.random() * Math.PI * 2;
+      const dist = t.kind === 'glyph' ? (8 + Math.random() * 34) : (16 + Math.random() * 70);
+      const sx = (t.kind === 'glyph' ? t.tx : originX) + Math.cos(angle) * dist;
+      const sy = (t.kind === 'glyph' ? t.ty : originY) + Math.sin(angle) * dist;
+      particles.push(makeParticle(sx, sy, t.rgb, {
+        alpha: t.kind === 'glyph' ? 0.45 : 0,
+        tAlpha: t.alpha,
+        size: t.size,
+        tSize: t.size,
+        kind: t.kind || 'ambient',
+        shape: t.shape || 'circle'
+      }));
+    }
+
+    // Assign active targets
+    for (let i = 0; i < targets.length; i++) {
+      const p = particles[i];
+      const t = targets[i];
+      p.tx = t.tx;
+      p.ty = t.ty;
+      p.tr = t.rgb[0];
+      p.tg = t.rgb[1];
+      p.tb = t.rgb[2];
+      p.tAlpha = t.alpha;
+      p.tSize = t.size;
+      p.kind = t.kind || 'ambient';
+      p.shape = t.shape || 'circle';
+      p.amp = t.amp !== undefined ? t.amp : (p.kind === 'glyph' ? 0.28 : 2.8);
+      p.laneSpeed = t.laneSpeed || 0;
+      p.stiffness = p.kind === 'glyph' ? 124 : 36;
+      p.damping = p.kind === 'glyph' ? 14.5 : 8.5;
+      p.retiring = false;
+
+      if (burst > 0) {
+        if (radialBurst) {
+          const dx = p.x - originX;
+          const dy = p.y - originY;
+          const d = Math.hypot(dx, dy) || 1;
+          const mag = burst * (0.45 + Math.random() * 0.75);
+          p.vx += (dx / d) * mag + (Math.random() - 0.5) * burst * 0.45;
+          p.vy += (dy / d) * mag + (Math.random() - 0.5) * burst * 0.45;
+        } else {
+          const a = Math.random() * Math.PI * 2;
+          const mag = burst * (0.35 + Math.random() * 0.65);
+          p.vx += Math.cos(a) * mag;
+          p.vy += Math.sin(a) * mag;
+        }
+      }
+    }
+
+    // Excess particles disperse outward & fade gracefully instead of popping off
+    for (let i = targets.length; i < particles.length; i++) {
+      const p = particles[i];
+      const dx = p.x - originX;
+      const dy = p.y - originY;
+      const d = Math.hypot(dx, dy) || 1;
+      const angle = d > 4 ? Math.atan2(dy, dx) : Math.random() * Math.PI * 2;
+      const spread = Math.max(width, height) * (0.32 + Math.random() * 0.35);
+      p.tx = originX + Math.cos(angle) * spread;
+      p.ty = originY + Math.sin(angle) * spread;
+      p.tAlpha = 0;
+      p.tSize = 1.0;
+      p.stiffness = 18;
+      p.damping = 5.5;
+      p.retiring = true;
+      if (burst > 0) {
+        p.vx += Math.cos(angle) * burst * (0.6 + Math.random() * 0.7);
+        p.vy += Math.sin(angle) * burst * (0.6 + Math.random() * 0.7);
+      }
+    }
+  }
+
+  function rebuildLoginFormation(burst) {
+    if (!enabled) {
+      setWordmarkTransparent(false);
+      return;
+    }
+    const wordTargets = sampleLoginWordmarkTargets();
+    const ambientCount = width >= 1024 ? 128 : (width >= 640 ? 86 : 56);
+    const ambientTargets = buildLoginAmbientTargets(ambientCount);
+    const allTargets = wordTargets.concat(ambientTargets);
+    setWordmarkTransparent(wordTargets.length > 0);
+    const wordEl = document.getElementById('loginKineticWord');
+    const r = wordEl ? wordEl.getBoundingClientRect() : { left: width * 0.5, top: height * 0.25, width: 0, height: 0 };
+    applyTargets(allTargets, {
+      burst: burst !== undefined ? burst : 280,
+      originX: r.left + r.width / 2,
+      originY: r.top + r.height / 2,
+      radialBurst: true
+    });
+  }
+
+  function rebuildWorkspaceFormation(viewName, burst, isLoginDispersion) {
+    setWordmarkTransparent(false);
+    if (!enabled) return;
+    const targets = buildWorkspaceTargets(viewName || currentView);
+    const originX = isLoginDispersion ? width * 0.5 : (width >= 1024 ? 260 + (width - 260) * 0.5 : width * 0.5);
+    const originY = isLoginDispersion ? height * 0.26 : height * 0.45;
+    applyTargets(targets, {
+      burst: burst !== undefined ? burst : 110,
+      originX: originX,
+      originY: originY,
+      radialBurst: !!isLoginDispersion
+    });
+    if (isLoginDispersion) {
+      rings.push({
+        x: originX,
+        y: originY,
+        r: 14,
+        maxR: Math.max(width, height) * 0.78,
+        speed: 620,
+        color: isDark() ? '#FF5D34' : '#F04E23',
+        alphaPeak: 0.34,
+        cascaded: false
+      });
+    }
+  }
+
+  function triggerImpulseAt(cx, cy, forceType) {
+    if (!enabled) return;
+    const fxTypes = ['bang', 'ring', 'orbit', 'tilt'];
+    const fx = forceType || (mode === 'login' ? fxTypes[clickFxCycle++ % fxTypes.length] : 'ring');
+    const brandCol = isDark() ? '#FF5D34' : '#F04E23';
+
+    if (fx === 'bang') {
+      const radius = mode === 'login' ? 380 : 280;
+      const strength = mode === 'login' ? 980 : 420;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d < radius) {
+          const f = (1 - d / radius) * strength;
+          p.vx += (dx / d) * f;
+          p.vy += (dy / d) * f;
+        }
+      }
+      rings.push({ x: cx, y: cy, r: 8, maxR: radius * 0.85, speed: 520, color: brandCol, alphaPeak: 0.28, cascaded: true });
+    } else if (fx === 'ring') {
+      rings.push({
+        x: cx,
+        y: cy,
+        r: 6,
+        maxR: mode === 'login' ? Math.min(width, height) * 0.62 : 310,
+        speed: mode === 'login' ? 430 : 340,
+        color: brandCol,
+        alphaPeak: mode === 'login' ? 0.36 : 0.20,
+        cascaded: mode !== 'login'
+      });
+    } else if (fx === 'orbit') {
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const dx = p.x - cx;
+        const dy = p.y - cy;
+        const d = Math.hypot(dx, dy) || 1;
+        if (d < 460) {
+          const swirl = Math.min(680, 44000 / (d + 55));
+          p.vx += (-dy / d) * swirl;
+          p.vy += (dx / d) * swirl;
+        }
+      }
+    } else if (fx === 'tilt') {
+      const dir = cx < width * 0.5 ? -1 : 1;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        p.vx += dir * (340 + Math.random() * 240);
+        p.vy += (Math.random() - 0.35) * 200;
+      }
+    }
+  }
+
+  function resize() {
+    if (!canvas || !ctx) return;
+    width = Math.max(320, window.innerWidth || 1280);
+    height = Math.max(320, window.innerHeight || 720);
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.width = Math.floor(width * dpr);
+    canvas.height = Math.floor(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    if (!enabled) return;
+    if (mode === 'login') rebuildLoginFormation(60);
+    else rebuildWorkspaceFormation(currentView, 40, false);
+  }
+
+  function syncLoginAnchorIfMoved() {
+    if (!enabled || mode !== 'login') return;
+    const wordEl = document.getElementById('loginKineticWord');
+    if (!wordEl) return;
+    const rect = wordEl.getBoundingClientRect();
+    if (rect.width < 30 || rect.height < 10) return;
+    if (!lastWordRect) {
+      rebuildLoginFormation(0);
+      return;
+    }
+    const dw = Math.abs(rect.width - lastWordRect.width);
+    const dh = Math.abs(rect.height - lastWordRect.height);
+    if (dw > 2 || dh > 2) {
+      rebuildLoginFormation(0);
+      return;
+    }
+    const dx = rect.left - lastWordRect.left;
+    const dy = rect.top - lastWordRect.top;
+    if (Math.abs(dx) > 0.75 || Math.abs(dy) > 0.75) {
+      for (let i = 0; i < particles.length; i++) {
+        if (particles[i].kind === 'glyph') {
+          particles[i].tx += dx;
+          particles[i].ty += dy;
+        }
+      }
+      lastWordRect = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+    }
+  }
+
+  function step(now) {
+    if (!enabled || document.hidden) {
+      rafId = 0;
+      return;
+    }
+    if (mode === 'login' && (++anchorCheckCounter % 6 === 0)) {
+      syncLoginAnchorIfMoved();
+    }
+    const dt = Math.min(0.036, Math.max(0.004, (now - lastTime) / 1000));
+    lastTime = now;
+    const tSec = now / 1000;
+    const dark = isDark();
+
+    // Update damped scroll inertia spring (workspace parallax)
+    const scrollAcc = (-scrollOffsetY) * 42 - scrollVelY * 9;
+    scrollVelY += scrollAcc * dt;
+    scrollOffsetY += scrollVelY * dt;
+    if (Math.abs(scrollOffsetY) < 0.05 && Math.abs(scrollVelY) < 0.05) {
+      scrollOffsetY = 0;
+      scrollVelY = 0;
+    }
+
+    ctx.clearRect(0, 0, width, height);
+
+    // Expanding concentric ripple rings
+    for (let rIdx = rings.length - 1; rIdx >= 0; rIdx--) {
+      const rg = rings[rIdx];
+      rg.r += rg.speed * dt;
+      if (!rg.cascaded && rg.r > 88 && rings.length < 4) {
+        rg.cascaded = true;
+        const pal = getPalettes().loginAmbient;
+        rings.push({
+          x: rg.x + (Math.random() - 0.5) * 90,
+          y: rg.y + (Math.random() - 0.5) * 70,
+          r: 6,
+          maxR: rg.maxR * 0.68,
+          speed: 360,
+          color: pal[Math.floor(Math.random() * pal.length)],
+          alphaPeak: rg.alphaPeak * 0.85,
+          cascaded: true
+        });
+      }
+      const prog = Math.min(1, rg.r / rg.maxR);
+      const a = Math.max(0, (1 - prog) * rg.alphaPeak);
+      if (a > 0.005) {
+        ctx.beginPath();
+        ctx.arc(rg.x, rg.y, rg.r, 0, Math.PI * 2);
+        ctx.strokeStyle = rg.color;
+        ctx.globalAlpha = a;
+        ctx.lineWidth = mode === 'login' ? 2 : 1.5;
+        ctx.stroke();
+      }
+      // Wavefront push on particles
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        const dx = p.x - rg.x;
+        const dy = p.y - rg.y;
+        const d = Math.hypot(dx, dy) || 1;
+        const band = 22;
+        if (Math.abs(d - rg.r) < band) {
+          const push = (1 - Math.abs(d - rg.r) / band) * (mode === 'login' ? 3200 : 1400) * dt;
+          p.vx += (dx / d) * push;
+          p.vy += (dy / d) * push;
+        }
+      }
+      if (rg.r >= rg.maxR) rings.splice(rIdx, 1);
+    }
+
+    const repRadius = mode === 'login' ? 92 : 98;
+    const repStrength = mode === 'login' ? 2500 : 1350;
+    const cursorNear = [];
+    const nearLimit = mode === 'login' ? 132 : 120;
+    const errorActive = now < errorFlashUntil;
+    const sidebarLimit = width >= 1024 ? 260 : 0;
+
+    // Update & render particles
+    let writeIdx = 0;
+    for (let i = 0; i < particles.length; i++) {
+      const p = particles[i];
+
+      // Laminar stream wrap for Connections view
+      if (mode === 'workspace' && p.laneSpeed) {
+        p.tx += p.laneSpeed * dt;
+        const minX = sidebarLimit + 14;
+        const maxX = width - 14;
+        if (p.tx > maxX) {
+          p.tx = minX;
+          p.x = minX;
+        } else if (p.tx < minX) {
+          p.tx = maxX;
+          p.x = maxX;
+        }
+      }
+
+      const idleX = Math.cos(tSec * 0.72 + p.phase) * p.amp;
+      const idleY = Math.sin(tSec * 0.65 + p.phase) * p.amp + (mode === 'workspace' ? scrollOffsetY : 0);
+
+      const ax = (p.tx + idleX - p.x) * p.stiffness - p.vx * p.damping;
+      const ay = (p.ty + idleY - p.y) * p.stiffness - p.vy * p.damping;
+      p.vx += ax * dt;
+      p.vy += ay * dt;
+
+      if (pointer.active) {
+        const dx = p.x - pointer.x;
+        const dy = p.y - pointer.y;
+        const dist = Math.hypot(dx, dy);
+        if (dist > 0.1 && dist < repRadius) {
+          const f = (1 - dist / repRadius) * repStrength * dt;
+          p.vx += (dx / dist) * f;
+          p.vy += (dy / dist) * f;
+        }
+        if (p.kind !== 'glyph' && dist < nearLimit && cursorNear.length < 7 && p.alpha > 0.08) {
+          cursorNear.push({ x: p.x, y: p.y, d: dist, r: p.r, g: p.g, b: p.b });
+        }
+      }
+
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      const lerpColor = Math.min(1, dt * 6.5);
+      const goalR = (errorActive && p.kind === 'glyph') ? 244 : p.tr;
+      const goalG = (errorActive && p.kind === 'glyph') ? 63 : p.tg;
+      const goalB = (errorActive && p.kind === 'glyph') ? 94 : p.tb;
+      p.r += (goalR - p.r) * lerpColor;
+      p.g += (goalG - p.g) * lerpColor;
+      p.b += (goalB - p.b) * lerpColor;
+
+      const lerpAlpha = Math.min(1, dt * (p.retiring ? 3.2 : 5.0));
+      p.alpha += (p.tAlpha - p.alpha) * lerpAlpha;
+      p.size += (p.tSize - p.size) * Math.min(1, dt * 5.0);
+
+      // Prune fully faded retired particles after Login -> Workspace dispersion
+      if (p.retiring && p.alpha < 0.012) {
+        continue;
+      }
+      particles[writeIdx++] = p;
+
+      if (p.alpha <= 0.01) continue;
+      ctx.globalAlpha = p.alpha;
+      ctx.fillStyle = `rgb(${Math.round(p.r)},${Math.round(p.g)},${Math.round(p.b)})`;
+      if (p.shape === 'square') {
+        const s = p.size * 1.78;
+        ctx.fillRect(p.x - s * 0.5, p.y - s * 0.5, s, s);
+      } else {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    particles.length = writeIdx;
+
+    // Localized optical mesh filaments around cursor (O(1) <= 7 nearest dots)
+    if (pointer.active && cursorNear.length >= 2) {
+      ctx.lineWidth = 0.85;
+      const lineBase = mode === 'login' ? (dark ? 0.22 : 0.16) : (dark ? 0.15 : 0.11);
+      for (let i = 0; i < cursorNear.length; i++) {
+        const a = cursorNear[i];
+        // Faint tether to nearby sibling nodes
+        for (let j = i + 1; j < cursorNear.length; j++) {
+          const b = cursorNear[j];
+          const d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d < 130) {
+            ctx.globalAlpha = (1 - d / 130) * lineBase;
+            ctx.strokeStyle = dark ? 'rgba(255, 118, 82, 1)' : 'rgba(240, 78, 35, 1)';
+            ctx.beginPath();
+            ctx.moveTo(a.x, a.y);
+            ctx.lineTo(b.x, b.y);
+            ctx.stroke();
+          }
+        }
+      }
+    }
+
+    ctx.globalAlpha = 1;
+    rafId = requestAnimationFrame(step);
+  }
+
+  function startLoop() {
+    if (!enabled || !canvas || rafId) return;
+    lastTime = performance.now();
+    rafId = requestAnimationFrame(step);
+  }
+
+  function stopLoop() {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (ctx) ctx.clearRect(0, 0, width, height);
+  }
+
+  function init() {
+    if (initialized) return;
+    canvas = document.getElementById('wizehubKineticCanvas');
+    if (!canvas || !canvas.getContext) return;
+    ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    initialized = true;
+    enabled = isKineticMotionEnabled();
+    syncMotionToggleButtons();
+    canvas.classList.toggle('kinetic-hidden', !enabled);
+
+    const authEl = document.getElementById('authScreen');
+    mode = (authEl && !authEl.classList.contains('shell-hidden')) ? 'login' : 'workspace';
+    resize();
+
+    if (enabled) {
+      if (mode === 'login') rebuildLoginFormation(340);
+      else rebuildWorkspaceFormation(currentView, 120, false);
+      startLoop();
+    }
+
+    // Re-sample once Press Start 2P webfont finishes loading so pixel glyphs align sharply
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => {
+        if (enabled && mode === 'login') {
+          rebuildLoginFormation(40);
+        }
+      }).catch(() => {});
+    }
+
+    window.addEventListener('pointermove', e => {
+      pointer.x = e.clientX;
+      pointer.y = e.clientY;
+      pointer.active = true;
+    }, { passive: true });
+
+    window.addEventListener('pointerleave', () => {
+      pointer.active = false;
+    });
+
+    window.addEventListener('pointerdown', e => {
+      if (!enabled) return;
+      const target = e.target;
+      if (target && target.closest) {
+        // Ignore clicks on interactive controls, forms, modals, or workspace tables/cards
+        if (target.closest('button, a, input, select, textarea, label, .modal-panel, .notification-panel')) return;
+        if (mode === 'login' && target.closest('.pixel-cabinet')) return;
+        if (mode === 'workspace' && target.closest('.card, .sidebar, .topbar-bar, table')) return;
+      }
+      triggerImpulseAt(e.clientX, e.clientY);
+    }, { passive: true });
+
+    // Keystroke gentle kinetic wave on Login / Bootstrap fields
+    document.addEventListener('input', e => {
+      if (!enabled || mode !== 'login') return;
+      const id = e.target && e.target.id;
+      if (!id || (!id.startsWith('login') && !id.startsWith('boot'))) return;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        if (p.kind === 'glyph') {
+          p.vy -= 55 + Math.sin(p.x * 0.05) * 45;
+        }
+      }
+    });
+
+    // Scroll-velocity damped spring parallax in Workspace
+    lastScrollY = window.scrollY || 0;
+    window.addEventListener('scroll', () => {
+      if (!enabled || mode !== 'workspace') return;
+      const cur = window.scrollY || 0;
+      const delta = Math.max(-90, Math.min(90, cur - lastScrollY));
+      lastScrollY = cur;
+      scrollVelY -= delta * 2.2;
+    }, { passive: true });
+
+    window.addEventListener('resize', () => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(resize, 140);
+    }, { passive: true });
+
+    // Observe login card height shifts (checking -> login -> bootstrap -> error alert) so wordmark never drifts
+    if (typeof ResizeObserver !== 'undefined') {
+      const authFg = document.querySelector('#authScreen .auth-portal-foreground');
+      if (authFg) {
+        const ro = new ResizeObserver(() => {
+          if (enabled && mode === 'login') syncLoginAnchorIfMoved();
+        });
+        ro.observe(authFg);
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      } else if (enabled) {
+        startLoop();
+      }
+    });
+  }
+
+  return {
+    init,
+    setEnabled(next) {
+      enabled = !!next;
+      if (!canvas) return;
+      canvas.classList.toggle('kinetic-hidden', !enabled);
+      if (enabled) {
+        resize();
+        if (mode === 'login') rebuildLoginFormation(130);
+        else rebuildWorkspaceFormation(currentView, 90, false);
+        startLoop();
+      } else {
+        setWordmarkTransparent(false);
+        stopLoop();
+      }
+    },
+    reanchorLogin() {
+      if (!initialized || !enabled || mode !== 'login') return;
+      requestAnimationFrame(() => syncLoginAnchorIfMoved());
+    },
+    enterLogin() {
+      mode = 'login';
+      if (!initialized) init();
+      if (!enabled) {
+        setWordmarkTransparent(false);
+        return;
+      }
+      requestAnimationFrame(() => {
+        rebuildLoginFormation(260);
+        startLoop();
+      });
+    },
+    enterWorkspace(viewName, withDispersion) {
+      mode = 'workspace';
+      currentView = viewName || 'dashboard';
+      if (!initialized) init();
+      if (!enabled) {
+        setWordmarkTransparent(false);
+        return;
+      }
+      rebuildWorkspaceFormation(currentView, withDispersion ? 560 : 100, !!withDispersion);
+      startLoop();
+    },
+    setWorkspaceView(viewName) {
+      currentView = viewName || 'dashboard';
+      if (mode !== 'workspace' || !enabled) return;
+      rebuildWorkspaceFormation(currentView, 115, false);
+    },
+    syncTheme() {
+      if (!initialized || !enabled) return;
+      if (mode === 'login') rebuildLoginFormation(0);
+      else rebuildWorkspaceFormation(currentView, 35, false);
+    },
+    pulseError() {
+      if (!enabled || mode !== 'login') return;
+      errorFlashUntil = performance.now() + 420;
+      for (let i = 0; i < particles.length; i++) {
+        const p = particles[i];
+        if (p.kind === 'glyph') {
+          p.vx += (Math.random() - 0.5) * 620;
+          p.vy += (Math.random() - 0.5) * 280;
+        }
+      }
+    }
+  };
+})();
+
 document.addEventListener('DOMContentLoaded', () => {
   syncThemeToggleButtons(getCurrentTheme());
+  syncMotionToggleButtons();
   applyBrandLogos();
   applyVectorIcons();
+  WizeHubKineticField.init();
   initAuth();
 });
 syncThemeToggleButtons(getCurrentTheme());
+syncMotionToggleButtons();
 applyBrandLogos();
 applyVectorIcons();
 </script>
