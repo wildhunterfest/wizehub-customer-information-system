@@ -983,6 +983,36 @@ async function run() {
             const restLogs = await httpRequest(`${baseUrl}/api/v1/ipam/audit-logs?q=WO-REST-01`, 'GET', null, bearerHdr);
             assert.strictEqual(restLogs.status, 200);
             assert.ok(JSON.parse(restLogs.body).result.logs.length >= 1, 'REST audit logs must return WO-REST-01 split entry');
+
+            // 9d. REST API v1 Slash Analytics, Free Availability Matrix & 1-Click Multi-Slash Provisioner
+            const restSlash = await httpRequest(`${baseUrl}/api/v1/ipam/slash-analytics?ownerEntity=CIFO`, 'GET', null, bearerHdr);
+            assert.strictEqual(restSlash.status, 200);
+            const restSlashJson = JSON.parse(restSlash.body).result;
+            assert.strictEqual(restSlashJson.bySlash.length, 9, 'Slash analytics must cover all 9 sizes (/24../32)');
+
+            const restAvail = await httpRequest(`${baseUrl}/api/v1/ipam/availability?ownerEntity=CIFO&regionCode=BDG&prefixLen=30&quantity=2`, 'GET', null, bearerHdr);
+            assert.strictEqual(restAvail.status, 200);
+            const restAvailJson = JSON.parse(restAvail.body).result;
+            assert.strictEqual(restAvailJson.matrix.length, 9);
+            assert.ok(restAvailJson.candidates.length >= 2);
+
+            const restProv = await httpRequest(`${baseUrl}/api/v1/ipam/provision`, 'POST', {
+              prefixLen: 30, quantity: 2, ownerEntity: 'CIFO', regionCode: 'BDG',
+              customerId: ipCust.customerId, status: 'Active', ticketNo: 'WO-REST-PROV', snippetVendor: 'mikrotik'
+            }, bearerHdr);
+            assert.strictEqual(restProv.status, 201);
+            const restProvJson = JSON.parse(restProv.body).result;
+            assert.strictEqual(restProvJson.count, 2);
+            assert.ok(restProvJson.cliSnippet.includes('/ip address add'));
+
+            const restProvDup = await httpRequest(`${baseUrl}/api/v1/ipam/provision`, 'POST', {
+              prefixLen: 30, cidrs: [restProvJson.provisioned[0].cidr], ownerEntity: 'CIFO'
+            }, bearerHdr);
+            assert.strictEqual(restProvDup.status, 409, 'Re-provisioning occupied CIDR via REST must return 409 Conflict');
+
+            const restCons = await httpRequest(`${baseUrl}/api/v1/ipam/consolidate-clusters`, 'POST', {}, bearerHdr);
+            assert.strictEqual(restCons.status, 200);
+            assert.strictEqual(JSON.parse(restCons.body).ok, true);
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }

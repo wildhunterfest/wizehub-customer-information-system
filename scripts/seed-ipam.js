@@ -11,13 +11,15 @@ function parseCliArgs(argv) {
     dryRun: false,
     reconcileOnly: false,
     syncCis: false,
-    normalizeEntities: false
+    normalizeEntities: false,
+    consolidateClusters: false
   };
   for (const arg of args) {
     if (arg === '--dry-run') opts.dryRun = true;
     else if (arg === '--reconcile-only') opts.reconcileOnly = true;
     else if (arg === '--sync-cis') opts.syncCis = true;
     else if (arg === '--normalize-entities') opts.normalizeEntities = true;
+    else if (arg === '--consolidate-clusters') opts.consolidateClusters = true;
     else if (!arg.startsWith('--') && !opts.filePath) opts.filePath = arg;
   }
   return opts;
@@ -65,7 +67,8 @@ async function seedIpamWithRuntime(runtime, opts = {}) {
     importResult: null,
     reconcileResult: null,
     syncCisResult: null,
-    normalizeResult: null
+    normalizeResult: null,
+    consolidateResult: null
   };
 
   try {
@@ -94,6 +97,10 @@ async function seedIpamWithRuntime(runtime, opts = {}) {
       summary.normalizeResult = await runtime.callRpc('apiNormalizeIpamEntities', [token, { createAggregates: true }]);
     }
 
+    if (opts.consolidateClusters && !opts.dryRun) {
+      summary.consolidateResult = await runtime.callRpc('apiConsolidateIpamHostClusters', [token, {}]);
+    }
+
     return summary;
   } finally {
     try {
@@ -107,11 +114,11 @@ async function seedIpamWithRuntime(runtime, opts = {}) {
 
 async function main() {
   const opts = parseCliArgs(process.argv);
-  if (!opts.filePath && !opts.reconcileOnly && !opts.syncCis && !opts.normalizeEntities) {
+  if (!opts.filePath && !opts.reconcileOnly && !opts.syncCis && !opts.normalizeEntities && !opts.consolidateClusters) {
     console.log('Penggunaan:');
-    console.log('  node scripts/seed-ipam.js <path-ke-file.xlsx-atau-.csv> [--dry-run] [--sync-cis] [--normalize-entities]');
-    console.log('  node scripts/seed-ipam.js --reconcile-only [--sync-cis] [--normalize-entities]');
-    console.log('  node scripts/seed-ipam.js --normalize-entities');
+    console.log('  node scripts/seed-ipam.js <path-ke-file.xlsx-atau-.csv> [--dry-run] [--sync-cis] [--normalize-entities] [--consolidate-clusters]');
+    console.log('  node scripts/seed-ipam.js --reconcile-only [--sync-cis] [--normalize-entities] [--consolidate-clusters]');
+    console.log('  node scripts/seed-ipam.js --normalize-entities --consolidate-clusters');
     process.exit(1);
   }
 
@@ -160,6 +167,9 @@ async function main() {
     }
     if (out.normalizeResult) {
       console.log(`[ipam:seed] Normalisasi Multi-Entity: ${out.normalizeResult.message}`);
+    }
+    if (out.consolidateResult) {
+      console.log(`[ipam:seed] Klasifikasi Cluster Host: ${out.consolidateResult.message}`);
     }
 
     if (!opts.dryRun) {

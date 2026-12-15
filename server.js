@@ -272,6 +272,40 @@ function createApp(runtime, pool, opts = {}) {
     runtime.callRpc('apiNormalizeIpamEntities', [token, req.body || { createAggregates: true }])
   ));
 
+  app.get('/api/v1/ipam/slash-analytics', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGetIpamSlashAnalytics', [token, {
+      ownerEntity: req.query.ownerEntity || req.query.entity || '',
+      includeCrossEntity: req.query.includeCrossEntity === 'true' || req.query.includeCrossEntity === '1',
+      regionCode: req.query.regionCode || req.query.region || '',
+      vrf: req.query.vrf || '',
+      dcId: req.query.dcId || '',
+      prefixLen: req.query.prefixLen || req.query.slash || '',
+      source: req.query.source || '',
+      search: req.query.search || req.query.q || ''
+    }])
+  ));
+
+  app.post('/api/v1/ipam/consolidate-clusters', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiConsolidateIpamHostClusters', [token, req.body || {}])
+  ));
+
+  app.get('/api/v1/ipam/availability', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiGetIpamFreeAvailability', [token, {
+      ownerEntity: req.query.ownerEntity || req.query.entity || '',
+      regionCode: req.query.regionCode || req.query.region || '',
+      dcId: req.query.dcId || '',
+      vrf: req.query.vrf || '',
+      prefixLen: parseInt(req.query.prefixLen || req.query.slash || '29', 10),
+      quantity: parseInt(req.query.quantity || '1', 10),
+      candidateLimit: parseInt(req.query.limit || '12', 10),
+      strategy: req.query.strategy || 'best-fit'
+    }])
+  ));
+
+  app.post('/api/v1/ipam/provision', (req, res) => withIpamRestAuth(req, res, token =>
+    runtime.callRpc('apiProvisionFreeIpBlocks', [token, req.body || {}]), 201
+  ));
+
   app.post('/api/rpc', async (req, res) => {
     const fn = req.body && req.body.fn;
     const args = req.body && Array.isArray(req.body.args) ? req.body.args : [];
