@@ -462,6 +462,7 @@ function apiUpdateCustomer(sessionToken, customerId, data) {
     }
 
     var prevType = clean_(customer.CUSTOMER_TYPE);
+    var prevStatus = clean_(customer.CUSTOMER_STATUS);
     var nextType = data.customerType !== undefined ? clean_(data.customerType) : prevType;
 
     // Confirm changing from Local Loop to another type if interconnections exist (never deletes history).
@@ -488,6 +489,7 @@ function apiUpdateCustomer(sessionToken, customerId, data) {
       companyName: "COMPANY_NAME",
       category: "CUSTOMER_CATEGORY",
       status: "CUSTOMER_STATUS",
+      customerStatus: "CUSTOMER_STATUS",
       contactPerson: "CONTACT_PERSON",
       phone: "PHONE",
       alternativePhone: "ALTERNATIVE_PHONE",
@@ -585,14 +587,25 @@ function apiUpdateCustomer(sessionToken, customerId, data) {
       validationRes = validateCustomer_(customerId);
     }
 
+    var ipamQuarantineRes = null;
+    var nextStatus = clean_(customer.CUSTOMER_STATUS);
+    if (nextStatus && nextStatus.toLowerCase() !== prevStatus.toLowerCase() &&
+        typeof autoQuarantineCustomerIpam_ === "function" &&
+        typeof IPAM_INACTIVE_CUST_STATUS_RE_ !== "undefined" &&
+        IPAM_INACTIVE_CUST_STATUS_RE_.test(nextStatus)) {
+      ipamQuarantineRes = autoQuarantineCustomerIpam_(customerId, nextStatus, auth.actor, clean_(data.ticketNo));
+    }
+
     logAction_(auth.actor, "UPDATE", "CUSTOMER", customerId,
-      "Memperbarui pelanggan " + customer.CUSTOMER_NAME + (prevType !== nextType ? " (Tipe: " + prevType + " -> " + nextType + ")" : ""));
+      "Memperbarui pelanggan " + customer.CUSTOMER_NAME + (prevType !== nextType ? " (Tipe: " + prevType + " -> " + nextType + ")" : "") +
+      (ipamQuarantineRes && ipamQuarantineRes.totalQuarantined ? " · Auto-Quarantine " + ipamQuarantineRes.totalQuarantined + " IP/Subnet" : ""));
 
     return {
       success: true,
       customerId: customerId,
       completenessStatus: validationRes ? validationRes.status : customer.COMPLETENESS_STATUS,
-      message: "Data pelanggan berhasil diperbarui."
+      ipamQuarantined: ipamQuarantineRes ? ipamQuarantineRes.totalQuarantined : 0,
+      message: "Data pelanggan berhasil diperbarui." + (ipamQuarantineRes && ipamQuarantineRes.totalQuarantined ? (" (" + ipamQuarantineRes.totalQuarantined + " IP/Subnet masuk Quarantine otomatis)") : "")
     };
   });
 }
@@ -609,8 +622,18 @@ function apiDeleteCustomer(sessionToken, customerId) {
     customer.DELETED_BY = auth.actor;
     writeObject_(DB.CUSTOMERS, customer._row, customer);
 
-    logAction_(auth.actor, "ARCHIVE", "CUSTOMER", customerId, "Mengarsipkan pelanggan " + customer.CUSTOMER_NAME);
-    return { success: true, message: "Pelanggan berhasil diarsipkan." };
+    var ipamQuarantineRes = typeof autoQuarantineCustomerIpam_ === "function"
+      ? autoQuarantineCustomerIpam_(customerId, "Archived", auth.actor, "")
+      : null;
+
+    logAction_(auth.actor, "ARCHIVE", "CUSTOMER", customerId,
+      "Mengarsipkan pelanggan " + customer.CUSTOMER_NAME +
+      (ipamQuarantineRes && ipamQuarantineRes.totalQuarantined ? " · Auto-Quarantine " + ipamQuarantineRes.totalQuarantined + " IP/Subnet" : ""));
+    return {
+      success: true,
+      ipamQuarantined: ipamQuarantineRes ? ipamQuarantineRes.totalQuarantined : 0,
+      message: "Pelanggan berhasil diarsipkan."
+    };
   });
 }
 

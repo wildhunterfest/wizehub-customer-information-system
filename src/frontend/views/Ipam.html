@@ -1,13 +1,16 @@
 <section id="view-ipam" class="view-section hidden">
   <!-- HEADER -->
-  <div class="flex flex-col xl:flex-row xl:items-end justify-between gap-4 mb-5">
+  <div class="flex flex-col xl:flex-row xl:items-end justify-between gap-4 mb-4">
     <div class="min-w-0">
-      <div class="eyebrow mb-1.5">Layer 3 Network &amp; Client Reconciliation</div>
+      <div class="eyebrow mb-1.5">Layer 3 Multi-Entity IPAM &middot; CIS Integrated</div>
       <h1 class="page-title">IP Address Management (IPAM)</h1>
-      <p class="text-[12px] text-slate-500 mt-1">Kelola hierarki prefix IPv4/IPv6, visual IP grid, cari blok kosong (<code>/30</code>, <code>/29</code>, <code>/28</code>), integrasi &amp; rekonsiliasi nama client database IP dengan Master Pelanggan CIS, serta audit Zombie IP.</p>
+      <p class="text-[12px] text-slate-500 mt-1">Kelola hierarki CIDR multi-entitas (<code>CIFO</code>, <code>SIMAYA</code>, <code>FORTIVA</code>, <code>Infra</code>), Split/Merge anti-overlap, Smart Find Best-Fit, Auto-Quarantine 14 hari saat pelanggan terminate, dan CLI snippet multi-vendor.</p>
     </div>
-    <div class="flex flex-wrap xl:flex-nowrap items-center gap-2 shrink-0">
-      <button id="btnIpamAddSubnet" class="btn-primary permission-ipam-manage" onclick="openIpamSubnetModal()">
+    <div class="flex flex-wrap items-center gap-2 shrink-0">
+      <button id="btnIpamSmartFind" class="btn-primary" onclick="openIpamSmartFindModal()">
+        <span class="ui-ico ui-ico-sm" data-ui-icon="compass"></span><span>Smart Find Blok</span>
+      </button>
+      <button id="btnIpamAddSubnet" class="btn-secondary permission-ipam-manage" onclick="openIpamSubnetModal()">
         <span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Tambah Subnet</span>
       </button>
       <button id="btnIpamAddAddr" class="btn-secondary permission-ipam-manage" onclick="openIpamAddressModal()">
@@ -22,40 +25,104 @@
     </div>
   </div>
 
-  <!-- INSTANT REVERSE IP LOOKUP BAR -->
-  <div class="card p-4 mb-5 bg-gradient-to-r from-indigo-50/70 via-white to-emerald-50/40 border-indigo-200">
-    <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+  <!-- MULTI-ENTITY WORKSPACE BAR (PRD US-101 & US-102) -->
+  <div class="ipam-entity-bar">
+    <div class="ipam-entity-tabs" role="tablist" aria-label="Workspace Entitas IPAM">
+      <button id="ipamEntTab-ALL" type="button" class="ipam-entity-tab active" onclick="selectIpamEntity('ALL')">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="layers"></span>
+        <span>Semua Entitas</span>
+        <span id="ipamEntCount-ALL" class="ent-pill">0 /24</span>
+      </button>
+      <button id="ipamEntTab-CIFO" type="button" class="ipam-entity-tab" onclick="selectIpamEntity('CIFO')">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="building"></span>
+        <span>CIFO</span>
+        <span id="ipamEntCount-CIFO" class="ent-pill">0 /24</span>
+      </button>
+      <button id="ipamEntTab-SIMAYA" type="button" class="ipam-entity-tab" onclick="selectIpamEntity('SIMAYA')">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="building"></span>
+        <span>SIMAYA</span>
+        <span id="ipamEntCount-SIMAYA" class="ent-pill">0 /24</span>
+      </button>
+      <button id="ipamEntTab-FORTIVA" type="button" class="ipam-entity-tab" onclick="selectIpamEntity('FORTIVA')">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="building"></span>
+        <span>FORTIVA</span>
+        <span id="ipamEntCount-FORTIVA" class="ent-pill">0 /24</span>
+      </button>
+      <button id="ipamEntTab-INFRA" type="button" class="ipam-entity-tab" onclick="selectIpamEntity('INFRA')">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="server"></span>
+        <span>Private / Infra</span>
+        <span id="ipamEntCount-INFRA" class="ent-pill">0 /24</span>
+      </button>
+    </div>
+    <div class="flex flex-wrap items-center gap-3">
+      <label class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-600 cursor-pointer select-none" title="Menampilkan juga prefix milik entitas lain yang sedang dipakai oleh entitas aktif (Dual-Ownership)">
+        <input id="ipamCrossEntityToggle" type="checkbox" onchange="toggleIpamCrossEntity()">
+        <span>Tampilkan Cross-Entity</span>
+      </label>
+      <button id="btnIpamNormalizeEntities" type="button" class="btn-ghost !py-1 !px-2.5 !text-[11px] permission-ipam-manage" onclick="normalizeIpamEntitiesAction()" title="Klasifikasi ulang entitas (CIFO/SIMAYA/FORTIVA/INFRA) dan bentuk parent Aggregate (/21-/23) otomatis">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="sparkles"></span><span>Rapikan Entitas &amp; Aggregate</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- UNIFIED OMNI-SEARCH & FILTER BAR -->
+  <div class="card p-3.5 mb-4 space-y-2.5 border-indigo-200/80">
+    <div class="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
       <div class="flex-1 relative">
         <span class="ui-ico ui-ico-sm absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" data-ui-icon="search"></span>
-        <input id="ipamLookupInput" class="field !pl-9 font-mono text-[12px]" placeholder="Reverse Lookup 1 detik: ketik IP (mis. 203.0.113.10), CIDR, nama pelanggan, MAC, atau VLAN lalu Enter..." onkeydown="if(event.key==='Enter') runIpamLookup()">
+        <input id="ipamLookupInput" class="field !pl-9 font-mono text-[12px]" placeholder="Omni-Search: ketik IP (mis. 203.0.113.10), CIDR, nama pelanggan, CID, router, MAC, atau VLAN (otomatis filter, Enter untuk Reverse Lookup)..." oninput="scheduleIpamFilter()" onkeydown="if(event.key==='Enter') runIpamLookup()">
       </div>
-      <div class="flex items-center gap-2">
+      <div class="flex items-center gap-2 shrink-0">
         <button id="btnIpamLookup" type="button" class="btn-primary shrink-0" onclick="runIpamLookup()">
           <span class="ui-ico ui-ico-sm" data-ui-icon="search"></span><span>Lookup IP</span>
         </button>
         <button type="button" class="btn-ghost shrink-0" onclick="clearIpamLookup()">Reset</button>
       </div>
     </div>
-    <div id="ipamLookupResult" class="hidden mt-3 pt-3 border-t border-slate-200"></div>
+    <div id="ipamFilterBar" class="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+      <select id="ipamRegionFilter" class="field !w-auto !py-1.5 !text-[11.5px]" onchange="loadIpamView()">
+        <option value="">Semua Region</option>
+      </select>
+      <select id="ipamVrfFilter" class="field !w-auto !py-1.5 !text-[11.5px]" onchange="loadIpamView()">
+        <option value="">Semua VRF / Scope</option>
+      </select>
+      <select id="ipamRoleFilter" class="field !w-auto !py-1.5 !text-[11.5px]" onchange="loadIpamView()">
+        <option value="">Semua Role</option>
+      </select>
+      <select id="ipamDcFilter" class="field !w-auto !py-1.5 !text-[11.5px]" onchange="loadIpamView()">
+        <option value="">Semua Data Center / POP</option>
+      </select>
+      <select id="ipamMatchFilter" class="field !w-auto !py-1.5 !text-[11.5px]" onchange="loadIpamView()">
+        <option value="">Semua Status CIS</option>
+        <option value="Matched">Tertaut CIS (Matched)</option>
+        <option value="Manual">Tertaut Manual</option>
+        <option value="Review">Perlu Konfirmasi (Review)</option>
+        <option value="Unmatched">Belum di CIS (Unmatched)</option>
+        <option value="Infrastructure">Infrastruktur</option>
+        <option value="Free">Kosong / Available</option>
+      </select>
+      <button type="button" class="btn-ghost !py-1 !text-[11px] ml-auto" onclick="resetIpamFilters()">Reset Filter</button>
+    </div>
+    <div id="ipamLookupResult" class="hidden pt-2.5 border-t border-slate-200"></div>
   </div>
 
   <!-- KPI STRIP -->
-  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-5">
+  <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
     <div class="card p-3.5 cursor-pointer hover:border-brand transition" onclick="switchIpamTab('subnets')">
       <div class="flex items-center justify-between gap-1">
-        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Total Subnet</div>
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Blok /24 &amp; Prefix</div>
         <span class="ui-ico ui-ico-sm text-slate-400" data-ui-icon="layers"></span>
       </div>
       <div id="ipamKpiSubnets" class="font-display font-extrabold text-[22px] text-ink mt-0.5">0</div>
-      <div class="text-[10px] text-slate-400">Prefix IPv4 / IPv6</div>
+      <div id="ipamKpiUsableSub" class="text-[10px] text-slate-400">0 /24 &middot; 0 usable IP</div>
     </div>
     <div class="card p-3.5 cursor-pointer hover:border-brand transition" onclick="switchIpamTab('addresses')">
       <div class="flex items-center justify-between gap-1">
-        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Alokasi IP Host</div>
-        <span class="ui-ico ui-ico-sm text-slate-400" data-ui-icon="hash"></span>
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Utilisasi &amp; Host</div>
+        <span class="ui-ico ui-ico-sm text-slate-400" data-ui-icon="activity"></span>
       </div>
-      <div id="ipamKpiAddrs" class="font-display font-extrabold text-[22px] text-ink mt-0.5">0</div>
-      <div class="text-[10px] text-slate-400">Terdaftar di IPAM</div>
+      <div id="ipamKpiUtilPct" class="font-display font-extrabold text-[22px] text-ink mt-0.5">0%</div>
+      <div id="ipamKpiAddrs" class="text-[10px] text-slate-400">0 host terdaftar</div>
     </div>
     <div class="card p-3.5 cursor-pointer hover:border-emerald-400 transition" onclick="switchIpamTab('addresses')">
       <div class="flex items-center justify-between gap-1">
@@ -75,26 +142,26 @@
     </div>
     <div class="card p-3.5 cursor-pointer hover:border-rose-400 transition" onclick="switchIpamTab('audit')">
       <div class="flex items-center justify-between gap-1">
-        <div class="text-[10px] font-bold uppercase tracking-wider text-rose-600">Zombie IP (Churn)</div>
+        <div class="text-[10px] font-bold uppercase tracking-wider text-rose-600">Quarantine &amp; Zombie</div>
         <span class="ui-ico ui-ico-sm text-rose-500" data-ui-icon="alert-triangle"></span>
       </div>
       <div id="ipamKpiZombies" class="font-display font-extrabold text-[22px] text-rose-700 mt-0.5">0</div>
-      <div class="text-[10px] text-slate-400">Siap ditarik ulang</div>
+      <div id="ipamKpiQuarantineSub" class="text-[10px] text-slate-400">Pending Reclaim</div>
     </div>
     <div class="card p-3.5 cursor-pointer hover:border-rose-400 transition" onclick="switchIpamTab('audit')">
       <div class="flex items-center justify-between gap-1">
-        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Alert &amp; Konflik</div>
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-500">Alert &amp; Kapasitas</div>
         <span class="ui-ico ui-ico-sm text-slate-400" data-ui-icon="shield-alert"></span>
       </div>
       <div id="ipamKpiAlerts" class="font-display font-extrabold text-[22px] text-ink mt-0.5">0</div>
-      <div class="text-[10px] text-slate-400">Duplikat / &ge;80% / Live</div>
+      <div class="text-[10px] text-slate-400">Konflik / &ge;80% / Live</div>
     </div>
   </div>
 
   <!-- SUB-TABS -->
   <div class="flex flex-wrap items-center gap-2 mb-4">
     <button class="tab-pill active" id="ipamTab-subnets" onclick="switchIpamTab('subnets')">
-      <span class="ui-ico ui-ico-sm" data-ui-icon="grid"></span><span>Subnets &amp; Grid Visual</span>
+      <span class="ui-ico ui-ico-sm" data-ui-icon="grid"></span><span>Pohon CIDR &amp; Grid Visual</span>
     </button>
     <button class="tab-pill" id="ipamTab-addresses" onclick="switchIpamTab('addresses')">
       <span class="ui-ico ui-ico-sm" data-ui-icon="list"></span><span>Daftar Alokasi IP</span>
@@ -104,95 +171,109 @@
       <span id="ipamTabReconcileBadge" class="ml-1 hidden badge badge-yellow !py-0 !px-1.5 !text-[10px]">0</span>
     </button>
     <button class="tab-pill" id="ipamTab-audit" onclick="switchIpamTab('audit')">
-      <span class="ui-ico ui-ico-sm" data-ui-icon="shield-alert"></span><span>Audit &amp; Zombie IP</span>
+      <span class="ui-ico ui-ico-sm" data-ui-icon="shield-alert"></span><span>Audit &amp; Pending Reclaim</span>
       <span id="ipamTabAuditBadge" class="ml-1 hidden badge badge-red !py-0 !px-1.5 !text-[10px]">0</span>
+    </button>
+    <button class="tab-pill" id="ipamTab-logs" onclick="switchIpamTab('logs')">
+      <span class="ui-ico ui-ico-sm" data-ui-icon="history"></span><span>Audit Trail IPAM</span>
     </button>
     <button class="tab-pill permission-ipam-manage" id="ipamTab-import" onclick="switchIpamTab('import')">
       <span class="ui-ico ui-ico-sm" data-ui-icon="upload"></span><span>Import Database IP (.xlsx / .csv)</span>
     </button>
   </div>
 
-  <!-- SHARED FILTER BAR (FOR SUBNETS & ADDRESSES) -->
-  <div id="ipamFilterBar" class="card p-3.5 mb-4 flex flex-wrap items-center gap-2.5">
-    <input id="ipamSearchInput" class="field !w-full sm:!w-[240px]" placeholder="Filter CIDR, IP, client, VLAN..." oninput="scheduleIpamFilter()">
-    <select id="ipamVrfFilter" class="field !w-auto" onchange="loadIpamView()">
-      <option value="">Semua VRF / Scope</option>
-    </select>
-    <select id="ipamRoleFilter" class="field !w-auto" onchange="loadIpamView()">
-      <option value="">Semua Role</option>
-    </select>
-    <select id="ipamDcFilter" class="field !w-auto" onchange="loadIpamView()">
-      <option value="">Semua Data Center / POP</option>
-    </select>
-    <select id="ipamMatchFilter" class="field !w-auto" onchange="loadIpamView()">
-      <option value="">Semua Status CIS</option>
-      <option value="Matched">Tertaut CIS (Matched)</option>
-      <option value="Manual">Tertaut Manual</option>
-      <option value="Review">Perlu Konfirmasi (Review)</option>
-      <option value="Unmatched">Belum di CIS (Unmatched)</option>
-      <option value="Infrastructure">Infrastruktur</option>
-      <option value="Free">Kosong / Free</option>
-    </select>
-    <button type="button" class="btn-ghost ml-auto" onclick="resetIpamFilters()">Reset Filter</button>
-  </div>
-
-  <!-- PANEL 1: SUBNETS & VISUAL IP GRID -->
-  <div id="ipamPanel-subnets" class="space-y-4">
-    <div class="card overflow-hidden">
-      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div class="font-display font-bold text-[14px]">Hierarki Prefix &amp; Subnet</div>
-          <div class="text-[10.5px] text-slate-400">Klik baris subnet atau tombol <b>Grid</b> untuk melihat peta IP, mencari blok kosong (<code>/30</code>, <code>/29</code>, <code>/28</code>), dan scan live Ping/ARP.</div>
+  <!-- PANEL 1: SPLIT-PANE CIDR TREE (LEFT) & WORKSPACE INSPECTOR / VISUAL IP GRID (RIGHT) -->
+  <div id="ipamPanel-subnets" class="ipam-split-grid">
+    <!-- LEFT PANE: COLLAPSIBLE CIDR HIERARCHY TREE -->
+    <div class="card overflow-hidden ipam-tree-pane">
+      <div class="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-display font-bold text-[13.5px] text-ink">Pohon Hierarki CIDR</div>
+          <div id="ipamTreeSubtitle" class="text-[10.5px] text-slate-400">Entity &rarr; Aggregate &rarr; /24 &rarr; Sub-Blok</div>
+        </div>
+        <div class="flex items-center gap-1 shrink-0">
+          <button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px]" onclick="expandCollapseIpamTree(false)" title="Buka semua cabang">Buka</button>
+          <button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px]" onclick="expandCollapseIpamTree(true)" title="Lipat semua cabang">Lipat</button>
         </div>
       </div>
-      <div id="ipamSubnetsTable" class="table-wrap"></div>
+      <div id="ipamSubnetsTable" class="ipam-tree-scroll"></div>
     </div>
 
-    <!-- SUBNET INSPECTOR & VISUAL IP GRID -->
-    <div id="ipamSubnetInspector" class="hidden card p-5 space-y-4 border-brand/40">
-      <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+    <!-- RIGHT PANE: DETAIL WORKSPACE & VISUAL IP GRID -->
+    <div class="min-w-0 space-y-4">
+      <div id="ipamInspectorEmpty" class="card p-8 text-center">
+        <div class="inline-flex items-center justify-center w-11 h-11 rounded-2xl bg-slate-100 text-slate-500 mb-3">
+          <span class="ui-ico ui-ico-lg" data-ui-icon="grid"></span>
+        </div>
+        <div class="font-display font-bold text-[15px] text-ink">Pilih Blok Subnet di Pohon CIDR</div>
+        <p class="text-[12px] text-slate-500 mt-1 max-w-md mx-auto">Klik salah satu blok <code>/21</code>&ndash;<code>/30</code> di panel kiri untuk membuka Visual IP Grid, melakukan Split/Merge anti-overlap, membuat CLI snippet router, atau memindai jaringan secara langsung.</p>
+        <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <button type="button" class="btn-primary !py-1.5 !text-[12px]" onclick="openIpamSmartFindModal()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="compass"></span><span>Cari Blok Kosong (Smart Find)</span>
+          </button>
+          <button type="button" class="btn-secondary !py-1.5 !text-[12px] permission-ipam-manage" onclick="openIpamSubnetModal()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Tambah Subnet Baru</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="ipamSubnetInspector" class="hidden card p-5 space-y-4 border-brand/40">
+        <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-3.5">
+          <div class="min-w-0">
+            <div id="ipamInspectorBadges" class="flex flex-wrap items-center gap-1.5 mb-1">
+              <span class="badge badge-blue">Subnet Inspector</span>
+            </div>
+            <h2 id="ipamInspectorTitle" class="font-display font-extrabold text-[17px] font-mono text-ink">&mdash;</h2>
+            <div id="ipamInspectorMeta" class="text-[11.5px] text-slate-500 mt-1"></div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+            <button id="btnIpamSplitSubnet" type="button" class="btn-secondary !py-1.5 !text-[11.5px] permission-ipam-manage" onclick="openIpamSplitModal()">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="scissors"></span><span>Split</span>
+            </button>
+            <button id="btnIpamMergeSibling" type="button" class="hidden btn-secondary !py-1.5 !text-[11.5px] permission-ipam-manage" onclick="mergeIpamSiblingAction()">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="git-merge"></span><span>Merge Sibling</span>
+            </button>
+            <button id="btnIpamSubnetSnippet" type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="openIpamConfigSnippetModalForSelectedSubnet()">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="terminal"></span><span>CLI Snippet</span>
+            </button>
+            <button id="btnIpamScanSubnet" type="button" class="btn-secondary !py-1.5 !text-[11.5px] permission-ipam-manage" onclick="triggerIpamSubnetScanAction()">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="radar"></span><span>Scan Live</span>
+            </button>
+            <button type="button" class="btn-primary !py-1.5 !text-[11.5px] permission-ipam-manage" onclick="openIpamAddressForSelectedSubnet()">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Alokasi IP</span>
+            </button>
+            <button type="button" class="btn-ghost !py-1.5 !text-[11.5px] permission-ipam-manage" onclick="editSelectedIpamSubnet()">Edit</button>
+            <button type="button" class="btn-ghost !py-1.5 !text-[11.5px]" onclick="closeIpamInspector()" title="Tutup detail">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="x"></span>
+            </button>
+          </div>
+        </div>
+
+        <!-- AUTO-CARVE FREE BLOCKS -->
+        <div id="ipamInspectorFreeBlocks" class="space-y-2"></div>
+
+        <!-- VISUAL IP GRID (PRD US-501 COLOR STANDARD) -->
         <div>
-          <div class="flex flex-wrap items-center gap-2">
-            <span class="badge badge-blue">Subnet Inspector</span>
-            <h2 id="ipamInspectorTitle" class="font-display font-extrabold text-[17px] font-mono text-ink">—</h2>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="font-display font-bold text-[13px]">Visual IP Grid</div>
+            <div class="flex flex-wrap items-center gap-2.5 text-[10px] font-semibold">
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot free"></span>Available</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot customer"></span>Active</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot child-sub"></span>Sub-Blok</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot reserved"></span>Reserved</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot gateway"></span>Gateway</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot quarantine"></span>Quarantine</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot review"></span>Belum Taut</span>
+              <span class="inline-flex items-center gap-1"><span class="ipam-dot zombie"></span>Zombie/Konflik</span>
+            </div>
           </div>
-          <div id="ipamInspectorMeta" class="text-[11.5px] text-slate-500 mt-1"></div>
+          <div id="ipamInspectorGrid"></div>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button id="btnIpamScanSubnet" type="button" class="btn-secondary !py-1.5 permission-ipam-manage" onclick="triggerIpamSubnetScanAction()">
-            <span class="ui-ico ui-ico-sm" data-ui-icon="radar"></span><span>Scan Live (Ping &amp; ARP)</span>
-          </button>
-          <button type="button" class="btn-secondary !py-1.5 permission-ipam-manage" onclick="openIpamAddressForSelectedSubnet()">
-            <span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Alokasi IP di Subnet Ini</span>
-          </button>
-          <button type="button" class="btn-ghost !py-1.5" onclick="closeIpamInspector()">
-            <span class="ui-ico ui-ico-sm" data-ui-icon="x"></span><span>Tutup</span>
-          </button>
-        </div>
+
+        <!-- CHILD SUBNETS & HOST ALLOCATIONS -->
+        <div id="ipamInspectorChildren" class="space-y-2"></div>
+        <div id="ipamInspectorAddrs" class="space-y-2"></div>
       </div>
-
-      <!-- FREE BLOCK FINDER (CARVE /30, /29, /28) -->
-      <div id="ipamInspectorFreeBlocks" class="space-y-2"></div>
-
-      <!-- VISUAL IP GRID -->
-      <div>
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
-          <div class="font-display font-bold text-[13px]">Visual IP Grid</div>
-          <div class="flex flex-wrap items-center gap-2 text-[10px] font-semibold">
-            <span class="inline-flex items-center gap-1"><span class="ipam-dot free"></span>Kosong (klik utk alokasi)</span>
-            <span class="inline-flex items-center gap-1"><span class="ipam-dot customer"></span>Pelanggan CIS</span>
-            <span class="inline-flex items-center gap-1"><span class="ipam-dot child-sub"></span>Sub-Blok</span>
-            <span class="inline-flex items-center gap-1"><span class="ipam-dot review"></span>Belum Taut CIS</span>
-            <span class="inline-flex items-center gap-1"><span class="ipam-dot reserved"></span>Gateway/Reserved</span>
-            <span class="inline-flex items-center gap-1"><span class="ipam-dot zombie"></span>Zombie (Churn)</span>
-          </div>
-        </div>
-        <div id="ipamInspectorGrid"></div>
-      </div>
-
-      <!-- CHILD SUBNETS & HOST ALLOCATIONS -->
-      <div id="ipamInspectorChildren" class="space-y-2"></div>
-      <div id="ipamInspectorAddrs" class="space-y-2"></div>
     </div>
   </div>
 
@@ -215,7 +296,7 @@
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
           <div class="flex flex-wrap items-center gap-2 mb-1">
-            <span class="badge badge-blue">Integrasi Database IP ↔ CIS</span>
+            <span class="badge badge-blue">Integrasi Database IP &harr; CIS</span>
           </div>
           <div class="font-display font-bold text-[15px] text-ink">Rekonsiliasi Nama Client Database IP dengan Master Pelanggan CIS</div>
           <div id="ipamReconcileSummary" class="text-[11.5px] text-slate-500 mt-0.5">Daftar blok subnet dan IP yang namanya belum tertaut otomatis ke pelanggan CIS. Pilih kandidat CIS, buat pelanggan baru, atau tandai sebagai infrastruktur.</div>
@@ -228,15 +309,26 @@
     </div>
   </div>
 
-  <!-- PANEL 4: AUDIT & ZOMBIE IP -->
+  <!-- PANEL 4: AUDIT, QUARANTINE & PENDING RECLAIM -->
   <div id="ipamPanel-audit" class="hidden space-y-4">
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 bg-orange-50/70">
+        <div class="font-display font-bold text-[14px] text-orange-700 flex items-center gap-2">
+          <span class="ui-ico ui-ico-sm" data-ui-icon="clock"></span>
+          <span>Pending Reclaim &mdash; Status Quarantine (Cooling-Off 14 Hari)</span>
+        </div>
+        <div class="text-[11px] text-slate-600 mt-0.5">IP &amp; prefix yang otomatis masuk Quarantine saat layanan pelanggan di CIS di-Terminate/Churn. Lakukan Reclaim setelah konfigurasi IP di router dikonfirmasi terhapus.</div>
+      </div>
+      <div id="ipamAuditQuarantine" class="table-wrap"></div>
+    </div>
+
     <div class="card overflow-hidden">
       <div class="px-5 py-3.5 border-b border-slate-100 bg-rose-50/70">
         <div class="font-display font-bold text-[14px] text-rose-700 flex items-center gap-2">
           <span class="ui-ico ui-ico-sm" data-ui-icon="alert-triangle"></span>
-          <span>Zombie IP — Pelanggan Churn / Terminate / Inactive</span>
+          <span>Zombie IP &mdash; Pelanggan Churn / Terminate / Inactive</span>
         </div>
-        <div class="text-[11px] text-slate-600 mt-0.5">IP &amp; subnet yang masih terikat pada pelanggan non-aktif di CIS — kandidat utama untuk ditarik kembali (<i>IPv4 Reclamation</i>).</div>
+        <div class="text-[11px] text-slate-600 mt-0.5">IP &amp; subnet yang masih terikat pada pelanggan non-aktif di CIS &mdash; kandidat utama untuk ditarik kembali (<i>IPv4 Reclamation</i>).</div>
       </div>
       <div id="ipamAuditZombies" class="table-wrap"></div>
     </div>
@@ -257,7 +349,7 @@
         <div class="px-5 py-3.5 border-b border-slate-100">
           <div class="font-display font-bold text-[13.5px] flex items-center gap-2">
             <span class="ui-ico ui-ico-sm text-amber-600" data-ui-icon="bar-chart"></span>
-            <span>Subnet Hampir Penuh (&ge; 80%)</span>
+            <span>Peringatan Kapasitas Subnet (&ge;80% Warning &middot; &ge;90% Critical)</span>
           </div>
           <div class="text-[10.5px] text-slate-400">Pool yang perlu ekspansi atau pembersihan blok IP</div>
         </div>
@@ -277,7 +369,29 @@
     </div>
   </div>
 
-  <!-- PANEL 5: IMPORT DATABASE IP (.XLSX / .CSV) -->
+  <!-- PANEL 5: IMMUTABLE AUDIT TRAIL IPAM (PRD US-603) -->
+  <div id="ipamPanel-logs" class="hidden space-y-4">
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+        <div>
+          <div class="font-display font-bold text-[14px] flex items-center gap-2">
+            <span class="ui-ico ui-ico-sm text-brand" data-ui-icon="history"></span>
+            <span>Audit Trail IPAM (Immutable &middot; Terintegrasi LOG_AKTIVITAS)</span>
+          </div>
+          <div class="text-[10.5px] text-slate-400">Riwayat permanen Create, Update, Split, Merge, Auto-Quarantine, dan Reclaim beserta nomor tiket &amp; before/after diff.</div>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="ipamAuditLogSearch" class="field !w-[220px] !py-1.5 !text-[11.5px]" placeholder="Cari IP, aktor, tiket, aksi..." oninput="scheduleIpamAuditLogFilter()">
+          <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadIpamAuditLogs()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Muat Ulang</span>
+          </button>
+        </div>
+      </div>
+      <div id="ipamAuditLogsTable" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- PANEL 6: IMPORT DATABASE IP (.XLSX / .CSV) -->
   <div id="ipamPanel-import" class="hidden space-y-4">
     <div class="card p-5 space-y-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
@@ -319,7 +433,7 @@
 
       <div>
         <label class="field-label" for="ipamImportPaste">Atau tempel isi CSV langsung di sini</label>
-        <textarea id="ipamImportPaste" class="field font-mono text-[11px] min-h-[108px]" placeholder="IP_OR_CIDR,RAW_CLIENT_NAME,VRF,ROLE,STATUS,DC_NAME,VLAN_ID,NOTES&#10;203.0.113.0/24,Pool Public POP Alpha,Global Public,POP Pool,Active,DC-ALPHA,,Blok utama&#10;203.0.113.8/29,PT Contoh Nusantara,Global Public,Customer Static,Active,DC-ALPHA,210,IP DIA"></textarea>
+        <textarea id="ipamImportPaste" class="field font-mono text-[11px] min-h-[108px]" placeholder="IP_OR_CIDR,RAW_CLIENT_NAME,OWNER_ENTITY,REGION_CODE,VRF,ROLE,STATUS,DC_NAME,VLAN_ID,GATEWAY_ROUTER,NOTES&#10;203.0.113.0/24,Pool Public POP Alpha,CIFO,BDG,Global Public,POP Pool,Active,DC-ALPHA,,CORE-RT-01,Blok utama&#10;203.0.113.8/29,PT Contoh Nusantara,CIFO,BDG,Global Public,Dedicated Client,Active,DC-ALPHA,210,CORE-RT-01,IP DIA"></textarea>
       </div>
 
       <div class="flex flex-wrap gap-2">

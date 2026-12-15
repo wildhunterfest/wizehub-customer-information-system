@@ -1105,12 +1105,14 @@
   </div>
 </div>
 
+<datalist id="ipamRouterDatalist"></datalist>
+
 <!-- IPAM SUBNET MODAL -->
 <div id="ipamSubnetModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamSubnetModal')">
   <div class="modal-panel modal-lg">
     <div class="modal-header flex items-start justify-between gap-3">
       <div>
-        <div class="eyebrow mb-1">IPAM · Prefix / Subnet</div>
+        <div class="eyebrow mb-1">IPAM &middot; Prefix / Subnet (Dual-Ownership &amp; Anti-Overlap)</div>
         <h2 id="ipSubTitle" class="font-display font-extrabold text-[17px]">Tambah Subnet</h2>
       </div>
       <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSubnetModal')">×</button>
@@ -1130,6 +1132,31 @@
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
+            <label class="field-label">Entitas Pemilik (Owner AS)</label>
+            <select id="ipSubOwnerEntity" class="field">
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="INFRA">Private / Infra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Entitas Pemakai (Tenant / Cross-Entity)</label>
+            <select id="ipSubTenantEntity" class="field">
+              <option value="">Sama dengan Pemilik</option>
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="INFRA">Private / Infra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Region / Kota</label>
+            <input id="ipSubRegion" class="field uppercase font-mono" placeholder="BDG / JKT / SBY / TSK">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
             <label class="field-label">VRF / Scope</label>
             <select id="ipSubVrf" class="field">
               <option>Global Public</option>
@@ -1145,11 +1172,15 @@
             <select id="ipSubRole" class="field">
               <option>Aggregate</option>
               <option>POP Pool</option>
+              <option>Dedicated Client</option>
+              <option>Broadband/PPPoE Pool</option>
+              <option>NAT/CGNAT Pool</option>
+              <option>PTP Customer</option>
+              <option>PTP Backbone/BGP</option>
+              <option>Loopback Device</option>
+              <option>Server Farm</option>
+              <option>Management (MGMT)</option>
               <option>Customer Static</option>
-              <option>PTP Link</option>
-              <option>Loopback</option>
-              <option>Management</option>
-              <option>Dynamic Pool</option>
               <option>Reserved</option>
             </select>
           </div>
@@ -1157,9 +1188,13 @@
             <label class="field-label">Status</label>
             <select id="ipSubStatus" class="field">
               <option>Active</option>
+              <option>Available</option>
               <option>Reserved</option>
-              <option>Free</option>
+              <option>Gateway</option>
+              <option>Infrastructure</option>
+              <option>Quarantine</option>
               <option>Deprecated</option>
+              <option>Conflict</option>
             </select>
           </div>
         </div>
@@ -1173,8 +1208,22 @@
             <input id="ipSubVlan" class="field font-mono" placeholder="Contoh: 210">
           </div>
           <div>
-            <label class="field-label">Gateway (Opsional)</label>
+            <label class="field-label">Gateway IP (Opsional)</label>
             <input id="ipSubGateway" class="field font-mono" placeholder="Contoh: 203.0.113.1">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Gateway Router / Switch</label>
+            <input id="ipSubGwRouter" list="ipamRouterDatalist" class="field font-mono" placeholder="CORE-RT-01">
+          </div>
+          <div>
+            <label class="field-label">Gateway Interface</label>
+            <input id="ipSubGwIface" class="field font-mono" placeholder="ae0.210 / sfp-sfpplus1">
+          </div>
+          <div>
+            <label class="field-label">No. Tiket / WO</label>
+            <input id="ipSubTicketNo" class="field font-mono" placeholder="WO-2026-001">
           </div>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -1187,9 +1236,15 @@
             <input id="ipSubRawClient" class="field" placeholder="Auto-match ke CIS jika pelanggan kosong">
           </div>
         </div>
-        <div>
-          <label class="field-label">Catatan / Keterangan</label>
-          <input id="ipSubNotes" class="field" placeholder="Catatan teknis, nomor FB, routing BGP, dll.">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Tag Tambahan (Opsional)</label>
+            <input id="ipSubTags" class="field" placeholder="Misal: Legacy: JCM, BGP-Peer">
+          </div>
+          <div>
+            <label class="field-label">Catatan / Keterangan</label>
+            <input id="ipSubNotes" class="field" placeholder="Catatan teknis, nomor FB, routing BGP, dll.">
+          </div>
         </div>
       </div>
       <div class="modal-footer flex justify-end gap-2">
@@ -1205,7 +1260,7 @@
   <div class="modal-panel modal-lg">
     <div class="modal-header flex items-start justify-between gap-3">
       <div>
-        <div class="eyebrow mb-1">IPAM · Alokasi Alamat IP</div>
+        <div class="eyebrow mb-1">IPAM &middot; Alokasi Alamat IP</div>
         <h2 id="ipAddrTitle" class="font-display font-extrabold text-[17px]">Alokasi Alamat IP</h2>
       </div>
       <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamAddressModal')">×</button>
@@ -1236,6 +1291,35 @@
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
+            <label class="field-label">Entitas Pemilik</label>
+            <select id="ipAddrOwnerEntity" class="field">
+              <option value="">Ikuti Subnet Induk</option>
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="INFRA">Private / Infra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Entitas Pemakai (Tenant)</label>
+            <select id="ipAddrTenantEntity" class="field">
+              <option value="">Sama dengan Pemilik</option>
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="INFRA">Private / Infra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Region / No. Tiket</label>
+            <div class="grid grid-cols-2 gap-1.5">
+              <input id="ipAddrRegion" class="field uppercase font-mono" placeholder="BDG">
+              <input id="ipAddrTicketNo" class="field font-mono" placeholder="WO-001">
+            </div>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
             <label class="field-label">Tipe Alokasi</label>
             <select id="ipAddrType" class="field">
               <option>Customer</option>
@@ -1251,9 +1335,12 @@
             <label class="field-label">Status</label>
             <select id="ipAddrStatus" class="field">
               <option>Active</option>
-              <option>Reserved</option>
-              <option>DHCP/Dynamic</option>
               <option>Available</option>
+              <option>Reserved</option>
+              <option>Gateway</option>
+              <option>Infrastructure</option>
+              <option>Quarantine</option>
+              <option>DHCP/Dynamic</option>
               <option>Deprecated</option>
               <option>Conflict</option>
             </select>
@@ -1289,11 +1376,21 @@
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div>
+            <label class="field-label">Gateway Router / Switch</label>
+            <input id="ipAddrGwRouter" list="ipamRouterDatalist" class="field font-mono" placeholder="CORE-RT-01">
+          </div>
+          <div>
+            <label class="field-label">Gateway Interface</label>
+            <input id="ipAddrGwIface" class="field font-mono" placeholder="ae0.210 / sfp-sfpplus1">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
             <label class="field-label">Deskripsi Singkat</label>
             <input id="ipAddrDesc" class="field" placeholder="WAN IP / PTP / ONU">
           </div>
           <div>
-            <label class="field-label">Catatan</label>
+            <label class="field-label">Catatan / Tags</label>
             <input id="ipAddrNotes" class="field" placeholder="Catatan tambahan">
           </div>
         </div>
@@ -1303,6 +1400,222 @@
         <button id="btnSaveIpamAddress" type="submit" class="btn-primary">Simpan Alokasi IP</button>
       </div>
     </form>
+  </div>
+</div>
+
+<!-- IPAM SMART FIND BEST-FIT MODAL (PRD US-502) -->
+<div id="ipamSmartFindModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamSmartFindModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Smart Find &middot; Best-Fit Allocation Engine</div>
+        <h2 class="font-display font-extrabold text-[17px]">Cari Blok IP Kosong Optimal</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSmartFindModal')">×</button>
+    </div>
+    <form onsubmit="runIpamSmartFind(event)">
+      <div class="p-5 space-y-4">
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label class="field-label">Entitas Pemilik</label>
+            <select id="ipSfEntity" class="field">
+              <option value="ALL">Semua Entitas</option>
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="INFRA">Private / Infra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Region / POP</label>
+            <select id="ipSfRegion" class="field">
+              <option value="">Semua Region</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Ukuran Blok *</label>
+            <select id="ipSfPrefixLen" class="field font-mono font-bold">
+              <option value="30">/30 (2 usable &mdash; PTP / DIA)</option>
+              <option value="29" selected>/29 (6 usable &mdash; Corporate)</option>
+              <option value="28">/28 (14 usable &mdash; Enterprise)</option>
+              <option value="27">/27 (30 usable)</option>
+              <option value="26">/26 (62 usable)</option>
+              <option value="25">/25 (126 usable)</option>
+              <option value="31">/31 (2 usable &mdash; RFC 3021 PTP)</option>
+              <option value="24">/24 (254 usable &mdash; POP Pool)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">VRF (Opsional)</label>
+            <select id="ipSfVrf" class="field">
+              <option value="">Semua VRF</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex items-center justify-between gap-2">
+          <div class="text-[11px] text-slate-500">Engine memprioritaskan pool <code>/24</code> yang sudah terisi sebagian agar blok kosong baru tidak terfragmentasi.</div>
+          <button id="btnRunIpamSmartFind" type="submit" class="btn-primary shrink-0">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="compass"></span><span>Cari Kandidat</span>
+          </button>
+        </div>
+        <div id="ipSfResults" class="space-y-2"></div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamSmartFindModal')">Tutup</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- IPAM SPLIT SUBNET MODAL (PRD US-202) -->
+<div id="ipamSplitModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamSplitModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">CIDR Engine &middot; Split Subnet Anti-Overlap</div>
+        <h2 id="ipSplitParentLabel" class="font-display font-extrabold text-[16px] font-mono">Split Subnet</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSplitModal')">×</button>
+    </div>
+    <form onsubmit="submitIpamSplit(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="ipSplitParentId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Pecah Menjadi Ukuran *</label>
+            <select id="ipSplitTargetLen" class="field font-mono font-bold">
+              <option value="25">/25 (126 usable)</option>
+              <option value="26">/26 (62 usable)</option>
+              <option value="27">/27 (30 usable)</option>
+              <option value="28">/28 (14 usable)</option>
+              <option value="29" selected>/29 (6 usable)</option>
+              <option value="30">/30 (2 usable)</option>
+              <option value="31">/31 (RFC 3021 PTP, 2 host)</option>
+              <option value="32">/32 (Loopback / Host)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">Jumlah Sub-Blok Dibuat</label>
+            <input id="ipSplitCount" type="number" min="1" max="32" value="2" class="field font-mono font-bold">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Role Default Sub-Blok</label>
+            <select id="ipSplitRole" class="field">
+              <option>Dedicated Client</option>
+              <option>PTP Customer</option>
+              <option>PTP Backbone/BGP</option>
+              <option>POP Pool</option>
+              <option>Broadband/PPPoE Pool</option>
+              <option>Loopback Device</option>
+              <option>Server Farm</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">No. Tiket / WO</label>
+            <input id="ipSplitTicketNo" class="field font-mono" placeholder="WO-2026-001">
+          </div>
+        </div>
+        <label class="flex items-center gap-2 text-[12px] text-slate-700">
+          <input type="checkbox" id="ipSplitAutoGw" checked>
+          <span>Otomatis isi alamat usable pertama sebagai Gateway (untuk <code>/24</code>&ndash;<code>/30</code>)</span>
+        </label>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamSplitModal')">Batal</button>
+        <button id="btnSubmitIpamSplit" type="submit" class="btn-primary">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="scissors"></span><span>Pecah Subnet</span>
+        </button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- IPAM VERIFIED RECLAIM MODAL (PRD US-402) -->
+<div id="ipamReclaimModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamReclaimModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">IPv4 Reclamation &middot; Verifikasi Router</div>
+        <h2 id="ipReclaimTargetLabel" class="font-display font-extrabold text-[16px] font-mono">Reclaim IP</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamReclaimModal')">×</button>
+    </div>
+    <form onsubmit="submitIpamReclaim(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="ipReclaimRecType">
+        <input type="hidden" id="ipReclaimRecId">
+        <div class="rounded-xl bg-amber-50 border border-amber-200 p-3 text-[11.5px] text-amber-800">
+          Tindakan ini akan melepaskan tautan pelanggan, menghapus masa Quarantine, dan mengembalikan status ke <b>Available</b> agar siap dipakai ulang.
+        </div>
+        <div>
+          <label class="field-label">Nomor Tiket Dismantle / Reclaim</label>
+          <input id="ipReclaimTicketNo" class="field font-mono" placeholder="TT-RECLAIM-2026-001">
+        </div>
+        <div>
+          <label class="field-label">Catatan Verifikasi (Opsional)</label>
+          <input id="ipReclaimNotes" class="field" placeholder="Sudah dihapus dari interface/routing router POP">
+        </div>
+        <label class="flex items-start gap-2.5 text-[12px] text-slate-700 font-semibold cursor-pointer p-2.5 rounded-lg border border-slate-200 bg-slate-50">
+          <input type="checkbox" id="ipReclaimRouterVerified" class="mt-0.5" required>
+          <span>Saya mengonfirmasi bahwa konfigurasi IP &amp; static route/BGP pada router sudah dihapus sebelum status dilepas ke Available.</span>
+        </label>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamReclaimModal')">Batal</button>
+        <button id="btnSubmitIpamReclaim" type="submit" class="btn-danger">Release to Available</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- IPAM MULTI-VENDOR CLI CONFIG SNIPPET MODAL (PRD US-503) -->
+<div id="ipamSnippetModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamSnippetModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">NOC Provisioning &middot; Config Snippet Generator</div>
+        <h2 id="ipSnipTargetLabel" class="font-display font-extrabold text-[16px] font-mono">Router CLI Snippet</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamSnippetModal')">×</button>
+    </div>
+    <div class="p-5 space-y-3.5">
+      <input type="hidden" id="ipSnipRecType">
+      <input type="hidden" id="ipSnipRecId">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+        <div>
+          <label class="field-label">Vendor Router / Switch</label>
+          <select id="ipSnipVendor" class="field font-bold" onchange="refreshIpamConfigSnippet()">
+            <option value="mikrotik">MikroTik RouterOS (v6/v7)</option>
+            <option value="juniper">Juniper Junos</option>
+            <option value="huawei">Huawei VRP</option>
+            <option value="cisco">Cisco IOS / Arista EOS</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Interface Override (Opsional)</label>
+          <input id="ipSnipIface" class="field font-mono" placeholder="ae0 / sfp-sfpplus1 / Eth-Trunk1" onchange="refreshIpamConfigSnippet()">
+        </div>
+        <div>
+          <label class="field-label">VLAN ID Override (Opsional)</label>
+          <input id="ipSnipVlan" class="field font-mono" placeholder="210" onchange="refreshIpamConfigSnippet()">
+        </div>
+      </div>
+      <div id="ipSnipMeta" class="text-[11px] text-slate-500"></div>
+      <pre id="ipSnipOutput" class="ipam-cli-pre">Memuat konfigurasi...</pre>
+    </div>
+    <div class="modal-footer flex justify-between items-center gap-2">
+      <button type="button" class="btn-secondary" onclick="refreshIpamConfigSnippet()">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Regenerate</span>
+      </button>
+      <div class="flex gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamSnippetModal')">Tutup</button>
+        <button id="btnCopyIpamSnippet" type="button" class="btn-primary" onclick="copyIpamConfigSnippet()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="copy"></span><span>Salin Konfigurasi CLI</span>
+        </button>
+      </div>
+    </div>
   </div>
 </div>
 
