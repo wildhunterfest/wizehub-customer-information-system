@@ -1081,6 +1081,88 @@ async function run() {
             const eleventhReq = await httpRequest(`${baseUrl}/api/v1/inventory/data-centers`, 'GET', null, apiKeyHdr);
             assert.strictEqual(eleventhReq.status, 429, 'Exceeding per-key rateLimitPerMin must return HTTP 429 Too Many Requests');
             assert.strictEqual(eleventhReq.headers['x-ratelimit-remaining'], '0');
+
+            console.log('11. Testing Full-Section Check API (/api/v1/check/all, /check/:section & 100% CIS Module Coverage)...');
+            assert.ok(openApiJson.paths['/check/all'] && openApiJson.paths['/check/{section}'] && openApiJson.paths['/inventory/snmp/status'] && openApiJson.paths['/settings/overview']);
+
+            // Provision Full-Check Read-Only API Key (all 7 read scopes, rateLimit 120/min)
+            const fullCheckKey = await runtime2.callRpc('apiCreateApiKey', [token, {
+              name: 'NOC Full-Section Health Probe',
+              scopes: ['customers:read', 'bundling:read', 'inventory:read', 'interconnections:read', 'ipam:read', 'reports:read', 'settings:read'],
+              rateLimitPerMin: 120
+            }]);
+            const fullKeyHdr = { 'X-API-Key': fullCheckKey.plainKey };
+
+            // 1) Unified /api/v1/check/all?includeData=true covers ALL 11 sections + 20 DB tables with strict sanitization
+            const chkAllRes = await httpRequest(`${baseUrl}/api/v1/check/all?includeData=true&limit=10`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(chkAllRes.status, 200);
+            const chkAll = JSON.parse(chkAllRes.body).result;
+            assert.strictEqual(chkAll.summary.totalSections, 11);
+            assert.strictEqual(chkAll.summary.checked, 11);
+            assert.strictEqual(chkAll.summary.error, 0);
+            assert.strictEqual(chkAll.summary.databaseTablesHealthy, 20);
+            assert.ok(['OK', 'WARN', 'CRITICAL'].includes(chkAll.overallStatus));
+            const chkSw = chkAll.sections.inventory.data.switches.find(s => s.HOSTNAME === 'SW-UDP-REAL-01');
+            assert.ok(chkSw && chkSw.SNMP_COMMUNITY === undefined && chkSw.MANAGEMENT_IP === 'Restricted', '/check/all must sanitize switch credentials & MGMT IP');
+            assert.ok(chkAll.sections.settings.data.users.every(u => u.PASSWORD_HASH === undefined && u.PASSWORD_SALT === undefined), '/check/all must never leak user password hashes');
+
+            // 2) Single-section deep check + 404 unknown section + 403 missing scope
+            const chkSnmpRes = await httpRequest(`${baseUrl}/api/v1/check/snmp`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(chkSnmpRes.status, 200);
+            assert.strictEqual(JSON.parse(chkSnmpRes.body).result.section, 'snmp');
+
+            const chk404Res = await httpRequest(`${baseUrl}/api/v1/check/not_a_section`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(chk404Res.status, 404);
+
+            const limitedKey = await runtime2.callRpc('apiCreateApiKey', [token, {
+              name: 'Customers Only Key',
+              scopes: ['customers:read'],
+              rateLimitPerMin: 60
+            }]);
+            const limHdr = { 'X-API-Key': limitedKey.plainKey };
+            const limForb = await httpRequest(`${baseUrl}/api/v1/check/settings`, 'GET', null, limHdr);
+            assert.strictEqual(limForb.status, 403, '/check/settings without settings:read must return 403');
+            const limAll = await httpRequest(`${baseUrl}/api/v1/check/all`, 'GET', null, limHdr);
+            assert.strictEqual(limAll.status, 200);
+            const limAllBody = JSON.parse(limAll.body).result;
+            assert.strictEqual(limAllBody.summary.checked, 1);
+            assert.strictEqual(limAllBody.summary.skipped, 10);
+            assert.strictEqual(limAllBody.sections.settings.status, 'SKIPPED_NO_SCOPE');
+
+            // 3) Dedicated endpoints for every remaining section
+            const allSectionEndpoints = [
+              '/api/v1/interactions',
+              `/api/v1/customers/${ipCust.customerId}/interactions`,
+              '/api/v1/inventory/ports',
+              '/api/v1/inventory/snmp/status',
+              '/api/v1/inventory/snmp/traps',
+              '/api/v1/ipam/prefix-analytics',
+              '/api/v1/ipam/reconciliation',
+              '/api/v1/ipam/audit',
+              '/api/v1/notifications',
+              '/api/v1/reports/customers',
+              '/api/v1/reports/interconnections',
+              '/api/v1/reports/quality',
+              '/api/v1/reports/bundling',
+              '/api/v1/reports/datacenter',
+              '/api/v1/settings/overview',
+              '/api/v1/settings/users',
+              '/api/v1/settings/validation-rules',
+              '/api/v1/settings/references',
+              '/api/v1/settings/sync-status'
+            ];
+            for (const ep of allSectionEndpoints) {
+              const r = await httpRequest(`${baseUrl}${ep}`, 'GET', null, fullKeyHdr);
+              assert.strictEqual(r.status, 200, `Expected 200 for ${ep}, got ${r.status}: ${r.body}`);
+            }
+
+            // Double-check /api/v1/settings/users sanitization & /api/v1/inventory/snmp/status sanitization
+            const usrRes = await httpRequest(`${baseUrl}/api/v1/settings/users`, 'GET', null, fullKeyHdr);
+            assert.ok(JSON.parse(usrRes.body).result.items.every(u => u.PASSWORD_HASH === undefined && u.PASSWORD_SALT === undefined));
+            const snmpStRes = await httpRequest(`${baseUrl}/api/v1/inventory/snmp/status`, 'GET', null, fullKeyHdr);
+            const snmpStJson = JSON.parse(snmpStRes.body).result;
+            assert.strictEqual(snmpStJson.listener.webhookSecret, undefined, 'SNMP status API must strip webhookSecret');
+            assert.ok(snmpStJson.switchConnectivity.total >= 1);
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
