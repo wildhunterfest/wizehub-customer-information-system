@@ -3888,9 +3888,182 @@ function runTests() {
   const ipamHtmlSrc = fs.readFileSync(path.join(ROOT, 'src/frontend/views/Ipam.html'), 'utf8');
   const indexHtmlSrc = fs.readFileSync(path.join(ROOT, 'src/frontend/Index.html'), 'utf8');
   const emojiCheckRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u26A0\u26A1]/u;
+  const componentsHtmlSrc = fs.readFileSync(path.join(ROOT, 'src', 'frontend', 'partials', 'Components.html'), 'utf8');
   assert.strictEqual(emojiCheckRe.test(ipamHtmlSrc), false, 'Ipam.html must not contain emoticon/emoji icons');
   assert.strictEqual(emojiCheckRe.test(indexHtmlSrc), false, 'Index.html must not contain emoticon/emoji icons');
-  assert.ok(ipamHtmlSrc.includes('data-ui-icon="grid"') && ipamHtmlSrc.includes('data-ui-icon="radar"'), 'Ipam.html must use minimalist vector SVG icons');
+  assert.strictEqual(emojiCheckRe.test(componentsHtmlSrc.slice(componentsHtmlSrc.indexOf('<!-- IPAM SUBNET MODAL -->'))), false, 'IPAM modals in Components.html must not contain emoji icons');
+  assert.ok(ipamHtmlSrc.includes('data-ui-icon="grid"') && ipamHtmlSrc.includes('data-ui-icon="radar"') && ipamHtmlSrc.includes('data-ui-icon="compass"'), 'Ipam.html must use minimalist vector SVG icons');
+
+  // 26g. PRD-CIS-IPAM-001 Automated Acceptance Suite (UAT-01 through UAT-08 — strictly dummy RFC 2544/5737 IPs)
+  console.log('   26g. Verifying PRD-CIS-IPAM-001 UAT-01..UAT-08 (Multi-Entity, Split/Merge 409, Auto-Quarantine, Reclaim, RBAC, Smart Find, CLI Snippets & Audit)...');
+  const prdBox = createGasSandbox();
+  const prdTok = bootstrapSuperAdminForTest(prdBox).sessionToken;
+  const uatCust = prdBox.apiAddCustomer(prdTok, {
+    customerName: 'PT Demo UAT Fiber',
+    companyName: 'PT Demo UAT Fiber',
+    customerType: 'Dedicated',
+    customerStatus: 'Active',
+    phone: '081200090001',
+    city: 'Bandung'
+  });
+
+  // UAT-01: Multi-Entity Dual-Ownership + Cross-Entity Toggle + Legacy JCM Tag
+  const cifo24a = prdBox.apiSaveIpamSubnet(prdTok, {
+    cidr: '198.18.0.0/24', subnetName: 'Pool BDG Alpha', ownerEntity: 'CIFO', regionCode: 'BDG',
+    vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-CORE-BDG-01', vlanId: '210'
+  });
+  const cifo24b = prdBox.apiSaveIpamSubnet(prdTok, {
+    cidr: '198.18.1.0/24', subnetName: 'Pool BDG Beta', ownerEntity: 'CIFO', regionCode: 'BDG',
+    vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-CORE-BDG-01'
+  });
+  const simaya24 = prdBox.apiSaveIpamSubnet(prdTok, {
+    cidr: '198.18.2.0/24', subnetName: 'Pool JKT Simaya', ownerEntity: 'SIMAYA', regionCode: 'JKT',
+    vrf: 'Global Public', role: 'POP Pool', status: 'Active', gatewayRouter: 'RT-CORE-JKT-01', vlanId: '320'
+  });
+  const fortiva24 = prdBox.apiSaveIpamSubnet(prdTok, {
+    cidr: '198.18.3.0/24', subnetName: 'Pool Legacy JCM', ownerEntity: 'FORTIVA', regionCode: 'SBY',
+    vrf: 'Global Public', role: 'POP Pool', status: 'Active', notes: 'Migrasi JCM'
+  });
+  const infra24 = prdBox.apiSaveIpamSubnet(prdTok, {
+    cidr: '10.99.0.0/24', subnetName: 'OOB MGMT Internal', ownerEntity: 'INFRA', regionCode: 'BDG',
+    vrf: 'Management / OOB', role: 'Management (MGMT)', status: 'Infrastructure'
+  });
+  // Cross-entity PTP: owned by CIFO, used by SIMAYA
+  const crossPtp = prdBox.apiSaveIpamSubnet(prdTok, {
+    cidr: '198.18.0.0/30', subnetName: 'PTP Cross-Entity Simaya', ownerEntity: 'CIFO', tenantEntity: 'SIMAYA',
+    regionCode: 'BDG', vrf: 'Global Public', role: 'PTP Customer', status: 'Active', ticketNo: 'WO-CROSS-01'
+  });
+  assert.strictEqual(crossPtp.ownerEntity, 'CIFO');
+  assert.strictEqual(crossPtp.tenantEntity, 'SIMAYA');
+
+  const simayaStrict = prdBox.apiGetIpamOverview(prdTok, { ownerEntity: 'SIMAYA', includeCrossEntity: false });
+  assert.strictEqual(simayaStrict.subnets.some(s => s.CIDR === '198.18.2.0/24'), true, 'UAT-01: SIMAYA view must show SIMAYA pool');
+  assert.strictEqual(simayaStrict.subnets.some(s => s.CIDR === '198.18.0.0/30'), false, 'UAT-01: Cross-entity PTP hidden when toggle is OFF');
+  const simayaCross = prdBox.apiGetIpamOverview(prdTok, { ownerEntity: 'SIMAYA', includeCrossEntity: true });
+  const crossFound = simayaCross.subnets.find(s => s.CIDR === '198.18.0.0/30');
+  assert.ok(crossFound && crossFound.IS_CROSS_ENTITY === true, 'UAT-01: Cross-entity PTP must appear when includeCrossEntity=true');
+  const fortivaOv = prdBox.apiGetIpamOverview(prdTok, { ownerEntity: 'FORTIVA' });
+  const fortivaFound = fortivaOv.subnets.find(s => s.SUBNET_ID === fortiva24.subnetId);
+  assert.ok(fortivaFound && String(fortivaFound.TAGS).includes('Legacy: JCM'), 'UAT-01: FORTIVA JCM block must carry Legacy: JCM tag');
+
+  // UAT-02: Split (/29 & RFC 3021 /31), Anti-Overlap HTTP 409, ON DELETE RESTRICT & Merge Siblings
+  const split29 = prdBox.apiSplitIpamSubnet(prdTok, simaya24.subnetId, 29, { count: 2, autoGateway: true, ticketNo: 'WO-UAT-02' });
+  assert.strictEqual(split29.createdCount, 2);
+  assert.strictEqual(split29.subnets[0].cidr, '198.18.2.0/29');
+  assert.strictEqual(split29.subnets[0].gateway, '198.18.2.1');
+  assert.strictEqual(split29.subnets[1].cidr, '198.18.2.8/29');
+
+  const split31 = prdBox.apiSplitIpamSubnet(prdTok, simaya24.subnetId, 31, { count: 1, ticketNo: 'WO-UAT-31' });
+  assert.strictEqual(split31.subnets[0].usableHosts, 2, 'UAT-02: RFC 3021 /31 must report 2 usable hosts');
+
+  // Bind first /29 to customer -> Active
+  prdBox.apiSaveIpamSubnet(prdTok, {
+    subnetId: split29.subnets[0].subnetId, cidr: '198.18.2.0/29', vrf: 'Global Public',
+    role: 'Dedicated Client', status: 'Active', customerId: uatCust.customerId,
+    gateway: '198.18.2.1', gatewayRouter: 'RT-CORE-JKT-01', gatewayInterface: 'ae0', vlanId: '320', ticketNo: 'WO-UAT-03'
+  });
+  // Strict Anti-Overlap HTTP 409 when trying to carve inside an allocated Dedicated Client /29
+  let overlapErr = null;
+  try {
+    prdBox.apiSaveIpamSubnet(prdTok, { cidr: '198.18.2.0/30', vrf: 'Global Public', role: 'PTP Customer', status: 'Active' });
+  } catch (e) { overlapErr = e; }
+  assert.ok(overlapErr && overlapErr.statusCode === 409, 'UAT-02: Overlapping carve inside allocated /29 must throw HTTP 409 Conflict');
+
+  // Merge blocked while sibling is Active
+  let mergeBusyErr = null;
+  try {
+    prdBox.apiMergeIpamSubnets(prdTok, split29.subnets[0].subnetId, split29.subnets[1].subnetId, 'WO-MERGE-FAIL');
+  } catch (e) { mergeBusyErr = e; }
+  assert.ok(mergeBusyErr && mergeBusyErr.statusCode === 409, 'UAT-02: Merging active sibling must throw HTTP 409 Conflict');
+
+  // ON DELETE RESTRICT blocks deleting parent with active child
+  let delRestrictErr = null;
+  try {
+    prdBox.apiDeleteIpamSubnet(prdTok, simaya24.subnetId);
+  } catch (e) { delRestrictErr = e; }
+  assert.ok(delRestrictErr && delRestrictErr.statusCode === 409, 'UAT-02: ON DELETE RESTRICT must throw HTTP 409 when active child exists');
+
+  // Merge succeeds on two empty adjacent aligned /30 siblings
+  const emptySibA = prdBox.apiSaveIpamSubnet(prdTok, { cidr: '198.18.2.32/30', vrf: 'Global Public', role: 'POP Pool', status: 'Available' });
+  const emptySibB = prdBox.apiSaveIpamSubnet(prdTok, { cidr: '198.18.2.36/30', vrf: 'Global Public', role: 'POP Pool', status: 'Available' });
+  const sibDetail = prdBox.apiGetIpamSubnetDetail(prdTok, emptySibA.subnetId);
+  assert.ok(sibDetail.mergeableSibling && sibDetail.mergeableSibling.mergedCidr === '198.18.2.32/29', 'UAT-02: Detail API must detect mergeable aligned sibling');
+  const mergedRes = prdBox.apiMergeIpamSubnets(prdTok, emptySibA.subnetId, emptySibB.subnetId, 'WO-MERGE-OK');
+  assert.strictEqual(mergedRes.mergedCidr, '198.18.2.32/29', 'UAT-02: Empty siblings must merge into 198.18.2.32/29');
+
+  // UAT-03: Integrated CIS Provisioning & UAT-05 Duplicate IP Guard (HTTP 409)
+  const uatAddr = prdBox.apiSaveIpamAddress(prdTok, {
+    ipAddress: '198.18.2.2', subnetId: split29.subnets[0].subnetId, vrf: 'Global Public',
+    assignmentType: 'Customer', status: 'Active', customerId: uatCust.customerId,
+    gatewayRouter: 'RT-CORE-JKT-01', gatewayInterface: 'ae0', vlanId: '320', ticketNo: 'WO-UAT-03'
+  });
+  let dupAddrErr = null;
+  try {
+    prdBox.apiSaveIpamAddress(prdTok, { ipAddress: '198.18.2.2', vrf: 'Global Public', status: 'Active' });
+  } catch (e) { dupAddrErr = e; }
+  assert.ok(dupAddrErr && dupAddrErr.statusCode === 409, 'UAT-05: Duplicate IP allocation must throw HTTP 409 Conflict');
+
+  const uatCustDetail = prdBox.apiGetCustomerDetail(prdTok, uatCust.customerId);
+  assert.ok(uatCustDetail.ipamAllocations.subnets.some(s => s.CIDR === '198.18.2.0/29' && s.GATEWAY_ROUTER === 'RT-CORE-JKT-01'), 'UAT-03: Customer detail must display linked /29 and Gateway Router');
+  assert.ok(uatCustDetail.ipamAllocations.addresses.some(a => a.IP_ADDRESS === '198.18.2.2'), 'UAT-03: Customer detail must display linked host IP');
+
+  // UAT-07: Smart Find Best-Fit & Multi-Vendor Config Snippet Generator
+  const smartRes = prdBox.apiSmartFindFreeBlocks(prdTok, { ownerEntity: 'CIFO', regionCode: 'BDG', prefixLen: 29, limit: 3 });
+  assert.ok(smartRes.recommendations.length >= 1, 'UAT-07: Smart Find must return free /29 candidates');
+  assert.strictEqual(smartRes.recommendations[0].parentCidr, '198.18.0.0/24', 'UAT-07: Best-Fit must prefer partially utilized 198.18.0.0/24 over untouched 198.18.1.0/24');
+
+  ['mikrotik', 'juniper', 'huawei', 'cisco'].forEach(vendor => {
+    const snip = prdBox.apiGenerateIpamConfigSnippet(prdTok, { recordType: 'SUBNET', recordId: split29.subnets[0].subnetId, vendor });
+    assert.strictEqual(snip.success, true);
+    assert.ok(snip.snippet.includes('PT Demo UAT Fiber') && snip.snippet.includes('198.18.2.1'), `UAT-07: ${vendor} snippet must include customer name & gateway IP`);
+  });
+
+  // UAT-04: Auto-Quarantine +14 Days on Customer Termination & Verified Reclaim
+  const uatTermRes = prdBox.apiUpdateCustomer(prdTok, uatCust.customerId, { status: 'Terminate', ticketNo: 'TT-TERM-01' });
+  assert.strictEqual(uatTermRes.success, true, 'UAT-04: apiUpdateCustomer to Terminate must succeed');
+  assert.strictEqual(uatTermRes.ipamQuarantined, 2, 'UAT-04: Terminating customer must report 2 quarantined IPAM records (1 subnet + 1 host)');
+  const afterTermOv = prdBox.apiGetIpamOverview(prdTok, {});
+  assert.ok(afterTermOv.audit.quarantine.some(q => q.ipOrCidr === '198.18.2.0/29' && q.quarantineUntil), 'UAT-04: Terminating customer must auto-quarantine linked /29 with +14d date');
+  assert.ok(afterTermOv.audit.quarantine.some(q => q.ipOrCidr === '198.18.2.2' && q.quarantineUntil), 'UAT-04: Terminating customer must auto-quarantine linked host IP');
+
+  // Reclaim blocked without router verification
+  assert.throws(() => prdBox.apiReclaimIpamRecord(prdTok, {
+    recordType: 'ADDRESS', recordId: uatAddr.ipRecordId, routerVerified: false, ticketNo: 'TT-RECLAIM-01'
+  }), /router sudah dihapus/i, 'UAT-04: Reclaim must require routerVerified=true');
+
+  const reclaimAddrRes = prdBox.apiReclaimIpamRecord(prdTok, {
+    recordType: 'ADDRESS', recordId: uatAddr.ipRecordId, routerVerified: true, ticketNo: 'TT-RECLAIM-01'
+  });
+  assert.strictEqual(reclaimAddrRes.status, 'Available');
+  const reclaimSubRes = prdBox.apiReclaimIpamRecord(prdTok, {
+    recordType: 'SUBNET', recordId: split29.subnets[0].subnetId, routerVerified: true, ticketNo: 'TT-RECLAIM-01'
+  });
+  assert.strictEqual(reclaimSubRes.status, 'Available');
+  const afterReclaimOv = prdBox.apiGetIpamOverview(prdTok, {});
+  assert.strictEqual(afterReclaimOv.audit.quarantine.length, 0, 'UAT-04: Quarantined items must clear after verified Reclaim');
+
+  // UAT-06: RBAC Core/MGMT Isolation for Non-Technical Viewer Role
+  prdBox.apiSaveUser(prdTok, { name: 'Sales Viewer Demo', email: 'viewer.uat@demo.local', role: 'Viewer', status: 'Active', password: 'ViewerPassword123!' });
+  const viewerLogin = prdBox.apiLogin('viewer.uat@demo.local', 'ViewerPassword123!');
+  const viewerTok = viewerLogin.sessionToken;
+  const viewerOv = prdBox.apiGetIpamOverview(viewerTok, {});
+  assert.strictEqual(viewerOv.hideCoreSegments, true, 'UAT-06: Viewer must have hideCoreSegments=true');
+  assert.strictEqual(viewerOv.subnets.some(s => s.CIDR === '10.99.0.0/24'), false, 'UAT-06: Viewer must not see INFRA/MGMT segment');
+  const viewerLookup = prdBox.apiLookupIpam(viewerTok, '10.99.0.0');
+  assert.strictEqual((viewerLookup.containingSubnets || []).length + (viewerLookup.matchedSubnets || []).length, 0, 'UAT-06: Viewer lookup must hide MGMT/Core segments');
+  assert.throws(() => prdBox.apiGetIpamSubnetDetail(viewerTok, infra24.subnetId), /Akses ditolak/i, 'UAT-06: Direct detail call on Core/MGMT subnet must reject Viewer');
+  assert.throws(() => prdBox.apiSaveIpamSubnet(viewerTok, { cidr: '198.18.9.0/24' }), /akses|izin|permission/i, 'UAT-06: Viewer must not mutate IPAM');
+
+  // UAT-08: Entity Normalizer Auto-Aggregate (/23) & Immutable Audit Trail
+  const normRes = prdBox.apiNormalizeIpamEntities(prdTok, { createAggregates: true });
+  assert.strictEqual(normRes.success, true);
+  assert.ok(normRes.aggregatesCreated >= 1 && normRes.createdAggregateCidrs.includes('198.18.0.0/23'), 'UAT-08: Contiguous CIFO 198.18.0.0/24 + 198.18.1.0/24 must auto-group into 198.18.0.0/23 Aggregate');
+  const auditLogsRes = prdBox.apiGetIpamAuditLogs(prdTok, { limit: 100 });
+  const auditActions = new Set((auditLogsRes.logs || []).map(l => l.ACTION));
+  ['CREATE', 'SPLIT', 'MERGE', 'QUARANTINE', 'RELEASE', 'NORMALIZE'].forEach(act => {
+    assert.ok(auditActions.has(act), `UAT-08: Audit trail must contain immutable ${act} entry`);
+  });
+  assert.ok(auditLogsRes.logs.some(l => String(l.DESCRIPTION).includes('TT-RECLAIM-01') && String(l.DESCRIPTION).includes('diff=')), 'UAT-08: Reclaim log must record Ticket No and structured before/after diff');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

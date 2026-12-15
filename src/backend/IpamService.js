@@ -9,6 +9,13 @@
  * - Audit Zombie IP (Pelanggan Churn/Inactive), Konflik, & Live Ping/SNMP ARP Discovery
  ******************************************************/
 
+var IPAM_ENTITIES = [
+  { code: "CIFO", name: "CIFO", color: "#EA580C" },
+  { code: "SIMAYA", name: "SIMAYA", color: "#2563EB" },
+  { code: "FORTIVA", name: "FORTIVA", color: "#7C3AED" },
+  { code: "INFRA", name: "Private / Infra", color: "#475569" }
+];
+
 var IPAM_DEFAULT_VRFS = [
   "Global Public",
   "Customer DIA",
@@ -21,17 +28,166 @@ var IPAM_DEFAULT_VRFS = [
 var IPAM_DEFAULT_ROLES = [
   "Aggregate",
   "POP Pool",
+  "Dedicated Client",
+  "Broadband/PPPoE Pool",
+  "NAT/CGNAT Pool",
+  "PTP Customer",
+  "PTP Backbone/BGP",
+  "Loopback Device",
+  "Server Farm",
+  "Management (MGMT)",
   "Customer Static",
-  "PTP Link",
-  "Loopback",
-  "Management",
-  "Dynamic Pool",
   "Reserved"
 ];
 
+var IPAM_DEFAULT_STATUSES = [
+  "Available",
+  "Active",
+  "Reserved",
+  "Gateway",
+  "Infrastructure",
+  "Quarantine",
+  "Deprecated",
+  "Conflict"
+];
+
+var IPAM_CORE_RESTRICTED_ROLE_RE_ = /^(loopback(\s*device)?|ptp\s*backbone(\/bgp)?|ptp\s*link|management(\s*\(mgmt\))?|switch\s*mgmt|router\s*\/\s*loopback)$/i;
+var IPAM_CORE_RESTRICTED_VRF_RE_ = /^(management\s*\/\s*oob|backbone\s*ptp|private\s*\/\s*internal)$/i;
 var IPAM_INFRA_KEYWORDS_RE_ = /\b(gateway|gw|network|net\s*id|broadcast|bcast|loopback|lo\d+|ptp|p2p|point[\s-]*to[\s-]*point|uplink|backbone|core|dist|distribution|router|switch|sw-|rt-|ro-|olt|bng|bras|dns|ntp|nms|syslog|radius|tacacs|snmp|mgmt|management|oob|idrac|ilo|ipmi|server|vm|esxi|proxmox|firewall|fw|bgp|peering|ixp|openixp|iix|transit|pool|cgnat|pppoe|dhcp|nat|reserved|spare|infra|infrastructure|internal)\b/i;
 var IPAM_FREE_KEYWORDS_RE_ = /^(free|available|kosong|unused|empty|unassigned|open|idle|-|none|n\/a)$/i;
-var IPAM_INACTIVE_CUST_STATUS_RE_ = /^(inactive|churn|terminate|terminated|suspended|dismantle|nonaktif|putus|berhenti|canceled|cancelled)$/i;
+var IPAM_INACTIVE_CUST_STATUS_RE_ = /^(inactive|churn|terminate|terminated|suspended|dismantle|dismantled|nonaktif|putus|berhenti|canceled|cancelled|archived)$/i;
+
+function normalizeIpamEntityCode_(raw) {
+  var s = clean_(raw).toUpperCase();
+  if (!s) return "";
+  if (s === "CIFO") return "CIFO";
+  if (s === "SIMAYA" || s === "SMY") return "SIMAYA";
+  if (s === "FORTIVA" || s === "JCM" || s === "FTV") return "FORTIVA";
+  if (s === "INFRA" || s === "PRIVATE" || s === "PRIV" || s === "BACKBONE" || s === "INTERNAL") return "INFRA";
+  return s;
+}
+
+function inferIpamEntityAndTags_(parsed, vrf, role, hintText, explicitOwner, explicitTenant, existingTags) {
+  var text = clean_(hintText);
+  var up = text.toUpperCase();
+  var vrfUp = clean_(vrf).toUpperCase();
+  var isPriv = parsed && parsed.version === 4 ? isPrivateOrRfc1918Ipv4_(parsed.networkNum !== undefined ? parsed.networkNum : parsed.ipInt) : false;
+  var tags = clean_(existingTags);
+
+  var owner = normalizeIpamEntityCode_(explicitOwner);
+  if (!owner) {
+    if (isPriv || IPAM_CORE_RESTRICTED_VRF_RE_.test(vrfUp) || /\b(PRIVATE|LOCAL|MGMT|MANAGEMENT|BACKUP\s*WLAN)\b/i.test(up)) {
+      owner = "INFRA";
+    } else if (/\bSIMAYA\b/i.test(up)) {
+      owner = "SIMAYA";
+    } else if (/\b(FORTIVA|JCM)\b/i.test(up)) {
+      owner = "FORTIVA";
+    } else {
+      owner = "CIFO";
+    }
+  }
+
+  if (/\bJCM\b/i.test(up) && tags.toLowerCase().indexOf("legacy: jcm") === -1) {
+    tags = tags ? (tags + ", Legacy: JCM") : "Legacy: JCM";
+  }
+
+  var tenant = normalizeIpamEntityCode_(explicitTenant);
+  if (!tenant) {
+    // Auto-detect Cross-Entity usage (e.g. FORTIVA PTP/transit sitting inside a CIFO or SIMAYA block)
+    if (owner !== "FORTIVA" && /\bFORTIVA\b/i.test(up)) tenant = "FORTIVA";
+    else if (owner !== "SIMAYA" && owner !== "INFRA" && /\bSIMAYA\b/i.test(up)) tenant = "SIMAYA";
+    else if (owner !== "CIFO" && owner !== "INFRA" && /\bCIFO\b/i.test(up)) tenant = "CIFO";
+    else tenant = owner;
+  }
+
+  return { ownerEntity: owner, tenantEntity: tenant, tags: tags };
+}
+
+function extractIpamRegionCode_(hintText, dcLabel) {
+  var combined = (clean_(dcLabel) + " " + clean_(hintText)).toUpperCase();
+  if (!combined) return "";
+  var m = combined.match(/\b(BDG|JKT|PWKT|GRT|TSK|PND|CMS|SBG|SBY|SMG|YOG|DPS|MDN|MKS)\b/);
+  if (m) return m[1];
+  if (/\bBANDUNG\b/.test(combined)) return "BDG";
+  if (/\bJAKARTA\b/.test(combined)) return "JKT";
+  if (/\bPURWAKARTA\b/.test(combined)) return "PWKT";
+  if (/\bGARUT\b/.test(combined)) return "GRT";
+  if (/\bTASIK/.test(combined)) return "TSK";
+  if (/\bPANGANDARAN\b/.test(combined)) return "PND";
+  if (/\bCIAMIS\b/.test(combined)) return "CMS";
+  if (/\bSUBANG\b/.test(combined)) return "SBG";
+  return clean_(dcLabel).slice(0, 12).toUpperCase();
+}
+
+function isIpamCoreRestricted_(rec, isSubnet) {
+  if (!rec) return false;
+  var roleOrType = isSubnet ? clean_(rec.ROLE) : clean_(rec.ASSIGNMENT_TYPE);
+  var vrf = clean_(rec.VRF);
+  var owner = normalizeIpamEntityCode_(rec.OWNER_ENTITY);
+  if (owner === "INFRA") return true;
+  if (IPAM_CORE_RESTRICTED_ROLE_RE_.test(roleOrType)) return true;
+  if (IPAM_CORE_RESTRICTED_VRF_RE_.test(vrf)) return true;
+  return false;
+}
+
+function makeConflictError_(msg) {
+  var err = new Error(msg);
+  err.statusCode = 409;
+  return err;
+}
+
+function autoQuarantineCustomerIpam_(customerId, reasonStatus, actor, ticketNo) {
+  var cid = clean_(customerId);
+  if (!cid) return { subnetsQuarantined: 0, addressesQuarantined: 0, totalQuarantined: 0 };
+  ensureIpamTablesReady_();
+  var now = new Date();
+  var coolDate = new Date(now.getTime() + 14 * 86400 * 1000);
+  var coolIso = coolDate.toISOString().slice(0, 10);
+  var reasonText = "Auto-Quarantine: Pelanggan " + (clean_(reasonStatus) || "Terminated") + " (Cooling-off s/d " + coolIso + ")";
+
+  var dirtySubs = [];
+  readObjects_(DB.IPAM_SUBNETS).forEach(function(s) {
+    if (isTrue_(s.IS_DELETED) || clean_(s.CUSTOMER_ID) !== cid) return;
+    var st = clean_(s.STATUS);
+    if (st === "Free" || st === "Available" || st === "Deprecated" || st === "Quarantine") return;
+    s.STATUS = "Quarantine";
+    s.QUARANTINE_UNTIL = coolIso;
+    s.MATCH_NOTE = reasonText;
+    if (clean_(ticketNo)) s.TICKET_NO = clean_(ticketNo);
+    s.UPDATED_AT = now;
+    s.UPDATED_BY = actor || "CIS_LIFECYCLE";
+    if (s._row) dirtySubs.push(s);
+  });
+
+  var dirtyAddrs = [];
+  readObjects_(DB.IPAM_ADDRESSES).forEach(function(a) {
+    if (isTrue_(a.IS_DELETED) || clean_(a.CUSTOMER_ID) !== cid) return;
+    var st = clean_(a.STATUS);
+    if (st === "Available" || st === "Deprecated" || st === "Quarantine") return;
+    a.STATUS = "Quarantine";
+    a.QUARANTINE_UNTIL = coolIso;
+    a.MATCH_NOTE = reasonText;
+    if (clean_(ticketNo)) a.TICKET_NO = clean_(ticketNo);
+    a.UPDATED_AT = now;
+    a.UPDATED_BY = actor || "CIS_LIFECYCLE";
+    if (a._row) dirtyAddrs.push(a);
+  });
+
+  if (dirtySubs.length > 0) writeObjectsBatch_(DB.IPAM_SUBNETS, dirtySubs);
+  if (dirtyAddrs.length > 0) writeObjectsBatch_(DB.IPAM_ADDRESSES, dirtyAddrs);
+
+  var total = dirtySubs.length + dirtyAddrs.length;
+  if (total > 0) {
+    logAction_(actor || "CIS_LIFECYCLE", "QUARANTINE", "IPAM_LIFECYCLE", cid,
+      "Auto-Quarantine " + dirtySubs.length + " subnet & " + dirtyAddrs.length + " IP pelanggan " + cid + " (status: " + clean_(reasonStatus) + ", cooling-off s/d " + coolIso + ")" + (clean_(ticketNo) ? " [Tiket: " + clean_(ticketNo) + "]" : "") + ".");
+  }
+  return {
+    subnetsQuarantined: dirtySubs.length,
+    addressesQuarantined: dirtyAddrs.length,
+    totalQuarantined: total,
+    quarantineUntil: coolIso
+  };
+}
 
 /**************** PURE-JS IPV4 & IPV6 CIDR ENGINE ****************/
 
@@ -1094,10 +1250,15 @@ function apiGetIpamOverview(sessionToken, filters) {
   IPAM_DEFAULT_VRFS.forEach(function(v) { vrfSet[v] = true; });
 
   var zombieItems = [];
+  var quarantineItems = [];
   var reconciliationQueue = [];
   var highUtilSubnets = [];
   var conflictItems = [];
   var liveAuditItems = [];
+  var canManage = !!auth.permissions["ipam:manage"];
+  var canViewMgmt = !!auth.permissions["sensitive:view_mgmt_ip"];
+  var hideCoreSegments = !canManage && !canViewMgmt;
+  var regionSet = {};
 
   // Fast VRF + IPv4 /24-bucketed lookup for utilization & cached fuzzy candidates (critical when CIS has 3,500+ customers & 3,000+ IPs)
   var subnetsByVrfVer = {};
@@ -1137,8 +1298,24 @@ function apiGetIpamOverview(sessionToken, filters) {
     return overviewMatchCache[key];
   };
 
-  var enrichedSubnets = rawSubnets.map(function(s) {
+  var entityCounts = { ALL: { slash24: 0, subnets: 0, usable: 0, used: 0 } };
+  IPAM_ENTITIES.forEach(function(e) { entityCounts[e.code] = { slash24: 0, subnets: 0, usable: 0, used: 0 }; });
+
+  var enrichedSubnets = [];
+  rawSubnets.forEach(function(s) {
     var obj = toClientObject_(s);
+    var parsedSub = parseIpOrCidr_(s.CIDR);
+    var entMeta = inferIpamEntityAndTags_(
+      parsedSub, s.VRF, s.ROLE,
+      [s.SUBNET_NAME, s.RAW_CLIENT_NAME, s.NOTES].join(" "),
+      s.OWNER_ENTITY, s.TENANT_ENTITY, s.TAGS
+    );
+    obj.OWNER_ENTITY = entMeta.ownerEntity;
+    obj.TENANT_ENTITY = entMeta.tenantEntity;
+    obj.IS_CROSS_ENTITY = obj.OWNER_ENTITY !== obj.TENANT_ENTITY;
+    obj.TAGS = entMeta.tags;
+    if (hideCoreSegments && isIpamCoreRestricted_(obj, true)) return;
+
     if (clean_(obj.VRF)) vrfSet[clean_(obj.VRF)] = true;
     var bvKey = clean_(s.VRF) + "|" + Number(s.IP_VERSION);
     var sPool = (Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) >= 24)
@@ -1149,24 +1326,62 @@ function apiGetIpamOverview(sessionToken, filters) {
       : (addrsByVrfVer[bvKey] || []);
     var util = computeSubnetUtilization_(s, sPool, aPool);
     obj.UTIL = util;
+    obj.CAPACITY_LEVEL = util.utilizationPct >= 90 ? "critical" : (util.utilizationPct >= 80 ? "warning" : "ok");
     obj.DEPTH = getDepth_(s);
     obj.DC_LABEL = cisIndex.dcMap[clean_(s.DC_ID)] ? clean_(cisIndex.dcMap[clean_(s.DC_ID)].DC_CODE || cisIndex.dcMap[clean_(s.DC_ID)].DC_NAME) : clean_(s.DC_ID);
+    obj.REGION_CODE = clean_(s.REGION_CODE) || extractIpamRegionCode_(s.SUBNET_NAME + " " + s.NOTES, obj.DC_LABEL);
+    if (obj.REGION_CODE) regionSet[obj.REGION_CODE] = true;
+
     var cust = cisIndex.byId[clean_(s.CUSTOMER_ID)] || null;
     obj.CUSTOMER_NAME = cust ? cust.customerName : "";
     obj.CUSTOMER_STATUS = cust ? cust.customerStatus : "";
     obj.CUSTOMER_TYPE = cust ? cust.customerType : "";
-    obj.IS_ZOMBIE = !!(cust && cust.isInactive && clean_(s.STATUS) !== "Free" && clean_(s.STATUS) !== "Deprecated");
+    obj.IS_QUARANTINE = clean_(s.STATUS) === "Quarantine";
+    obj.IS_ZOMBIE = !!(cust && cust.isInactive && clean_(s.STATUS) !== "Free" && clean_(s.STATUS) !== "Available" && clean_(s.STATUS) !== "Deprecated");
+
+    // Aggregate entity counters (based on /24 blocks so parent/child don't double-count)
+    var ec = entityCounts[obj.OWNER_ENTITY] || entityCounts.CIFO;
+    ec.subnets++;
+    entityCounts.ALL.subnets++;
+    if (Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) === 24) {
+      ec.slash24++;
+      ec.usable += (util.usableHosts || 254);
+      ec.used += Math.min(util.usableHosts || 254, util.usedCount || 0);
+      entityCounts.ALL.slash24++;
+      entityCounts.ALL.usable += (util.usableHosts || 254);
+      entityCounts.ALL.used += Math.min(util.usableHosts || 254, util.usedCount || 0);
+    }
+
+    if (obj.IS_QUARANTINE) {
+      quarantineItems.push({
+        recordType: "SUBNET",
+        recordId: obj.SUBNET_ID,
+        ipOrCidr: obj.CIDR,
+        vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
+        tenantEntity: obj.TENANT_ENTITY,
+        customerId: obj.CUSTOMER_ID,
+        customerName: obj.CUSTOMER_NAME || obj.RAW_CLIENT_NAME,
+        customerStatus: obj.CUSTOMER_STATUS || "Terminated",
+        quarantineUntil: clean_(s.QUARANTINE_UNTIL),
+        ticketNo: clean_(s.TICKET_NO),
+        reason: clean_(s.MATCH_NOTE) || "Status Quarantine — menunggu verifikasi router & Reclaim"
+      });
+    }
     if (obj.IS_ZOMBIE) {
       zombieItems.push({
         recordType: "SUBNET",
         recordId: obj.SUBNET_ID,
         ipOrCidr: obj.CIDR,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
         customerId: cust.customerId,
         customerName: cust.customerName,
         customerStatus: cust.customerStatus,
         rawClientName: obj.RAW_CLIENT_NAME,
         dcLabel: obj.DC_LABEL,
+        status: obj.STATUS,
+        quarantineUntil: clean_(s.QUARANTINE_UNTIL),
         reason: "Subnet masih terikat ke pelanggan berstatus " + cust.customerStatus
       });
     }
@@ -1176,6 +1391,9 @@ function apiGetIpamOverview(sessionToken, filters) {
         cidr: obj.CIDR,
         subnetName: obj.SUBNET_NAME,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
+        regionCode: obj.REGION_CODE,
+        level: obj.CAPACITY_LEVEL,
         utilizationPct: util.utilizationPct,
         usedCount: util.usedCount,
         freeCount: util.freeCount
@@ -1188,6 +1406,7 @@ function apiGetIpamOverview(sessionToken, filters) {
         recordId: obj.SUBNET_ID,
         ipOrCidr: obj.CIDR,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
         dcLabel: obj.DC_LABEL,
         vlanId: obj.VLAN_ID,
         rawClientName: obj.RAW_CLIENT_NAME,
@@ -1197,11 +1416,12 @@ function apiGetIpamOverview(sessionToken, filters) {
         candidates: candMatch.candidates || []
       });
     }
-    return obj;
+    enrichedSubnets.push(obj);
   });
 
-  // Sort subnets hierarchically by VRF, IP version, network start, prefix length
+  // Sort subnets hierarchically by Owner Entity, VRF, IP version, network start, prefix length
   enrichedSubnets.sort(function(a, b) {
+    if (clean_(a.OWNER_ENTITY) !== clean_(b.OWNER_ENTITY)) return clean_(a.OWNER_ENTITY).localeCompare(clean_(b.OWNER_ENTITY));
     if (clean_(a.VRF) !== clean_(b.VRF)) return clean_(a.VRF).localeCompare(clean_(b.VRF));
     if (Number(a.IP_VERSION) !== Number(b.IP_VERSION)) return Number(a.IP_VERSION) - Number(b.IP_VERSION);
     var cmp = ipKeyCompare_(a.IP_VERSION, a.NETWORK_INT, b.NETWORK_INT);
@@ -1216,15 +1436,31 @@ function apiGetIpamOverview(sessionToken, filters) {
     addrKeyCount[k] = (addrKeyCount[k] || 0) + 1;
   });
 
-  var canViewMgmt = !!auth.permissions["sensitive:view_mgmt_ip"];
-  var enrichedAddrs = rawAddrs.map(function(a) {
+  var enrichedAddrs = [];
+  rawAddrs.forEach(function(a) {
     var obj = toClientObject_(a);
-    if (clean_(obj.VRF)) vrfSet[clean_(obj.VRF)] = true;
     var par = subnetById[clean_(a.SUBNET_ID)] || null;
+    var parsedA = parseIpOrCidr_(a.IP_ADDRESS);
+    var entA = inferIpamEntityAndTags_(
+      parsedA, a.VRF, a.ASSIGNMENT_TYPE,
+      [par ? par.SUBNET_NAME : "", a.RAW_CLIENT_NAME, a.DESCRIPTION, a.NOTES].join(" "),
+      clean_(a.OWNER_ENTITY) || (par ? clean_(par.OWNER_ENTITY) : ""),
+      clean_(a.TENANT_ENTITY),
+      a.TAGS
+    );
+    obj.OWNER_ENTITY = entA.ownerEntity;
+    obj.TENANT_ENTITY = entA.tenantEntity;
+    obj.IS_CROSS_ENTITY = obj.OWNER_ENTITY !== obj.TENANT_ENTITY;
+    obj.TAGS = entA.tags;
+    if (hideCoreSegments && isIpamCoreRestricted_(obj, false)) return;
+
+    if (clean_(obj.VRF)) vrfSet[clean_(obj.VRF)] = true;
     obj.SUBNET_CIDR = par ? clean_(par.CIDR) : "";
     obj.SUBNET_NAME = par ? clean_(par.SUBNET_NAME) : "";
     var dcId = clean_(a.DC_ID) || (par ? clean_(par.DC_ID) : "");
     obj.DC_LABEL = cisIndex.dcMap[dcId] ? clean_(cisIndex.dcMap[dcId].DC_CODE || cisIndex.dcMap[dcId].DC_NAME) : dcId;
+    obj.REGION_CODE = clean_(a.REGION_CODE) || (par ? clean_(par.REGION_CODE) : "") || extractIpamRegionCode_(obj.SUBNET_NAME, obj.DC_LABEL);
+    if (obj.REGION_CODE) regionSet[obj.REGION_CODE] = true;
 
     var sw = swMap[clean_(a.SWITCH_ID)] || null;
     obj.SWITCH_HOSTNAME = sw ? clean_(sw.HOSTNAME) : "";
@@ -1236,18 +1472,38 @@ function apiGetIpamOverview(sessionToken, filters) {
     obj.CUSTOMER_NAME = cust ? cust.customerName : "";
     obj.CUSTOMER_STATUS = cust ? cust.customerStatus : "";
     obj.CUSTOMER_TYPE = cust ? cust.customerType : "";
+    obj.IS_QUARANTINE = clean_(a.STATUS) === "Quarantine";
     obj.IS_ZOMBIE = !!(cust && cust.isInactive && clean_(a.STATUS) !== "Available" && clean_(a.STATUS) !== "Deprecated");
+    if (obj.IS_QUARANTINE) {
+      quarantineItems.push({
+        recordType: "ADDRESS",
+        recordId: obj.IP_RECORD_ID,
+        ipOrCidr: obj.IP_ADDRESS,
+        vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
+        tenantEntity: obj.TENANT_ENTITY,
+        customerId: obj.CUSTOMER_ID,
+        customerName: obj.CUSTOMER_NAME || obj.RAW_CLIENT_NAME,
+        customerStatus: obj.CUSTOMER_STATUS || "Terminated",
+        quarantineUntil: clean_(a.QUARANTINE_UNTIL),
+        ticketNo: clean_(a.TICKET_NO),
+        reason: clean_(a.MATCH_NOTE) || "Status Quarantine — menunggu verifikasi router & Reclaim"
+      });
+    }
     if (obj.IS_ZOMBIE) {
       zombieItems.push({
         recordType: "ADDRESS",
         recordId: obj.IP_RECORD_ID,
         ipOrCidr: obj.IP_ADDRESS,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
         customerId: cust.customerId,
         customerName: cust.customerName,
         customerStatus: cust.customerStatus,
         rawClientName: obj.RAW_CLIENT_NAME,
         dcLabel: obj.DC_LABEL,
+        status: obj.STATUS,
+        quarantineUntil: clean_(a.QUARANTINE_UNTIL),
         reason: "IP masih terikat ke pelanggan berstatus " + cust.customerStatus
       });
     }
@@ -1260,6 +1516,7 @@ function apiGetIpamOverview(sessionToken, filters) {
         recordId: obj.IP_RECORD_ID,
         ipOrCidr: obj.IP_ADDRESS,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
         label: obj.CUSTOMER_NAME || obj.RAW_CLIENT_NAME || obj.HOSTNAME,
         reason: addrKeyCount[dupKey] > 1 ? "IP duplikat dalam VRF yang sama (" + addrKeyCount[dupKey] + " record)" : "Ditandai Conflict"
       });
@@ -1270,6 +1527,7 @@ function apiGetIpamOverview(sessionToken, filters) {
         recordId: obj.IP_RECORD_ID,
         ipAddress: obj.IP_ADDRESS,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
         macAddress: obj.MAC_ADDRESS,
         liveStatus: obj.LIVE_STATUS,
         lastSeenAt: obj.LAST_SEEN_AT,
@@ -1284,6 +1542,7 @@ function apiGetIpamOverview(sessionToken, filters) {
         recordId: obj.IP_RECORD_ID,
         ipOrCidr: obj.IP_ADDRESS,
         vrf: obj.VRF,
+        ownerEntity: obj.OWNER_ENTITY,
         dcLabel: obj.DC_LABEL,
         vlanId: obj.VLAN_ID,
         rawClientName: obj.RAW_CLIENT_NAME,
@@ -1293,7 +1552,7 @@ function apiGetIpamOverview(sessionToken, filters) {
         candidates: candM.candidates || []
       });
     }
-    return obj;
+    enrichedAddrs.push(obj);
   });
 
   enrichedAddrs.sort(function(a, b) {
@@ -1302,67 +1561,118 @@ function apiGetIpamOverview(sessionToken, filters) {
     return ipKeyCompare_(a.IP_VERSION, a.IP_INT, b.IP_INT);
   });
 
-  // Apply optional filters
+  // Apply optional filters (including Multi-Entity + Cross-Entity + Region!)
   var q = clean_(filters.search).toLowerCase();
+  var fEntity = normalizeIpamEntityCode_(filters.ownerEntity || filters.entity);
+  if (fEntity === "ALL") fEntity = "";
+  var includeCross = isTrue_(filters.includeCrossEntity);
+  var fRegion = clean_(filters.regionCode).toUpperCase();
   var fVrf = clean_(filters.vrf);
   var fRole = clean_(filters.role);
   var fDc = clean_(filters.dcId);
   var fMatch = clean_(filters.matchStatus);
 
+  var matchesEntityFilter_ = function(rec) {
+    if (!fEntity) return true;
+    if (clean_(rec.OWNER_ENTITY) === fEntity) return true;
+    if (includeCross && clean_(rec.TENANT_ENTITY) === fEntity) return true;
+    return false;
+  };
+
   var filteredSubnets = enrichedSubnets.filter(function(s) {
+    if (!matchesEntityFilter_(s)) return false;
+    if (fRegion && clean_(s.REGION_CODE).toUpperCase() !== fRegion) return false;
     if (fVrf && clean_(s.VRF) !== fVrf) return false;
     if (fRole && clean_(s.ROLE) !== fRole) return false;
     if (fDc && clean_(s.DC_ID) !== fDc) return false;
     if (fMatch && clean_(s.MATCH_STATUS) !== fMatch) return false;
     if (q) {
-      var hay = [s.CIDR, s.SUBNET_NAME, s.VRF, s.ROLE, s.DC_LABEL, s.VLAN_ID, s.CUSTOMER_NAME, s.RAW_CLIENT_NAME, s.NOTES].join(" ").toLowerCase();
+      var hay = [s.CIDR, s.SUBNET_NAME, s.VRF, s.ROLE, s.DC_LABEL, s.REGION_CODE, s.VLAN_ID, s.GATEWAY_ROUTER, s.OWNER_ENTITY, s.TENANT_ENTITY, s.CUSTOMER_NAME, s.RAW_CLIENT_NAME, s.TAGS, s.NOTES].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
   });
 
   var filteredAddrs = enrichedAddrs.filter(function(a) {
+    if (!matchesEntityFilter_(a)) return false;
+    if (fRegion && clean_(a.REGION_CODE).toUpperCase() !== fRegion) return false;
     if (fVrf && clean_(a.VRF) !== fVrf) return false;
     if (fDc && clean_(a.DC_ID) !== fDc) return false;
     if (fMatch && clean_(a.MATCH_STATUS) !== fMatch) return false;
     if (q) {
-      var hay = [a.IP_ADDRESS, a.SUBNET_CIDR, a.VRF, a.HOSTNAME, a.CUSTOMER_NAME, a.RAW_CLIENT_NAME, a.DC_LABEL, a.VLAN_ID, a.MAC_ADDRESS, a.DESCRIPTION, a.NOTES].join(" ").toLowerCase();
+      var hay = [a.IP_ADDRESS, a.SUBNET_CIDR, a.VRF, a.HOSTNAME, a.GATEWAY_ROUTER, a.OWNER_ENTITY, a.TENANT_ENTITY, a.REGION_CODE, a.CUSTOMER_NAME, a.RAW_CLIENT_NAME, a.DC_LABEL, a.VLAN_ID, a.MAC_ADDRESS, a.DESCRIPTION, a.NOTES].join(" ").toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
   });
 
-  var matchedTotal = enrichedSubnets.filter(function(s) { return !!clean_(s.CUSTOMER_ID); }).length +
-    enrichedAddrs.filter(function(a) { return !!clean_(a.CUSTOMER_ID); }).length;
+  var activeScopeSubnets = fEntity ? filteredSubnets : enrichedSubnets;
+  var activeScopeAddrs = fEntity ? filteredAddrs : enrichedAddrs;
+  var matchedTotal = activeScopeSubnets.filter(function(s) { return !!clean_(s.CUSTOMER_ID); }).length +
+    activeScopeAddrs.filter(function(a) { return !!clean_(a.CUSTOMER_ID); }).length;
+  var scopeSlash24 = activeScopeSubnets.filter(function(s) { return Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) === 24; });
+  var scopeUsable = 0;
+  var scopeUsed = 0;
+  scopeSlash24.forEach(function(s) {
+    var u = s.UTIL || {};
+    scopeUsable += (u.usableHosts || 254);
+    scopeUsed += Math.min(u.usableHosts || 254, u.usedCount || 0);
+  });
+  var scopeUtilPct = scopeUsable > 0 ? Math.min(100, Math.round((scopeUsed / scopeUsable) * 1000) / 10) : 0;
 
   var summary = {
-    totalSubnets: enrichedSubnets.length,
-    totalAddresses: enrichedAddrs.length,
-    activeAddresses: enrichedAddrs.filter(function(a) { return clean_(a.STATUS) === "Active"; }).length,
+    activeEntity: fEntity || "ALL",
+    totalSlash24: scopeSlash24.length,
+    totalUsableIps: scopeUsable,
+    usedIps: scopeUsed,
+    availableUsableIps: Math.max(0, scopeUsable - scopeUsed),
+    utilizationPct: scopeUtilPct,
+    totalSubnets: activeScopeSubnets.length,
+    totalAddresses: activeScopeAddrs.length,
+    activeAddresses: activeScopeAddrs.filter(function(a) { return clean_(a.STATUS) === "Active"; }).length,
+    reservedAddresses: activeScopeAddrs.filter(function(a) { return clean_(a.STATUS) === "Reserved" || clean_(a.STATUS) === "Gateway"; }).length,
+    quarantineCount: quarantineItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity || (includeCross && x.tenantEntity === fEntity); }).length,
     matchedToCis: matchedTotal,
-    needsReconciliation: reconciliationQueue.length,
-    reviewCount: reconciliationQueue.filter(function(x) { return x.matchStatus === "Review"; }).length,
-    unmatchedCount: reconciliationQueue.filter(function(x) { return x.matchStatus === "Unmatched"; }).length,
-    zombieCount: zombieItems.length,
-    conflictCount: conflictItems.length,
-    highUtilCount: highUtilSubnets.length,
-    liveAuditCount: liveAuditItems.length,
-    onlineCount: enrichedAddrs.filter(function(a) { return clean_(a.LIVE_STATUS) === "Online"; }).length
+    needsReconciliation: reconciliationQueue.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }).length,
+    reviewCount: reconciliationQueue.filter(function(x) { return x.matchStatus === "Review" && (!fEntity || x.ownerEntity === fEntity); }).length,
+    unmatchedCount: reconciliationQueue.filter(function(x) { return x.matchStatus === "Unmatched" && (!fEntity || x.ownerEntity === fEntity); }).length,
+    zombieCount: zombieItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }).length,
+    conflictCount: conflictItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }).length,
+    highUtilCount: highUtilSubnets.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }).length,
+    criticalUtilCount: highUtilSubnets.filter(function(x) { return x.level === "critical" && (!fEntity || x.ownerEntity === fEntity); }).length,
+    liveAuditCount: liveAuditItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }).length,
+    onlineCount: activeScopeAddrs.filter(function(a) { return clean_(a.LIVE_STATUS) === "Online"; }).length
   };
+
+  var routerOptions = switches.map(function(sw) {
+    return {
+      SWITCH_ID: clean_(sw.SWITCH_ID),
+      HOSTNAME: clean_(sw.HOSTNAME),
+      VENDOR: clean_(sw.VENDOR),
+      MODEL: clean_(sw.MODEL)
+    };
+  }).filter(function(x) { return x.HOSTNAME; }).sort(function(a, b) { return a.HOSTNAME.localeCompare(b.HOSTNAME); });
 
   return {
     summary: summary,
+    entities: IPAM_ENTITIES,
+    entityCounts: entityCounts,
+    regions: Object.keys(regionSet).sort(),
     vrfs: Object.keys(vrfSet),
     roles: IPAM_DEFAULT_ROLES,
+    statuses: IPAM_DEFAULT_STATUSES,
+    routerOptions: routerOptions,
+    hideCoreSegments: hideCoreSegments,
     subnets: filteredSubnets,
     addresses: filteredAddrs.slice(0, 500),
     totalFilteredAddresses: filteredAddrs.length,
-    reconciliationQueue: reconciliationQueue.slice(0, 200),
+    reconciliationQueue: reconciliationQueue.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }).slice(0, 200),
     audit: {
-      zombies: zombieItems,
-      conflicts: conflictItems,
-      highUtilSubnets: highUtilSubnets,
-      liveAudit: liveAuditItems
+      quarantine: quarantineItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity || (includeCross && x.tenantEntity === fEntity); }),
+      zombies: zombieItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }),
+      conflicts: conflictItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }),
+      highUtilSubnets: highUtilSubnets.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; }),
+      liveAudit: liveAuditItems.filter(function(x) { return !fEntity || x.ownerEntity === fEntity; })
     },
     customerOptions: cisIndex.entries.map(function(e) {
       return {
@@ -1377,10 +1687,16 @@ function apiGetIpamOverview(sessionToken, filters) {
 }
 
 function apiGetIpamSubnetDetail(sessionToken, subnetId) {
-  requireAuth_(sessionToken, "ipam:view");
+  var auth = requireAuth_(sessionToken, "ipam:view");
   ensureIpamTablesReady_();
   var sub = findById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetId);
   if (!sub || isTrue_(sub.IS_DELETED)) throw new Error("Subnet tidak ditemukan.");
+  var hideCore = !auth.permissions["ipam:manage"] && !auth.permissions["sensitive:view_mgmt_ip"];
+  var parsedPre = parseIpOrCidr_(sub.CIDR);
+  var entPre = inferIpamEntityAndTags_(parsedPre, sub.VRF, sub.ROLE, [sub.SUBNET_NAME, sub.RAW_CLIENT_NAME, sub.NOTES].join(" "), sub.OWNER_ENTITY, sub.TENANT_ENTITY, sub.TAGS);
+  if (hideCore && isIpamCoreRestricted_({ OWNER_ENTITY: entPre.ownerEntity, VRF: sub.VRF, ROLE: sub.ROLE }, true)) {
+    throw new Error("Akses ditolak: segmen infrastruktur Core/MGMT hanya dapat diakses oleh role teknis.");
+  }
 
   var allSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
   var allAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
@@ -1454,17 +1770,21 @@ function apiGetIpamSubnetDetail(sessionToken, subnetId) {
         recordId = rec.IP_RECORD_ID;
         customerId = rec.CUSTOMER_ID || "";
         label = rec.CUSTOMER_NAME || rec.RAW_CLIENT_NAME || rec.HOSTNAME || rec.DESCRIPTION || rec.ASSIGNMENT_TYPE;
-        if (rec.IS_ZOMBIE) stateTag = "zombie";
+        if (clean_(rec.STATUS) === "Quarantine") stateTag = "quarantine";
+        else if (rec.IS_ZOMBIE) stateTag = "zombie";
         else if (clean_(rec.STATUS) === "Conflict") stateTag = "conflict";
-        else if (clean_(rec.STATUS) === "Reserved" || clean_(rec.ASSIGNMENT_TYPE) === "Gateway") stateTag = "reserved";
+        else if (clean_(rec.STATUS) === "Gateway" || clean_(rec.ASSIGNMENT_TYPE) === "Gateway") stateTag = "gateway";
+        else if (clean_(rec.STATUS) === "Reserved") stateTag = "reserved";
         else if (clean_(rec.STATUS) === "Available") stateTag = "free";
         else stateTag = rec.CUSTOMER_ID ? "customer" : (clean_(rec.MATCH_STATUS) === "Review" || clean_(rec.MATCH_STATUS) === "Unmatched" ? "review" : "infra");
       } else if (childOwner) {
         customerId = childOwner.CUSTOMER_ID || "";
         label = childOwner.CIDR + " · " + (childOwner.CUSTOMER_NAME || childOwner.RAW_CLIENT_NAME || childOwner.SUBNET_NAME || "");
-        stateTag = childOwner.CUSTOMER_ID ? (cisIndex.byId[childOwner.CUSTOMER_ID] && cisIndex.byId[childOwner.CUSTOMER_ID].isInactive ? "zombie" : "child-sub") : "child-sub";
+        stateTag = clean_(childOwner.STATUS) === "Quarantine"
+          ? "quarantine"
+          : (childOwner.CUSTOMER_ID ? (cisIndex.byId[childOwner.CUSTOMER_ID] && cisIndex.byId[childOwner.CUSTOMER_ID].isInactive ? "zombie" : "child-sub") : "child-sub");
       } else if (clean_(sub.GATEWAY) === ipStr) {
-        stateTag = "reserved";
+        stateTag = "gateway";
         label = "Gateway";
       }
       gridCells.push({
@@ -1511,6 +1831,11 @@ function apiGetIpamSubnetDetail(sessionToken, subnetId) {
   }
 
   var subObj = toClientObject_(sub);
+  subObj.OWNER_ENTITY = entPre.ownerEntity;
+  subObj.TENANT_ENTITY = entPre.tenantEntity;
+  subObj.IS_CROSS_ENTITY = subObj.OWNER_ENTITY !== subObj.TENANT_ENTITY;
+  subObj.TAGS = entPre.tags;
+  subObj.REGION_CODE = clean_(sub.REGION_CODE) || extractIpamRegionCode_(sub.SUBNET_NAME + " " + sub.NOTES, clean_(sub.DC_ID));
   var subCust = cisIndex.byId[clean_(sub.CUSTOMER_ID)] || null;
   subObj.CUSTOMER_NAME = subCust ? subCust.customerName : "";
   subObj.CUSTOMER_STATUS = subCust ? subCust.customerStatus : "";
@@ -1518,24 +1843,64 @@ function apiGetIpamSubnetDetail(sessionToken, subnetId) {
   subObj.PARSED = parsed;
   subObj.UTIL = util;
 
+  // Detect aligned mergeable sibling (PRD US-203) when this IPv4 child subnet (> /24) is Available/Free & unused
+  var mergeableSibling = null;
+  if (ver === 4 && pLen > 24 && pLen <= 31 && !clean_(sub.CUSTOMER_ID) && !/^(active|reserved|quarantine)$/i.test(clean_(sub.STATUS))) {
+    var bSize = Math.pow(2, 32 - pLen);
+    var mSize = bSize * 2;
+    var sNet = Number(sub.NETWORK_INT) >>> 0;
+    var pairStart = (sNet % mSize === 0) ? sNet : ((sNet - bSize) >>> 0);
+    var sibNet = (sNet === pairStart) ? ((sNet + bSize) >>> 0) : pairStart;
+    var sib = allSubnets.find(function(x) {
+      return clean_(x.SUBNET_ID) !== clean_(sub.SUBNET_ID) &&
+        clean_(x.VRF) === vrf &&
+        Number(x.IP_VERSION) === 4 &&
+        Number(x.PREFIX_LEN) === pLen &&
+        (Number(x.NETWORK_INT) >>> 0) === sibNet &&
+        !clean_(x.CUSTOMER_ID) &&
+        !/^(active|reserved|quarantine)$/i.test(clean_(x.STATUS));
+    });
+    if (sib) {
+      var mEnd = (pairStart + mSize - 1) >>> 0;
+      var hasBusy = allAddrs.some(function(a) {
+        return clean_(a.VRF) === vrf && Number(a.IP_VERSION) === 4 &&
+          Number(a.IP_INT) >= pairStart && Number(a.IP_INT) <= mEnd &&
+          /^(active|reserved|quarantine|gateway)$/i.test(clean_(a.STATUS));
+      });
+      if (!hasBusy) {
+        mergeableSibling = {
+          subnetId: clean_(sib.SUBNET_ID),
+          cidr: clean_(sib.CIDR),
+          mergedCidr: uint32ToIpv4_(pairStart) + "/" + (pLen - 1)
+        };
+      }
+    }
+  }
+
   return {
     subnet: subObj,
     children: children,
     addresses: addrs,
     gridMode: gridMode,
     gridCells: gridCells,
-    freeBlocks: freeBlocks
+    freeBlocks: freeBlocks,
+    mergeableSibling: mergeableSibling
   };
 }
 
 function apiLookupIpam(sessionToken, query) {
-  requireAuth_(sessionToken, "ipam:view");
+  var auth = requireAuth_(sessionToken, "ipam:view");
   ensureIpamTablesReady_();
   var q = clean_(query);
   if (!q) return { query: "", exactAddresses: [], containingSubnets: [], matchedSubnets: [], matchedCustomers: [] };
 
-  var subnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
-  var addrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
+  var hideCore = !auth.permissions["ipam:manage"] && !auth.permissions["sensitive:view_mgmt_ip"];
+  var subnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) {
+    return !isTrue_(s.IS_DELETED) && (!hideCore || !isIpamCoreRestricted_(s, true));
+  });
+  var addrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) {
+    return !isTrue_(a.IS_DELETED) && (!hideCore || !isIpamCoreRestricted_(a, false));
+  });
   var cisIndex = buildIpamCisCustomerIndex_();
   var maps = buildMasterMaps_();
 
@@ -1655,19 +2020,23 @@ function apiSaveIpamSubnet(sessionToken, payload) {
     var subnetId = clean_(payload.subnetId || payload.SUBNET_ID);
     var existing = subnetId ? findById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetId) : null;
 
-    // Duplicate & partial overlap check within same VRF
+    // Duplicate & strict anti-overlap check within same VRF (HTTP 409 Conflict)
     for (var i = 0; i < allSubnets.length; i++) {
       var other = allSubnets[i];
       if (subnetId && clean_(other.SUBNET_ID) === subnetId) continue;
       if (clean_(other.VRF) !== vrf || Number(other.IP_VERSION) !== parsed.version) continue;
       if (clean_(other.CIDR) === parsed.cidr) {
-        throw new Error("Subnet " + parsed.cidr + " sudah terdaftar di VRF '" + vrf + "'.");
+        throw makeConflictError_("Subnet " + parsed.cidr + " sudah terdaftar di VRF '" + vrf + "'.");
       }
       if (subnetOverlapsRange_(parsed.version, parsed.networkInt, parsed.broadcastInt, other.IP_VERSION, other.NETWORK_INT, other.BROADCAST_INT)) {
         var otherContainsNew = subnetContainsRange_(other.IP_VERSION, other.NETWORK_INT, other.BROADCAST_INT, parsed.version, parsed.networkInt, parsed.broadcastInt);
         var newContainsOther = subnetContainsRange_(parsed.version, parsed.networkInt, parsed.broadcastInt, other.IP_VERSION, other.NETWORK_INT, other.BROADCAST_INT);
         if (!otherContainsNew && !newContainsOther) {
-          throw new Error("Subnet " + parsed.cidr + " tumpang tindih (overlap) dengan " + other.CIDR + ".");
+          throw makeConflictError_("Konflik overlap: Subnet " + parsed.cidr + " tumpang tindih dengan " + other.CIDR + ".");
+        }
+        // Reject carving a child subnet inside an already leaf/assigned subnet (e.g., Dedicated Client / Customer Static / active client block)
+        if (otherContainsNew && Number(other.PREFIX_LEN) >= 25 && (clean_(other.CUSTOMER_ID) !== "" || /^(dedicated client|customer static|ptp customer)$/i.test(clean_(other.ROLE)))) {
+          throw makeConflictError_("Konflik overlap: Rentang " + parsed.cidr + " bertabrakan dengan blok teralokasi " + other.CIDR + " (" + (clean_(other.RAW_CLIENT_NAME) || clean_(other.SUBNET_NAME) || other.SUBNET_ID) + ").");
         }
       }
     }
@@ -1698,12 +2067,26 @@ function apiSaveIpamSubnet(sessionToken, payload) {
       matchScore = mRes.matchScore;
       matchNote = mRes.matchNote;
     } else {
-      matchStatus = (role === "Aggregate" || role === "POP Pool" || role === "Management" || role === "PTP Link" || role === "Loopback" || role === "Dynamic Pool") ? "Infrastructure" : (status === "Free" ? "Free" : "Infrastructure");
+      matchStatus = (role === "Aggregate" || role === "POP Pool" || role === "Management" || role === "Management (MGMT)" || role === "PTP Link" || role === "PTP Backbone/BGP" || role === "Loopback" || role === "Loopback Device" || role === "Dynamic Pool" || role === "Broadband/PPPoE Pool" || role === "NAT/CGNAT Pool") ? "Infrastructure" : (status === "Free" || status === "Available" ? "Free" : "Infrastructure");
       matchScore = 0;
       matchNote = "";
     }
 
+    // Dual-Ownership: inherit OWNER_ENTITY from parent aggregate/prefix when present
+    var inheritedOwner = parentSub ? clean_(parentSub.OWNER_ENTITY) : "";
+    var entMeta = inferIpamEntityAndTags_(
+      parsed, vrf, role,
+      [clean_(payload.subnetName || payload.SUBNET_NAME), rawClientName, clean_(payload.notes || payload.NOTES)].join(" "),
+      inheritedOwner || clean_(payload.ownerEntity || payload.OWNER_ENTITY) || (existing ? clean_(existing.OWNER_ENTITY) : ""),
+      clean_(payload.tenantEntity || payload.TENANT_ENTITY) || (existing ? clean_(existing.TENANT_ENTITY) : ""),
+      clean_(payload.tags || payload.TAGS) || (existing ? clean_(existing.TAGS) : "")
+    );
+    var dcIdFinal = clean_(payload.dcId || payload.DC_ID) || (parentSub ? clean_(parentSub.DC_ID) : "");
+    var regionCode = clean_(payload.regionCode || payload.REGION_CODE).toUpperCase() || (parentSub ? clean_(parentSub.REGION_CODE) : "") || extractIpamRegionCode_(clean_(payload.subnetName || payload.SUBNET_NAME), dcIdFinal);
+    var ticketNo = clean_(payload.ticketNo || payload.TICKET_NO) || (existing ? clean_(existing.TICKET_NO) : "");
+
     var now = new Date();
+    var beforeSnap = existing ? { cidr: existing.CIDR, status: existing.STATUS, customerId: existing.CUSTOMER_ID, ownerEntity: existing.OWNER_ENTITY, tenantEntity: existing.TENANT_ENTITY } : null;
     var rec = {
       SUBNET_ID: existing ? clean_(existing.SUBNET_ID) : getNextIpamId_(DB.IPAM_SUBNETS, "SUBNET_ID", "SUB"),
       PARENT_SUBNET_ID: parentId,
@@ -1716,8 +2099,8 @@ function apiSaveIpamSubnet(sessionToken, payload) {
       VRF: vrf,
       ROLE: role,
       STATUS: status,
-      DC_ID: clean_(payload.dcId || payload.DC_ID),
-      VLAN_ID: clean_(payload.vlanId || payload.VLAN_ID),
+      DC_ID: dcIdFinal,
+      VLAN_ID: clean_(payload.vlanId || payload.VLAN_ID) || (parentSub ? clean_(parentSub.VLAN_ID) : ""),
       GATEWAY: gateway,
       CUSTOMER_ID: customerId,
       RAW_CLIENT_NAME: rawClientName,
@@ -1730,7 +2113,15 @@ function apiSaveIpamSubnet(sessionToken, payload) {
       CREATED_BY: existing ? existing.CREATED_BY : auth.actor,
       UPDATED_AT: now,
       UPDATED_BY: auth.actor,
-      IS_DELETED: false
+      IS_DELETED: false,
+      OWNER_ENTITY: entMeta.ownerEntity,
+      TENANT_ENTITY: entMeta.tenantEntity,
+      REGION_CODE: regionCode,
+      GATEWAY_ROUTER: clean_(payload.gatewayRouter || payload.GATEWAY_ROUTER) || (parentSub ? clean_(parentSub.GATEWAY_ROUTER) : ""),
+      GATEWAY_INTERFACE: clean_(payload.gatewayInterface || payload.GATEWAY_INTERFACE),
+      TICKET_NO: ticketNo,
+      QUARANTINE_UNTIL: status === "Quarantine" ? (clean_(payload.quarantineUntil || payload.QUARANTINE_UNTIL) || new Date(now.getTime() + 14 * 86400 * 1000).toISOString().slice(0, 10)) : "",
+      TAGS: entMeta.tags
     };
 
     if (existing) {
@@ -1739,8 +2130,9 @@ function apiSaveIpamSubnet(sessionToken, payload) {
       appendObject_(DB.IPAM_SUBNETS, rec);
     }
 
-    // Re-parent existing child subnets & orphan addresses that now fit inside this subnet more tightly
+    // Re-parent existing child subnets that now fit inside this subnet more tightly
     var refreshedSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
+    var reparentDirty = [];
     refreshedSubnets.forEach(function(s) {
       if (clean_(s.SUBNET_ID) === rec.SUBNET_ID) return;
       if (clean_(s.VRF) !== rec.VRF || Number(s.IP_VERSION) !== rec.IP_VERSION) return;
@@ -1748,18 +2140,24 @@ function apiSaveIpamSubnet(sessionToken, payload) {
           subnetContainsRange_(rec.IP_VERSION, rec.NETWORK_INT, rec.BROADCAST_INT, s.IP_VERSION, s.NETWORK_INT, s.BROADCAST_INT)) {
         var curParent = refreshedSubnets.find(function(x) { return clean_(x.SUBNET_ID) === clean_(s.PARENT_SUBNET_ID); });
         if (!curParent || Number(curParent.PREFIX_LEN) < rec.PREFIX_LEN) {
-          updateRowById_(DB.IPAM_SUBNETS, "SUBNET_ID", s.SUBNET_ID, { PARENT_SUBNET_ID: rec.SUBNET_ID });
+          s.PARENT_SUBNET_ID = rec.SUBNET_ID;
+          if (s._row) reparentDirty.push(s);
         }
       }
     });
+    if (reparentDirty.length > 0) writeObjectsBatch_(DB.IPAM_SUBNETS, reparentDirty);
 
+    var afterSnap = { cidr: rec.CIDR, status: rec.STATUS, customerId: rec.CUSTOMER_ID, ownerEntity: rec.OWNER_ENTITY, tenantEntity: rec.TENANT_ENTITY };
     logAction_(auth.actor, existing ? "UPDATE" : "CREATE", "IPAM_SUBNET", rec.SUBNET_ID,
-      (existing ? "Memperbarui" : "Menambahkan") + " subnet " + rec.CIDR + " (" + rec.VRF + ")" + (rec.CUSTOMER_ID ? " -> " + rec.CUSTOMER_ID : "") + ".");
+      (existing ? "Memperbarui" : "Menambahkan") + " subnet " + rec.CIDR + " (" + rec.OWNER_ENTITY + "/" + rec.VRF + ")" +
+      (ticketNo ? " [Tiket: " + ticketNo + "]" : "") + " | diff=" + JSON.stringify({ before: beforeSnap, after: afterSnap }));
 
     return {
       success: true,
       subnetId: rec.SUBNET_ID,
       cidr: rec.CIDR,
+      ownerEntity: rec.OWNER_ENTITY,
+      tenantEntity: rec.TENANT_ENTITY,
       customerId: rec.CUSTOMER_ID,
       matchStatus: rec.MATCH_STATUS,
       message: "Subnet " + rec.CIDR + " berhasil " + (existing ? "diperbarui" : "ditambahkan") + "."
@@ -1767,12 +2165,36 @@ function apiSaveIpamSubnet(sessionToken, payload) {
   });
 }
 
-function apiDeleteIpamSubnet(sessionToken, subnetId) {
+function apiDeleteIpamSubnet(sessionToken, subnetId, force) {
   var auth = requireAuth_(sessionToken, "ipam:manage");
   ensureIpamTablesReady_();
   return withLock_(function() {
     var sub = findById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetId);
     if (!sub || isTrue_(sub.IS_DELETED)) throw new Error("Subnet tidak ditemukan.");
+
+    // ON DELETE RESTRICT: block deletion if Active, Reserved, Gateway, or Quarantine hosts/children exist
+    if (!isTrue_(force)) {
+      var activeHosts = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) {
+        return !isTrue_(a.IS_DELETED) &&
+          clean_(a.VRF) === clean_(sub.VRF) &&
+          Number(a.IP_VERSION) === Number(sub.IP_VERSION) &&
+          subnetContainsRange_(sub.IP_VERSION, sub.NETWORK_INT, sub.BROADCAST_INT, a.IP_VERSION, a.IP_INT, a.IP_INT) &&
+          /^(active|reserved|quarantine|gateway)$/i.test(clean_(a.STATUS));
+      });
+      var activeChildren = readObjects_(DB.IPAM_SUBNETS).filter(function(c) {
+        return !isTrue_(c.IS_DELETED) &&
+          clean_(c.SUBNET_ID) !== clean_(sub.SUBNET_ID) &&
+          clean_(c.VRF) === clean_(sub.VRF) &&
+          Number(c.IP_VERSION) === Number(sub.IP_VERSION) &&
+          Number(c.PREFIX_LEN) > Number(sub.PREFIX_LEN) &&
+          subnetContainsRange_(sub.IP_VERSION, sub.NETWORK_INT, sub.BROADCAST_INT, c.IP_VERSION, c.NETWORK_INT, c.BROADCAST_INT) &&
+          /^(active|reserved|quarantine)$/i.test(clean_(c.STATUS));
+      });
+      if (activeHosts.length > 0 || activeChildren.length > 0) {
+        throw makeConflictError_("Subnet " + clean_(sub.CIDR) + " tidak dapat dihapus: masih terdapat " + activeHosts.length + " IP dan " + activeChildren.length + " sub-blok berstatus Active/Reserved/Quarantine. Lakukan Reclaim terlebih dahulu.");
+      }
+    }
+
     var grandParentId = clean_(sub.PARENT_SUBNET_ID);
     updateRowById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetId, {
       IS_DELETED: true,
@@ -1780,17 +2202,24 @@ function apiDeleteIpamSubnet(sessionToken, subnetId) {
       UPDATED_BY: auth.actor
     });
 
-    // Re-attach child subnets & addresses to grandparent
+    // Re-attach any remaining free child subnets & addresses to grandparent
+    var dirtyC = [];
     readObjects_(DB.IPAM_SUBNETS).forEach(function(c) {
       if (!isTrue_(c.IS_DELETED) && clean_(c.PARENT_SUBNET_ID) === clean_(subnetId)) {
-        updateRowById_(DB.IPAM_SUBNETS, "SUBNET_ID", c.SUBNET_ID, { PARENT_SUBNET_ID: grandParentId });
+        c.PARENT_SUBNET_ID = grandParentId;
+        if (c._row) dirtyC.push(c);
       }
     });
+    if (dirtyC.length > 0) writeObjectsBatch_(DB.IPAM_SUBNETS, dirtyC);
+
+    var dirtyA = [];
     readObjects_(DB.IPAM_ADDRESSES).forEach(function(a) {
       if (!isTrue_(a.IS_DELETED) && clean_(a.SUBNET_ID) === clean_(subnetId)) {
-        updateRowById_(DB.IPAM_ADDRESSES, "IP_RECORD_ID", a.IP_RECORD_ID, { SUBNET_ID: grandParentId });
+        a.SUBNET_ID = grandParentId;
+        if (a._row) dirtyA.push(a);
       }
     });
+    if (dirtyA.length > 0) writeObjectsBatch_(DB.IPAM_ADDRESSES, dirtyA);
 
     logAction_(auth.actor, "DELETE", "IPAM_SUBNET", subnetId, "Menghapus subnet " + clean_(sub.CIDR) + ".");
     return { success: true, message: "Subnet " + clean_(sub.CIDR) + " berhasil dihapus." };
@@ -1829,7 +2258,7 @@ function apiSaveIpamAddress(sessionToken, payload) {
         clean_(a.IP_ADDRESS) === parsed.ip;
     });
     if (dup && !isTrue_(payload.allowConflict)) {
-      throw new Error("IP " + parsed.ip + " sudah terdaftar di VRF '" + vrf + "' (" + (clean_(dup.RAW_CLIENT_NAME) || clean_(dup.HOSTNAME) || dup.IP_RECORD_ID) + ").");
+      throw makeConflictError_("IP " + parsed.ip + " sudah terdaftar di VRF '" + vrf + "' (" + (clean_(dup.RAW_CLIENT_NAME) || clean_(dup.HOSTNAME) || dup.IP_RECORD_ID) + ").");
     }
 
     var status = clean_(payload.status || payload.STATUS) || (dup ? "Conflict" : "Active");
@@ -1865,6 +2294,16 @@ function apiSaveIpamAddress(sessionToken, payload) {
       matchScore = 0;
     }
 
+    var entAddr = inferIpamEntityAndTags_(
+      parsed, vrf, assignType,
+      [parentSub ? parentSub.SUBNET_NAME : "", rawClientName, clean_(payload.description || payload.DESCRIPTION), clean_(payload.notes || payload.NOTES)].join(" "),
+      (parentSub ? clean_(parentSub.OWNER_ENTITY) : "") || clean_(payload.ownerEntity || payload.OWNER_ENTITY) || (existing ? clean_(existing.OWNER_ENTITY) : ""),
+      clean_(payload.tenantEntity || payload.TENANT_ENTITY) || (existing ? clean_(existing.TENANT_ENTITY) : ""),
+      clean_(payload.tags || payload.TAGS) || (existing ? clean_(existing.TAGS) : "")
+    );
+    var addrTicket = clean_(payload.ticketNo || payload.TICKET_NO) || (existing ? clean_(existing.TICKET_NO) : "");
+    var beforeAddrSnap = existing ? { ip: existing.IP_ADDRESS, status: existing.STATUS, customerId: existing.CUSTOMER_ID, tenantEntity: existing.TENANT_ENTITY } : null;
+
     var now = new Date();
     var rec = {
       IP_RECORD_ID: existing ? clean_(existing.IP_RECORD_ID) : getNextIpamId_(DB.IPAM_ADDRESSES, "IP_RECORD_ID", "IPA"),
@@ -1897,7 +2336,15 @@ function apiSaveIpamAddress(sessionToken, payload) {
       CREATED_BY: existing ? existing.CREATED_BY : auth.actor,
       UPDATED_AT: now,
       UPDATED_BY: auth.actor,
-      IS_DELETED: false
+      IS_DELETED: false,
+      OWNER_ENTITY: entAddr.ownerEntity,
+      TENANT_ENTITY: entAddr.tenantEntity,
+      REGION_CODE: clean_(payload.regionCode || payload.REGION_CODE).toUpperCase() || (parentSub ? clean_(parentSub.REGION_CODE) : ""),
+      GATEWAY_ROUTER: clean_(payload.gatewayRouter || payload.GATEWAY_ROUTER) || (parentSub ? clean_(parentSub.GATEWAY_ROUTER) : ""),
+      GATEWAY_INTERFACE: clean_(payload.gatewayInterface || payload.GATEWAY_INTERFACE),
+      TICKET_NO: addrTicket,
+      QUARANTINE_UNTIL: status === "Quarantine" ? (clean_(payload.quarantineUntil || payload.QUARANTINE_UNTIL) || new Date(now.getTime() + 14 * 86400 * 1000).toISOString().slice(0, 10)) : "",
+      TAGS: entAddr.tags
     };
 
     if (existing) {
@@ -1906,14 +2353,18 @@ function apiSaveIpamAddress(sessionToken, payload) {
       appendObject_(DB.IPAM_ADDRESSES, rec);
     }
 
+    var afterAddrSnap = { ip: rec.IP_ADDRESS, status: rec.STATUS, customerId: rec.CUSTOMER_ID, tenantEntity: rec.TENANT_ENTITY };
     logAction_(auth.actor, existing ? "UPDATE" : "CREATE", "IPAM_ADDRESS", rec.IP_RECORD_ID,
-      (existing ? "Memperbarui" : "Mengalokasikan") + " IP " + rec.IP_ADDRESS + " (" + rec.VRF + ")" + (rec.CUSTOMER_ID ? " -> " + rec.CUSTOMER_ID : "") + ".");
+      (existing ? "Memperbarui" : "Mengalokasikan") + " IP " + rec.IP_ADDRESS + " (" + rec.OWNER_ENTITY + "/" + rec.VRF + ")" +
+      (addrTicket ? " [Tiket: " + addrTicket + "]" : "") + " | diff=" + JSON.stringify({ before: beforeAddrSnap, after: afterAddrSnap }));
 
     return {
       success: true,
       ipRecordId: rec.IP_RECORD_ID,
       ipAddress: rec.IP_ADDRESS,
       subnetId: rec.SUBNET_ID,
+      ownerEntity: rec.OWNER_ENTITY,
+      tenantEntity: rec.TENANT_ENTITY,
       customerId: rec.CUSTOMER_ID,
       matchStatus: rec.MATCH_STATUS,
       message: "IP " + rec.IP_ADDRESS + " berhasil " + (existing ? "diperbarui" : "dialokasikan") + "."
@@ -2617,7 +3068,21 @@ function normalizeIpamImportHeader_(header) {
     REMARK: "NOTES",
     REMARKS: "NOTES",
     SITE: "SITE_HINT",
-    SITE_NAME: "SITE_HINT"
+    SITE_NAME: "SITE_HINT",
+    OWNER_ENTITY: "OWNER_ENTITY",
+    ENTITY: "OWNER_ENTITY",
+    ENTITAS: "OWNER_ENTITY",
+    TENANT_ENTITY: "TENANT_ENTITY",
+    TENANT: "TENANT_ENTITY",
+    REGION: "REGION_CODE",
+    REGION_CODE: "REGION_CODE",
+    GATEWAY_INTERFACE: "GATEWAY_INTERFACE",
+    INTERFACE: "GATEWAY_INTERFACE",
+    TICKET_NO: "TICKET_NO",
+    TIKET: "TICKET_NO",
+    WO: "TICKET_NO",
+    TAGS: "TAGS",
+    TAG: "TAGS"
   };
   return aliases[h] || h;
 }
@@ -2765,6 +3230,13 @@ function parseIpamImportRows_(input) {
     var mRes = cachedMatch_(label, parsed, role, normStatus);
     var matchedCust = mRes.customerId ? cisIndex.byId[mRes.customerId] : null;
 
+    var entImport = inferIpamEntityAndTags_(
+      parsed, vrf, role,
+      [opts.sheetName, subName, label, desc, notes, opts.dcName].join(" "),
+      opts.ownerEntity, opts.tenantEntity, opts.tags
+    );
+    var regionCode = clean_(opts.regionCode).toUpperCase() || extractIpamRegionCode_([opts.sheetName, subName, notes].join(" "), opts.dcName);
+
     preview.push({
       rowNumber: opts.rowNumber || 1,
       sheetName: opts.sheetName || "",
@@ -2778,8 +3250,15 @@ function parseIpamImportRows_(input) {
       status: isSubnet && normStatus === "Available" ? "Free" : normStatus,
       dcId: opts.dcId || resolveDcId_(opts.dcName),
       dcName: clean_(opts.dcName),
+      regionCode: regionCode,
+      ownerEntity: entImport.ownerEntity,
+      tenantEntity: entImport.tenantEntity,
+      tags: entImport.tags,
       vlanId: clean_(opts.vlanId),
       gateway: clean_(opts.gateway),
+      gatewayRouter: cleanAndRedact_(opts.gatewayRouter || ""),
+      gatewayInterface: clean_(opts.gatewayInterface),
+      ticketNo: clean_(opts.ticketNo),
       hostname: hostname,
       macAddress: clean_(opts.macAddress),
       description: desc,
@@ -3147,7 +3626,9 @@ function parseIpamImportRows_(input) {
       var rawObj = {
         IP_OR_CIDR: "", MASK: "", RAW_CLIENT_NAME: "", SUBNET_NAME: "",
         VRF: "", ROLE: "", STATUS: "", DC_NAME: "", HOSTNAME: "",
-        VLAN_ID: "", GATEWAY: "", GATEWAY_ROUTER: "", MAC_ADDRESS: "", DESCRIPTION: "", NOTES: "", SITE_HINT: ""
+        VLAN_ID: "", GATEWAY: "", GATEWAY_ROUTER: "", GATEWAY_INTERFACE: "",
+        MAC_ADDRESS: "", DESCRIPTION: "", NOTES: "", SITE_HINT: "",
+        OWNER_ENTITY: "", TENANT_ENTITY: "", REGION_CODE: "", TICKET_NO: "", TAGS: ""
       };
       mappedHeaders.forEach(function(key, idx) {
         if (rawObj.hasOwnProperty(key) && rowVals[idx] !== undefined && clean_(rowVals[idx]) !== "") {
@@ -3245,8 +3726,15 @@ function parseIpamImportRows_(input) {
           status: normStatus,
           dcId: dcId,
           dcName: rawObj.DC_NAME,
+          regionCode: rawObj.REGION_CODE,
+          ownerEntity: rawObj.OWNER_ENTITY,
+          tenantEntity: rawObj.TENANT_ENTITY,
+          tags: rawObj.TAGS,
           vlanId: rawObj.VLAN_ID || extractVlanHintFromText_(notesCombined),
           gateway: rawObj.GATEWAY,
+          gatewayRouter: rawObj.GATEWAY_ROUTER,
+          gatewayInterface: rawObj.GATEWAY_INTERFACE,
+          ticketNo: rawObj.TICKET_NO,
           hostname: rawObj.HOSTNAME,
           macAddress: rawObj.MAC_ADDRESS,
           description: rawObj.DESCRIPTION,
@@ -3377,6 +3865,12 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
         ex.GATEWAY = r.gateway || ex.GATEWAY;
         ex.RAW_CLIENT_NAME = r.rawClientName || ex.RAW_CLIENT_NAME;
         ex.NOTES = r.notes || ex.NOTES;
+        ex.OWNER_ENTITY = clean_(ex.OWNER_ENTITY) || r.ownerEntity || "";
+        ex.TENANT_ENTITY = clean_(ex.TENANT_ENTITY) || r.tenantEntity || ex.OWNER_ENTITY;
+        ex.REGION_CODE = clean_(ex.REGION_CODE) || r.regionCode || "";
+        ex.GATEWAY_ROUTER = clean_(ex.GATEWAY_ROUTER) || r.gatewayRouter || "";
+        ex.GATEWAY_INTERFACE = clean_(ex.GATEWAY_INTERFACE) || r.gatewayInterface || "";
+        ex.TAGS = clean_(ex.TAGS) || r.tags || "";
         ex.UPDATED_AT = now;
         ex.UPDATED_BY = auth.actor;
         if (!clean_(ex.CUSTOMER_ID) && r.customerId) {
@@ -3388,6 +3882,7 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
         if (ex._row) dirtySubnets[ex.SUBNET_ID] = ex;
       } else {
         var par = findTightestParentSubnet_(r.parsed, r.vrf, allSubnets, "");
+        var ownE = (par ? clean_(par.OWNER_ENTITY) : "") || r.ownerEntity || "CIFO";
         var sRec = {
           SUBNET_ID: genSubId_(),
           PARENT_SUBNET_ID: par ? clean_(par.SUBNET_ID) : "",
@@ -3414,7 +3909,15 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
           CREATED_BY: auth.actor,
           UPDATED_AT: now,
           UPDATED_BY: auth.actor,
-          IS_DELETED: false
+          IS_DELETED: false,
+          OWNER_ENTITY: ownE,
+          TENANT_ENTITY: r.tenantEntity || ownE,
+          REGION_CODE: r.regionCode || (par ? clean_(par.REGION_CODE) : ""),
+          GATEWAY_ROUTER: r.gatewayRouter || (par ? clean_(par.GATEWAY_ROUTER) : ""),
+          GATEWAY_INTERFACE: r.gatewayInterface || "",
+          TICKET_NO: r.ticketNo || "",
+          QUARANTINE_UNTIL: "",
+          TAGS: r.tags || ""
         };
         subKeyMap[key] = sRec;
         allSubnets.push(sRec);
@@ -3486,6 +3989,12 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
         ex.MAC_ADDRESS = (r.macAddress || ex.MAC_ADDRESS || "").toUpperCase();
         ex.DESCRIPTION = r.description || ex.DESCRIPTION;
         ex.NOTES = r.notes || ex.NOTES;
+        ex.OWNER_ENTITY = clean_(ex.OWNER_ENTITY) || (parent ? clean_(parent.OWNER_ENTITY) : "") || r.ownerEntity || "";
+        ex.TENANT_ENTITY = clean_(ex.TENANT_ENTITY) || r.tenantEntity || ex.OWNER_ENTITY;
+        ex.REGION_CODE = clean_(ex.REGION_CODE) || r.regionCode || (parent ? clean_(parent.REGION_CODE) : "");
+        ex.GATEWAY_ROUTER = clean_(ex.GATEWAY_ROUTER) || r.gatewayRouter || "";
+        ex.GATEWAY_INTERFACE = clean_(ex.GATEWAY_INTERFACE) || r.gatewayInterface || "";
+        ex.TAGS = clean_(ex.TAGS) || r.tags || "";
         ex.UPDATED_AT = now;
         ex.UPDATED_BY = auth.actor;
         if (!clean_(ex.CUSTOMER_ID) && r.customerId) {
@@ -3497,6 +4006,7 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
         }
         if (ex._row) dirtyAddrs[ex.IP_RECORD_ID] = ex;
       } else {
+        var ownAddrE = (parent ? clean_(parent.OWNER_ENTITY) : "") || r.ownerEntity || "CIFO";
         var aRec = {
           IP_RECORD_ID: genAddrId_(),
           SUBNET_ID: parent ? clean_(parent.SUBNET_ID) : "",
@@ -3528,7 +4038,15 @@ function apiCommitIpamImport(sessionToken, payloadOrCsv, options) {
           CREATED_BY: auth.actor,
           UPDATED_AT: now,
           UPDATED_BY: auth.actor,
-          IS_DELETED: false
+          IS_DELETED: false,
+          OWNER_ENTITY: ownAddrE,
+          TENANT_ENTITY: r.tenantEntity || ownAddrE,
+          REGION_CODE: r.regionCode || (parent ? clean_(parent.REGION_CODE) : ""),
+          GATEWAY_ROUTER: r.gatewayRouter || (parent ? clean_(parent.GATEWAY_ROUTER) : ""),
+          GATEWAY_INTERFACE: r.gatewayInterface || "",
+          TICKET_NO: r.ticketNo || "",
+          QUARANTINE_UNTIL: "",
+          TAGS: r.tags || ""
         };
         addrKeyMap[key] = aRec;
         toInsertAddrs.push(aRec);
@@ -3690,4 +4208,690 @@ function apiTriggerIpamSubnetScan(sessionToken, subnetId, mode) {
     unsupportedRuntime: true,
     message: "Live Ping & SNMP ARP Scan hanya aktif pada server on-premise Node.js (branch nodejs-sql)."
   };
+}
+
+/**************** PRD-CIS-IPAM-001: SPLIT, MERGE, SMART FIND, RECLAIM, CLI SNIPPET & ENTITY NORMALIZER ****************/
+
+function apiSplitIpamSubnet(sessionToken, subnetId, targetPrefixLen, options) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  options = options || {};
+  var targetLen = parseInt(targetPrefixLen, 10);
+  if (isNaN(targetLen) || targetLen < 24 || targetLen > 32) {
+    throw new Error("Ukuran prefix split harus antara /24 s/d /32.");
+  }
+
+  return withLock_(function() {
+    var parent = findById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetId);
+    if (!parent || isTrue_(parent.IS_DELETED)) throw new Error("Parent subnet tidak ditemukan.");
+    if (Number(parent.IP_VERSION) !== 4) throw new Error("Split otomatis saat ini mendukung IPv4.");
+    if (targetLen <= Number(parent.PREFIX_LEN)) {
+      throw new Error("Prefix target (/" + targetLen + ") harus lebih spesifik dari parent (/" + parent.PREFIX_LEN + ").");
+    }
+
+    var allSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
+    var allAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
+    var requestedCount = Math.max(1, Math.min(32, parseInt(options.count, 10) || 2));
+    var freeBlocks = findNextFreeIpv4Subnets_(parent, targetLen, allSubnets, allAddrs, requestedCount);
+    if (!freeBlocks.length) {
+      throw makeConflictError_("Tidak ada rentang kosong berukuran /" + targetLen + " di dalam " + parent.CIDR + ".");
+    }
+
+    var now = new Date();
+    var maxSub = 0;
+    readObjects_(DB.IPAM_SUBNETS).forEach(function(r) {
+      var m = clean_(r.SUBNET_ID).match(/^SUB-(\d+)$/i);
+      if (m) maxSub = Math.max(maxSub, parseInt(m[1], 10));
+    });
+    var genId_ = function() { maxSub++; var s = String(maxSub); while (s.length < 4) s = "0" + s; return "SUB-" + s; };
+
+    var defaultRole = targetLen === 32 ? "Loopback Device" : (targetLen === 31 ? "PTP Backbone/BGP" : (clean_(options.role) || "Dedicated Client"));
+    var defaultStatus = clean_(options.status) || "Available";
+    var ownerEntity = clean_(parent.OWNER_ENTITY) || "CIFO";
+    var tenantEntity = normalizeIpamEntityCode_(options.tenantEntity) || ownerEntity;
+    var ticketNo = clean_(options.ticketNo);
+
+    var created = [];
+    freeBlocks.forEach(function(blk) {
+      var parsed = parseIpOrCidr_(blk.cidr);
+      var gwVal = "";
+      if (isTrue_(options.autoGateway) && targetLen <= 30) {
+        gwVal = parsed.firstUsable;
+      }
+      var rec = {
+        SUBNET_ID: genId_(),
+        PARENT_SUBNET_ID: clean_(parent.SUBNET_ID),
+        CIDR: parsed.cidr,
+        IP_VERSION: 4,
+        NETWORK_INT: parsed.networkInt,
+        BROADCAST_INT: parsed.broadcastInt,
+        PREFIX_LEN: targetLen,
+        SUBNET_NAME: clean_(options.subnetNamePrefix) ? (clean_(options.subnetNamePrefix) + " " + parsed.cidr) : (targetLen === 31 ? "PTP RFC3021 " + parsed.cidr : (targetLen === 32 ? "Loopback " + parsed.cidr : "Split " + parsed.cidr)),
+        VRF: clean_(parent.VRF),
+        ROLE: defaultRole,
+        STATUS: defaultStatus,
+        DC_ID: clean_(parent.DC_ID),
+        VLAN_ID: clean_(options.vlanId) || clean_(parent.VLAN_ID),
+        GATEWAY: gwVal,
+        CUSTOMER_ID: "",
+        RAW_CLIENT_NAME: "",
+        MATCH_STATUS: defaultStatus === "Available" ? "Free" : "Infrastructure",
+        MATCH_SCORE: 0,
+        MATCH_NOTE: "Hasil Split dari " + clean_(parent.CIDR) + (targetLen === 31 ? " (RFC 3021 PTP)" : ""),
+        SOURCE_LABEL: "Split",
+        NOTES: clean_(options.notes),
+        CREATED_AT: now,
+        CREATED_BY: auth.actor,
+        UPDATED_AT: now,
+        UPDATED_BY: auth.actor,
+        IS_DELETED: false,
+        OWNER_ENTITY: ownerEntity,
+        TENANT_ENTITY: tenantEntity,
+        REGION_CODE: clean_(parent.REGION_CODE),
+        GATEWAY_ROUTER: clean_(options.gatewayRouter) || clean_(parent.GATEWAY_ROUTER),
+        GATEWAY_INTERFACE: clean_(options.gatewayInterface),
+        TICKET_NO: ticketNo,
+        QUARANTINE_UNTIL: "",
+        TAGS: clean_(parent.TAGS)
+      };
+      created.push(rec);
+    });
+
+    appendObjectsBatch_(DB.IPAM_SUBNETS, created);
+    logAction_(auth.actor, "SPLIT", "IPAM_SUBNET", clean_(parent.SUBNET_ID),
+      "Split " + clean_(parent.CIDR) + " menjadi " + created.length + " sub-blok /" + targetLen + ": " +
+      created.map(function(c) { return c.CIDR; }).join(", ") + (ticketNo ? " [Tiket: " + ticketNo + "]" : ""));
+
+    return {
+      success: true,
+      parentCidr: clean_(parent.CIDR),
+      createdCount: created.length,
+      subnets: created.map(function(c) {
+        return {
+          subnetId: c.SUBNET_ID,
+          cidr: c.CIDR,
+          gateway: c.GATEWAY,
+          role: c.ROLE,
+          status: c.STATUS,
+          usableHosts: parseIpOrCidr_(c.CIDR).usableHosts
+        };
+      }),
+      message: "Berhasil memecah " + clean_(parent.CIDR) + " menjadi " + created.length + " sub-blok /" + targetLen + "."
+    };
+  });
+}
+
+function apiMergeIpamSubnets(sessionToken, subnetIdA, subnetIdB, ticketNo) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  return withLock_(function() {
+    var subA = findById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetIdA);
+    var subB = findById_(DB.IPAM_SUBNETS, "SUBNET_ID", subnetIdB);
+    if (!subA || isTrue_(subA.IS_DELETED) || !subB || isTrue_(subB.IS_DELETED)) {
+      throw new Error("Kedua subnet yang akan digabung harus ditemukan dan aktif.");
+    }
+    if (clean_(subA.SUBNET_ID) === clean_(subB.SUBNET_ID)) {
+      throw new Error("Pilih dua subnet sibling yang berbeda untuk digabung.");
+    }
+    if (Number(subA.IP_VERSION) !== 4 || Number(subB.IP_VERSION) !== 4) {
+      throw new Error("Merge otomatis hanya mendukung subnet IPv4.");
+    }
+    var pLen = Number(subA.PREFIX_LEN);
+    if (pLen !== Number(subB.PREFIX_LEN) || pLen <= 24) {
+      throw new Error("Kedua subnet harus memiliki ukuran prefix sama (mis. /30 + /30 atau /29 + /29).");
+    }
+    if (clean_(subA.VRF) !== clean_(subB.VRF)) {
+      throw makeConflictError_("Kedua subnet berada di VRF yang berbeda dan tidak dapat digabung.");
+    }
+
+    var pair = [subA, subB].sort(function(x, y) { return Number(x.NETWORK_INT) - Number(y.NETWORK_INT); });
+    var first = pair[0], second = pair[1];
+    var blockSize = Math.pow(2, 32 - pLen);
+    var mergedSize = blockSize * 2;
+    var startNum = Number(first.NETWORK_INT) >>> 0;
+    if ((Number(second.NETWORK_INT) >>> 0) !== ((startNum + blockSize) >>> 0) || (startNum % mergedSize) !== 0) {
+      throw makeConflictError_("Subnet " + first.CIDR + " dan " + second.CIDR + " bukan pasangan sibling CIDR yang bersebelahan dan sejajar.");
+    }
+
+    // Strict PRD US-203 check: ZERO Active, Reserved, Gateway, or Quarantine IPs or customer bindings allowed
+    var checkNotUsed_ = function(s) {
+      if (clean_(s.CUSTOMER_ID) !== "" || /^(active|reserved|quarantine)$/i.test(clean_(s.STATUS))) {
+        throw makeConflictError_("Merge ditolak: subnet " + s.CIDR + " masih berstatus " + s.STATUS + " atau terikat ke pelanggan.");
+      }
+    };
+    checkNotUsed_(first);
+    checkNotUsed_(second);
+
+    var mergedEnd = (startNum + mergedSize - 1) >>> 0;
+    var blockedAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) {
+      return !isTrue_(a.IS_DELETED) &&
+        clean_(a.VRF) === clean_(first.VRF) &&
+        Number(a.IP_VERSION) === 4 &&
+        Number(a.IP_INT) >= startNum && Number(a.IP_INT) <= mergedEnd &&
+        /^(active|reserved|quarantine|gateway)$/i.test(clean_(a.STATUS));
+    });
+    if (blockedAddrs.length > 0) {
+      throw makeConflictError_("Merge ditolak: masih ada " + blockedAddrs.length + " IP berstatus Active/Reserved/Quarantine di dalam rentang gabungan.");
+    }
+
+    var mergedCidr = uint32ToIpv4_(startNum) + "/" + (pLen - 1);
+    var parsedMerged = parseIpOrCidr_(mergedCidr);
+    var now = new Date();
+    var allSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
+    var existingMerged = allSubnets.find(function(s) { return clean_(s.VRF) === clean_(first.VRF) && clean_(s.CIDR) === mergedCidr; });
+
+    // Soft-delete both sibling subnets
+    first.IS_DELETED = true; first.UPDATED_AT = now; first.UPDATED_BY = auth.actor;
+    second.IS_DELETED = true; second.UPDATED_AT = now; second.UPDATED_BY = auth.actor;
+    writeObjectsBatch_(DB.IPAM_SUBNETS, [first, second]);
+
+    var mergedId = existingMerged ? clean_(existingMerged.SUBNET_ID) : getNextIpamId_(DB.IPAM_SUBNETS, "SUBNET_ID", "SUB");
+    if (!existingMerged) {
+      var remaining = allSubnets.filter(function(s) { return clean_(s.SUBNET_ID) !== clean_(first.SUBNET_ID) && clean_(s.SUBNET_ID) !== clean_(second.SUBNET_ID); });
+      var parentOfMerged = findTightestParentSubnet_(parsedMerged, clean_(first.VRF), remaining, "");
+      appendObject_(DB.IPAM_SUBNETS, {
+        SUBNET_ID: mergedId,
+        PARENT_SUBNET_ID: parentOfMerged ? clean_(parentOfMerged.SUBNET_ID) : clean_(first.PARENT_SUBNET_ID),
+        CIDR: parsedMerged.cidr,
+        IP_VERSION: 4,
+        NETWORK_INT: parsedMerged.networkInt,
+        BROADCAST_INT: parsedMerged.broadcastInt,
+        PREFIX_LEN: parsedMerged.prefixLen,
+        SUBNET_NAME: "Merged " + parsedMerged.cidr,
+        VRF: clean_(first.VRF),
+        ROLE: "POP Pool",
+        STATUS: "Available",
+        DC_ID: clean_(first.DC_ID),
+        VLAN_ID: clean_(first.VLAN_ID),
+        GATEWAY: "",
+        CUSTOMER_ID: "",
+        RAW_CLIENT_NAME: "",
+        MATCH_STATUS: "Free",
+        MATCH_SCORE: 0,
+        MATCH_NOTE: "Digabung dari " + first.CIDR + " + " + second.CIDR,
+        SOURCE_LABEL: "Merge",
+        NOTES: "",
+        CREATED_AT: now,
+        CREATED_BY: auth.actor,
+        UPDATED_AT: now,
+        UPDATED_BY: auth.actor,
+        IS_DELETED: false,
+        OWNER_ENTITY: clean_(first.OWNER_ENTITY) || "CIFO",
+        TENANT_ENTITY: clean_(first.OWNER_ENTITY) || "CIFO",
+        REGION_CODE: clean_(first.REGION_CODE),
+        GATEWAY_ROUTER: clean_(first.GATEWAY_ROUTER),
+        GATEWAY_INTERFACE: "",
+        TICKET_NO: clean_(ticketNo),
+        QUARANTINE_UNTIL: "",
+        TAGS: clean_(first.TAGS)
+      });
+    }
+
+    logAction_(auth.actor, "MERGE", "IPAM_SUBNET", mergedId,
+      "Merge sibling " + first.CIDR + " + " + second.CIDR + " -> " + parsedMerged.cidr + (clean_(ticketNo) ? " [Tiket: " + clean_(ticketNo) + "]" : ""));
+
+    return {
+      success: true,
+      mergedSubnetId: mergedId,
+      mergedCidr: parsedMerged.cidr,
+      message: "Berhasil menggabungkan " + first.CIDR + " + " + second.CIDR + " menjadi " + parsedMerged.cidr + "."
+    };
+  });
+}
+
+function apiSmartFindFreeBlocks(sessionToken, criteria) {
+  var auth = requireAuth_(sessionToken, "ipam:view");
+  ensureIpamTablesReady_();
+  criteria = criteria || {};
+
+  var targetEntity = normalizeIpamEntityCode_(criteria.ownerEntity || criteria.entity);
+  if (targetEntity === "ALL") targetEntity = "";
+  var targetRegion = clean_(criteria.regionCode || criteria.region).toUpperCase();
+  var targetDcId = clean_(criteria.dcId);
+  var targetVrf = clean_(criteria.vrf);
+  var targetPrefixLen = parseInt(criteria.prefixLen, 10) || 29;
+  var limit = Math.max(1, Math.min(10, parseInt(criteria.limit, 10) || 5));
+  if (targetPrefixLen < 24 || targetPrefixLen > 32) {
+    throw new Error("Ukuran prefix Smart Find harus antara /24 sampai /32.");
+  }
+
+  var hideCore = !auth.permissions["ipam:manage"] && !auth.permissions["sensitive:view_mgmt_ip"];
+  var allSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) {
+    return !isTrue_(s.IS_DELETED) && (!hideCore || !isIpamCoreRestricted_(s, true));
+  });
+  var allAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
+
+  // Candidate pools: IPv4 subnets whose prefixLen < targetPrefixLen and not directly assigned to a customer
+  var pools = allSubnets.filter(function(s) {
+    if (Number(s.IP_VERSION) !== 4) return false;
+    var pLen = Number(s.PREFIX_LEN);
+    if (pLen >= targetPrefixLen || pLen < 21) return false;
+    if (clean_(s.CUSTOMER_ID)) return false;
+    if (/^(dedicated client|customer static|ptp customer|loopback|loopback device)$/i.test(clean_(s.ROLE))) return false;
+    if (clean_(s.STATUS) === "Quarantine" || clean_(s.STATUS) === "Deprecated") return false;
+    var own = normalizeIpamEntityCode_(s.OWNER_ENTITY) || inferIpamEntityAndTags_(parseIpOrCidr_(s.CIDR), s.VRF, s.ROLE, s.SUBNET_NAME, s.OWNER_ENTITY, s.TENANT_ENTITY, s.TAGS).ownerEntity;
+    if (targetEntity && own !== targetEntity) return false;
+    if (targetVrf && clean_(s.VRF) !== targetVrf) return false;
+    if (targetDcId && clean_(s.DC_ID) !== targetDcId) return false;
+    var reg = clean_(s.REGION_CODE).toUpperCase() || extractIpamRegionCode_(s.SUBNET_NAME + " " + s.NOTES, clean_(s.DC_ID));
+    if (targetRegion && reg !== targetRegion) return false;
+    return true;
+  });
+
+  // Prefer /24 pools over /21-/23 aggregates when /24 children already exist
+  var slash24Pools = pools.filter(function(p) { return Number(p.PREFIX_LEN) === 24; });
+  var scanPools = (slash24Pools.length > 0 && targetPrefixLen > 24) ? slash24Pools : pools;
+
+  // Best-Fit scoring: prefer partially utilized pools (high util < 92%) to avoid fragmenting clean /24 blocks!
+  var scoredPools = scanPools.map(function(pool) {
+    var util = computeSubnetUtilization_(pool, allSubnets, allAddrs);
+    return { pool: pool, util: util };
+  }).sort(function(a, b) {
+    var aFull = a.util.utilizationPct >= 95 ? 1 : 0;
+    var bFull = b.util.utilizationPct >= 95 ? 1 : 0;
+    if (aFull !== bFull) return aFull - bFull;
+    // Best-fit: higher partial utilization first (leaves completely empty /24 pools intact!)
+    var aPartial = a.util.utilizationPct > 0 ? 0 : 1;
+    var bPartial = b.util.utilizationPct > 0 ? 0 : 1;
+    if (aPartial !== bPartial) return aPartial - bPartial;
+    return b.util.utilizationPct - a.util.utilizationPct;
+  });
+
+  var recommendations = [];
+  for (var i = 0; i < scoredPools.length && recommendations.length < limit; i++) {
+    var sp = scoredPools[i];
+    var p = sp.pool;
+    var found = findNextFreeIpv4Subnets_(p, targetPrefixLen, allSubnets, allAddrs, Math.min(2, limit - recommendations.length));
+    var ownE = normalizeIpamEntityCode_(p.OWNER_ENTITY) || inferIpamEntityAndTags_(parseIpOrCidr_(p.CIDR), p.VRF, p.ROLE, p.SUBNET_NAME, p.OWNER_ENTITY, p.TENANT_ENTITY, p.TAGS).ownerEntity;
+    var regCode = clean_(p.REGION_CODE).toUpperCase() || extractIpamRegionCode_(p.SUBNET_NAME + " " + p.NOTES, clean_(p.DC_ID));
+    found.forEach(function(blk) {
+      if (recommendations.length >= limit) return;
+      var parsedB = parseIpOrCidr_(blk.cidr);
+      recommendations.push({
+        cidr: blk.cidr,
+        prefixLen: targetPrefixLen,
+        usableHosts: parsedB.usableHosts,
+        firstUsable: parsedB.firstUsable,
+        lastUsable: parsedB.lastUsable,
+        parentSubnetId: clean_(p.SUBNET_ID),
+        parentCidr: clean_(p.CIDR),
+        parentName: clean_(p.SUBNET_NAME),
+        parentUtilPct: sp.util.utilizationPct,
+        ownerEntity: ownE,
+        vrf: clean_(p.VRF),
+        dcId: clean_(p.DC_ID),
+        regionCode: regCode,
+        vlanId: clean_(p.VLAN_ID),
+        gatewayRouter: clean_(p.GATEWAY_ROUTER),
+        strategy: sp.util.utilizationPct > 0 ? "Best-Fit (minimalkan fragmentasi)" : "Blok /24 baru tersedia"
+      });
+    });
+  }
+
+  return {
+    success: true,
+    criteria: { ownerEntity: targetEntity || "ALL", regionCode: targetRegion || "ALL", prefixLen: targetPrefixLen },
+    scannedPools: scanPools.length,
+    recommendations: recommendations,
+    message: recommendations.length
+      ? ("Ditemukan " + recommendations.length + " kandidat blok /" + targetPrefixLen + " optimal.")
+      : ("Tidak ditemukan blok kosong /" + targetPrefixLen + " untuk filter tersebut.")
+  };
+}
+
+function apiReclaimIpamRecord(sessionToken, payload) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  payload = payload || {};
+  var recType = clean_(payload.recordType).toUpperCase() || "ADDRESS";
+  var recId = clean_(payload.recordId);
+  var ticketNo = clean_(payload.ticketNo);
+  var routerVerified = isTrue_(payload.routerVerified);
+  if (!recId) throw new Error("recordId wajib diisi.");
+  if (!routerVerified) {
+    throw new Error("Harap centang konfirmasi bahwa konfigurasi IP pada router sudah dihapus sebelum Reclaim.");
+  }
+
+  return withLock_(function() {
+    var sheetName = recType === "SUBNET" ? DB.IPAM_SUBNETS : DB.IPAM_ADDRESSES;
+    var pkCol = recType === "SUBNET" ? "SUBNET_ID" : "IP_RECORD_ID";
+    var rec = findById_(sheetName, pkCol, recId);
+    if (!rec || isTrue_(rec.IS_DELETED)) throw new Error("Record IPAM tidak ditemukan.");
+
+    var ipLabel = recType === "SUBNET" ? clean_(rec.CIDR) : clean_(rec.IP_ADDRESS);
+    var beforeSnap = {
+      ipOrCidr: ipLabel,
+      status: clean_(rec.STATUS),
+      customerId: clean_(rec.CUSTOMER_ID),
+      rawClientName: clean_(rec.RAW_CLIENT_NAME),
+      quarantineUntil: clean_(rec.QUARANTINE_UNTIL)
+    };
+    var now = new Date();
+    var newStatus = recType === "SUBNET" ? "Available" : "Available";
+    var patch = {
+      STATUS: newStatus,
+      CUSTOMER_ID: "",
+      RAW_CLIENT_NAME: "",
+      MATCH_STATUS: "Free",
+      MATCH_SCORE: 0,
+      MATCH_NOTE: "Direclaim (Release to Available) oleh " + auth.actor + (ticketNo ? " [Tiket: " + ticketNo + "]" : ""),
+      QUARANTINE_UNTIL: "",
+      TICKET_NO: ticketNo,
+      UPDATED_AT: now,
+      UPDATED_BY: auth.actor
+    };
+    if (recType !== "SUBNET") {
+      patch.SITE_RECORD_ID = "";
+      patch.INTERCONNECTION_ID = "";
+    }
+    if (clean_(payload.notes)) patch.NOTES = clean_(payload.notes);
+    updateRowById_(sheetName, pkCol, recId, patch);
+
+    var afterSnap = { ipOrCidr: ipLabel, status: newStatus, customerId: "", rawClientName: "", ticketNo: ticketNo };
+    logAction_(auth.actor, "RELEASE", "IPAM_RECLAIM", recId,
+      "Reclaim " + ipLabel + " -> Available" + (ticketNo ? " [Tiket: " + ticketNo + "]" : "") +
+      " | diff=" + JSON.stringify({ before: beforeSnap, after: afterSnap }));
+
+    return {
+      success: true,
+      recordType: recType,
+      recordId: recId,
+      ipOrCidr: ipLabel,
+      status: newStatus,
+      message: ipLabel + " berhasil dilepas kembali ke status Available."
+    };
+  });
+}
+
+function apiGenerateIpamConfigSnippet(sessionToken, payload) {
+  requireAuth_(sessionToken, "ipam:view");
+  ensureIpamTablesReady_();
+  payload = payload || {};
+  var recType = clean_(payload.recordType).toUpperCase() || "ADDRESS";
+  var recId = clean_(payload.recordId);
+  var vendor = clean_(payload.vendor).toLowerCase() || "mikrotik";
+  var sheetName = recType === "SUBNET" ? DB.IPAM_SUBNETS : DB.IPAM_ADDRESSES;
+  var pkCol = recType === "SUBNET" ? "SUBNET_ID" : "IP_RECORD_ID";
+  var rec = recId ? findById_(sheetName, pkCol, recId) : null;
+  if (!rec || isTrue_(rec.IS_DELETED)) throw new Error("Record IPAM tidak ditemukan.");
+
+  var parent = recType === "SUBNET" ? null : (clean_(rec.SUBNET_ID) ? findById_(DB.IPAM_SUBNETS, "SUBNET_ID", rec.SUBNET_ID) : null);
+  var cust = clean_(rec.CUSTOMER_ID) ? findById_(DB.CUSTOMERS, "CUSTOMER_ID", rec.CUSTOMER_ID) : null;
+  var cidLabel = cust ? (clean_(cust.ID_PELANGGAN) || clean_(cust.CUSTOMER_ID)) : (clean_(rec.CUSTOMER_ID) || "UNASSIGNED");
+  var clientName = cust ? clean_(cust.CUSTOMER_NAME) : (clean_(rec.RAW_CLIENT_NAME) || clean_(rec.SUBNET_NAME) || "Client");
+  var entity = normalizeIpamEntityCode_(rec.TENANT_ENTITY || rec.OWNER_ENTITY) || "CIFO";
+  var vlanRaw = clean_(payload.vlanId || rec.VLAN_ID || (parent ? parent.VLAN_ID : ""));
+  var vlanNum = (vlanRaw.match(/\d+/) || ["100"])[0];
+  var iface = clean_(payload.interfaceName || rec.GATEWAY_INTERFACE) || (vendor === "juniper" ? "ae0" : (vendor === "huawei" ? "Eth-Trunk1" : (vendor === "mikrotik" ? "sfp-sfpplus1" : "Port-Channel1")));
+  var routerName = clean_(rec.GATEWAY_ROUTER || (parent ? parent.GATEWAY_ROUTER : "")) || "CORE-ROUTER";
+  var ticket = clean_(rec.TICKET_NO);
+
+  var parsed = parseIpOrCidr_(recType === "SUBNET" ? rec.CIDR : (rec.IP_ADDRESS + "/" + (Number(rec.PREFIX_LEN) || 30)));
+  var gwIp = recType === "SUBNET"
+    ? (clean_(rec.GATEWAY) || (parsed ? parsed.firstUsable : rec.CIDR))
+    : (parsed ? parsed.ip : rec.IP_ADDRESS);
+  var maskBits = parsed ? parsed.prefixLen : 30;
+  var gwWithPrefix = gwIp + "/" + maskBits;
+  var netmaskDotted = (function(p) {
+    var m = ipv4PrefixMask_(p);
+    return uint32ToIpv4_(m);
+  })(maskBits);
+  var desc = cidLabel + " | " + clientName + " | " + entity + (ticket ? " | " + ticket : "");
+  var safeVlanIface = "vlan" + vlanNum + "-" + clientName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 18);
+
+  var snippet = "";
+  if (vendor === "mikrotik") {
+    snippet = [
+      "# Router: " + routerName + " (MikroTik RouterOS v6/v7)",
+      "/interface vlan add name=\"" + safeVlanIface + "\" vlan-id=" + vlanNum + " interface=" + iface + " comment=\"" + desc + "\"",
+      "/ip address add address=" + gwWithPrefix + " interface=\"" + safeVlanIface + "\" comment=\"" + desc + "\"",
+      recType === "SUBNET" && parsed && parsed.prefixLen <= 30 ? ("# Usable Host Range: " + parsed.firstUsable + " - " + parsed.lastUsable + " (" + parsed.usableHosts + " usable)") : ""
+    ].filter(Boolean).join("\n");
+  } else if (vendor === "juniper") {
+    snippet = [
+      "# Router: " + routerName + " (Juniper Junos)",
+      "set interfaces " + iface + " unit " + vlanNum + " description \"" + desc + "\"",
+      "set interfaces " + iface + " unit " + vlanNum + " vlan-id " + vlanNum,
+      "set interfaces " + iface + " unit " + vlanNum + " family inet address " + gwWithPrefix
+    ].join("\n");
+  } else if (vendor === "huawei") {
+    snippet = [
+      "# Router: " + routerName + " (Huawei VRP)",
+      "interface " + iface + "." + vlanNum,
+      " description " + desc,
+      " dot1q termination vid " + vlanNum,
+      " ip address " + gwIp + " " + netmaskDotted,
+      " arp broadcast enable",
+      " undo shutdown",
+      "quit"
+    ].join("\n");
+  } else {
+    snippet = [
+      "! Router/Switch: " + routerName + " (Cisco IOS / Arista EOS)",
+      "interface " + iface + "." + vlanNum,
+      " description " + desc,
+      " encapsulation dot1Q " + vlanNum,
+      " ip address " + gwIp + " " + netmaskDotted,
+      " no shutdown",
+      "exit"
+    ].join("\n");
+  }
+
+  return {
+    success: true,
+    vendor: vendor,
+    routerName: routerName,
+    description: desc,
+    ipOrCidr: recType === "SUBNET" ? clean_(rec.CIDR) : clean_(rec.IP_ADDRESS),
+    snippet: snippet
+  };
+}
+
+function apiGetIpamAuditLogs(sessionToken, filters) {
+  requireAuth_(sessionToken, "ipam:view");
+  filters = filters || {};
+  var q = clean_(filters.search).toLowerCase();
+  var limit = Math.max(10, Math.min(300, parseInt(filters.limit, 10) || 120));
+  var logs = readObjects_(DB.LOGS).filter(function(l) {
+    var et = clean_(l.ENTITY_TYPE).toUpperCase();
+    if (et.indexOf("IPAM") !== 0) return false;
+    if (q) {
+      var hay = [l.ACTOR, l.ACTION, l.ENTITY_TYPE, l.ENTITY_ID, l.DESCRIPTION].join(" ").toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  });
+  logs.sort(function(a, b) {
+    return String(b.CREATED_AT || "").localeCompare(String(a.CREATED_AT || ""));
+  });
+  return {
+    success: true,
+    total: logs.length,
+    logs: logs.slice(0, limit).map(toClientObject_)
+  };
+}
+
+function apiNormalizeIpamEntities(sessionToken, options) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  options = options || {};
+  var createAggregates = options.createAggregates !== false;
+
+  return withLock_(function() {
+    var allSubnetsRaw = readObjects_(DB.IPAM_SUBNETS);
+    var allSubnets = allSubnetsRaw.filter(function(s) { return !isTrue_(s.IS_DELETED); });
+    var allAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
+    var now = new Date();
+    var dirtySubs = [];
+    var dirtyAddrs = [];
+
+    var subById = {};
+    allSubnets.forEach(function(s) { subById[clean_(s.SUBNET_ID)] = s; });
+
+    // 1. Classify /24 & aggregate subnets first, then child subnets inherit owner
+    allSubnets.sort(function(a, b) { return Number(a.PREFIX_LEN) - Number(b.PREFIX_LEN); });
+    allSubnets.forEach(function(s) {
+      var par = subById[clean_(s.PARENT_SUBNET_ID)] || null;
+      var parsed = parseIpOrCidr_(s.CIDR);
+      var ent = inferIpamEntityAndTags_(
+        parsed, s.VRF, s.ROLE,
+        [s.SUBNET_NAME, s.RAW_CLIENT_NAME, s.NOTES].join(" "),
+        (par ? clean_(par.OWNER_ENTITY) : "") || clean_(s.OWNER_ENTITY),
+        clean_(s.TENANT_ENTITY),
+        s.TAGS
+      );
+      var reg = clean_(s.REGION_CODE) || (par ? clean_(par.REGION_CODE) : "") || extractIpamRegionCode_(s.SUBNET_NAME + " " + s.NOTES, clean_(s.DC_ID));
+      var changed = (clean_(s.OWNER_ENTITY) !== ent.ownerEntity) ||
+        (clean_(s.TENANT_ENTITY) !== ent.tenantEntity) ||
+        (clean_(s.REGION_CODE) !== reg) ||
+        (clean_(s.TAGS) !== ent.tags);
+      if (changed) {
+        s.OWNER_ENTITY = ent.ownerEntity;
+        s.TENANT_ENTITY = ent.tenantEntity;
+        s.REGION_CODE = reg;
+        s.TAGS = ent.tags;
+        s.UPDATED_AT = now;
+        s.UPDATED_BY = auth.actor;
+        if (s._row) dirtySubs.push(s);
+      }
+    });
+
+    // 2. Optionally auto-create contiguous parent Aggregates (/21, /22, /23) for grouped /24 blocks of the same Entity & VRF
+    var aggregatesCreated = [];
+    if (createAggregates) {
+      var existingCidrKey = {};
+      allSubnets.forEach(function(s) { existingCidrKey[clean_(s.VRF) + "|" + clean_(s.CIDR)] = s; });
+      var maxSub = 0;
+      allSubnetsRaw.forEach(function(r) {
+        var m = clean_(r.SUBNET_ID).match(/^SUB-(\d+)$/i);
+        if (m) maxSub = Math.max(maxSub, parseInt(m[1], 10));
+      });
+      var genId_ = function() { maxSub++; var s = String(maxSub); while (s.length < 4) s = "0" + s; return "SUB-" + s; };
+
+      var groups = {};
+      allSubnets.forEach(function(s) {
+        if (Number(s.IP_VERSION) === 4 && Number(s.PREFIX_LEN) === 24 && clean_(s.OWNER_ENTITY) !== "INFRA") {
+          var gk = clean_(s.OWNER_ENTITY) + "|" + clean_(s.VRF);
+          if (!groups[gk]) groups[gk] = [];
+          groups[gk].push(s);
+        }
+      });
+
+      Object.keys(groups).forEach(function(gk) {
+        var list = groups[gk].sort(function(a, b) { return Number(a.NETWORK_INT) - Number(b.NETWORK_INT); });
+        var byNet = {};
+        list.forEach(function(s) { byNet[Number(s.NETWORK_INT) >>> 0] = s; });
+        var covered = {};
+
+        [21, 22, 23].forEach(function(aggLen) {
+          var num24 = Math.pow(2, 24 - aggLen);
+          var span = num24 * 256;
+          list.forEach(function(s) {
+            var n = Number(s.NETWORK_INT) >>> 0;
+            if (covered[n] || (n % span) !== 0) return;
+            var allPresent = true;
+            var members = [];
+            for (var k = 0; k < num24; k++) {
+              var mNet = (n + k * 256) >>> 0;
+              if (!byNet[mNet] || covered[mNet]) { allPresent = false; break; }
+              members.push(byNet[mNet]);
+            }
+            if (!allPresent) return;
+            var aggCidr = uint32ToIpv4_(n) + "/" + aggLen;
+            var aggKey = clean_(s.VRF) + "|" + aggCidr;
+            var aggSub = existingCidrKey[aggKey];
+            if (!aggSub) {
+              var pAgg = parseIpOrCidr_(aggCidr);
+              aggSub = {
+                SUBNET_ID: genId_(),
+                PARENT_SUBNET_ID: "",
+                CIDR: pAgg.cidr,
+                IP_VERSION: 4,
+                NETWORK_INT: pAgg.networkInt,
+                BROADCAST_INT: pAgg.broadcastInt,
+                PREFIX_LEN: aggLen,
+                SUBNET_NAME: clean_(s.OWNER_ENTITY) + " Aggregate " + pAgg.cidr + " (" + num24 + "x/24)",
+                VRF: clean_(s.VRF),
+                ROLE: "Aggregate",
+                STATUS: "Active",
+                DC_ID: "",
+                VLAN_ID: "",
+                GATEWAY: "",
+                CUSTOMER_ID: "",
+                RAW_CLIENT_NAME: "",
+                MATCH_STATUS: "Infrastructure",
+                MATCH_SCORE: 0,
+                MATCH_NOTE: "Auto-aggregate " + num24 + " blok /24 milik " + clean_(s.OWNER_ENTITY),
+                SOURCE_LABEL: "Auto-Aggregate",
+                NOTES: "",
+                CREATED_AT: now,
+                CREATED_BY: auth.actor,
+                UPDATED_AT: now,
+                UPDATED_BY: auth.actor,
+                IS_DELETED: false,
+                OWNER_ENTITY: clean_(s.OWNER_ENTITY),
+                TENANT_ENTITY: clean_(s.OWNER_ENTITY),
+                REGION_CODE: "",
+                GATEWAY_ROUTER: "",
+                GATEWAY_INTERFACE: "",
+                TICKET_NO: "",
+                QUARANTINE_UNTIL: "",
+                TAGS: members.some(function(m) { return clean_(m.TAGS).indexOf("Legacy: JCM") !== -1; }) ? "Legacy: JCM" : ""
+              };
+              existingCidrKey[aggKey] = aggSub;
+              aggregatesCreated.push(aggSub);
+            }
+            members.forEach(function(m) {
+              covered[Number(m.NETWORK_INT) >>> 0] = true;
+              if (clean_(m.PARENT_SUBNET_ID) !== clean_(aggSub.SUBNET_ID)) {
+                m.PARENT_SUBNET_ID = aggSub.SUBNET_ID;
+                m.UPDATED_AT = now;
+                m.UPDATED_BY = auth.actor;
+                if (m._row && dirtySubs.indexOf(m) === -1) dirtySubs.push(m);
+              }
+            });
+          });
+        });
+      });
+    }
+
+    // 3. Classify host addresses inheriting owner from parent subnet + detecting cross-entity tenant
+    allAddrs.forEach(function(a) {
+      var par = subById[clean_(a.SUBNET_ID)] || null;
+      var parsed = parseIpOrCidr_(a.IP_ADDRESS);
+      var ent = inferIpamEntityAndTags_(
+        parsed, a.VRF, a.ASSIGNMENT_TYPE,
+        [par ? par.SUBNET_NAME : "", a.RAW_CLIENT_NAME, a.DESCRIPTION, a.NOTES].join(" "),
+        (par ? clean_(par.OWNER_ENTITY) : "") || clean_(a.OWNER_ENTITY),
+        clean_(a.TENANT_ENTITY),
+        a.TAGS
+      );
+      var reg = clean_(a.REGION_CODE) || (par ? clean_(par.REGION_CODE) : "");
+      if (clean_(a.OWNER_ENTITY) !== ent.ownerEntity || clean_(a.TENANT_ENTITY) !== ent.tenantEntity || clean_(a.REGION_CODE) !== reg || clean_(a.TAGS) !== ent.tags) {
+        a.OWNER_ENTITY = ent.ownerEntity;
+        a.TENANT_ENTITY = ent.tenantEntity;
+        a.REGION_CODE = reg;
+        a.TAGS = ent.tags;
+        a.UPDATED_AT = now;
+        a.UPDATED_BY = auth.actor;
+        if (a._row) dirtyAddrs.push(a);
+      }
+    });
+
+    if (aggregatesCreated.length > 0) appendObjectsBatch_(DB.IPAM_SUBNETS, aggregatesCreated);
+    if (dirtySubs.length > 0) writeObjectsBatch_(DB.IPAM_SUBNETS, dirtySubs);
+    if (dirtyAddrs.length > 0) writeObjectsBatch_(DB.IPAM_ADDRESSES, dirtyAddrs);
+
+    logAction_(auth.actor, "NORMALIZE", "IPAM_ENTITIES", "MULTI_ENTITY",
+      "Normalisasi Multi-Entity IPAM: +" + aggregatesCreated.length + " aggregate, " + dirtySubs.length + " subnet & " + dirtyAddrs.length + " IP diperbarui.");
+
+    return {
+      success: true,
+      aggregatesCreated: aggregatesCreated.length,
+      createdAggregateCidrs: aggregatesCreated.map(function(a) { return a.CIDR; }),
+      subnetsUpdated: dirtySubs.length,
+      addressesUpdated: dirtyAddrs.length,
+      message: "Normalisasi Multi-Entity selesai: +" + aggregatesCreated.length + " parent aggregate, " + dirtySubs.length + " subnet & " + dirtyAddrs.length + " IP diklasifikasikan ke CIFO/SIMAYA/FORTIVA/INFRA."
+    };
+  });
 }
