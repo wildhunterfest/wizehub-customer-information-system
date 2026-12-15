@@ -1736,3 +1736,82 @@
     </form>
   </div>
 </div>
+
+<!-- SPLIT PAYMENT COMPONENT MODAL -->
+<div id="paymentSplitModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('paymentSplitModal')">
+  <div class="modal-panel modal-md">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">Skema Pembayaran Pelanggan</div>
+        <h2 id="paymentSplitModalTitle" class="font-display font-extrabold text-[17px]">Tambah Komponen Split Payment</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('paymentSplitModal')">×</button>
+    </div>
+    <form onsubmit="submitPaymentSplitModal(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="psCustomerId">
+        <input type="hidden" id="psSplitId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label" for="psMethod">Metode Pembayaran *</label>
+            <select id="psMethod" class="field" required onchange="onPaymentSplitMethodChange()">
+              <option value="Fresh Money">Fresh Money (Invoice / Tunai)</option>
+              <option value="Semi Barter">Semi Barter</option>
+              <option value="Barter">Barter Penuh</option>
+              <option value="Voucher / Kompensasi">Voucher / Kompensasi</option>
+            </select>
+          </div>
+          <div id="psPartnerProductWrap">
+            <label class="field-label" for="psPartnerProduct">Produk Barter / Mitra</label>
+            <input id="psPartnerProduct" class="field" list="psPartnerProductPresets" placeholder="Contoh: Walanja">
+            <datalist id="psPartnerProductPresets">
+              <option value="Walanja"></option>
+              <option value="Produk Perusahaan"></option>
+              <option value="Voucher / Kamar Hotel"></option>
+              <option value="Sponsor / Kompensasi"></option>
+            </datalist>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label" for="psAmount">Nominal (Rp) *</label>
+            <input id="psAmount" class="field font-mono font-bold" required placeholder="Contoh: 3500000 atau Rp 1.110.000">
+          </div>
+          <div>
+            <label class="field-label" for="psNoFb">No. FB / Referensi Kontrak</label>
+            <input id="psNoFb" class="field font-mono" placeholder="Contoh: FB/0726/011">
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="psServiceLabel">Keterangan Layanan / Komponen</label>
+          <input id="psServiceLabel" class="field" placeholder="Contoh: Enterprise 100 Mbps (Fresh Money) / Semi Barter 50:50">
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label" for="psPeriodStart">Periode Mulai</label>
+            <input id="psPeriodStart" type="date" class="field font-mono">
+          </div>
+          <div>
+            <label class="field-label" for="psPeriodEnd">Periode Berakhir</label>
+            <input id="psPeriodEnd" type="date" class="field font-mono">
+          </div>
+          <div>
+            <label class="field-label" for="psStatus">Status</label>
+            <select id="psStatus" class="field">
+              <option value="Active">Active</option>
+              <option value="Inactive">Inactive</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label" for="psNotes">Catatan Internal</label>
+          <input id="psNotes" class="field" placeholder="Catatan skema barter / jadwal penagihan">
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('paymentSplitModal')">Batal</button>
+        <button id="btnSavePaymentSplit" type="submit" class="btn-primary">Simpan Komponen</button>
+      </div>
+    </form>
+  </div>
+</div>

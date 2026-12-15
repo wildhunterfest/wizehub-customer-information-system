@@ -38,6 +38,25 @@
   <!-- FULL SPREADSHEET SCHEMA FIELDS (ALL 80 COLUMNS IN 6 GROUPS) -->
   <div id="detExtendedSections" class="space-y-4 mb-5"></div>
 
+  <!-- PAYMENT SCHEME & SPLIT PAYMENT SECTION (FRESH MONEY + BARTER / WALANJA) -->
+  <div id="detPaymentSchemeCard" class="card overflow-hidden mb-5">
+    <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="font-display font-bold text-[14px]">Skema Pembayaran &amp; Split Payment</div>
+          <span id="detPaymentSchemeBadge" class="badge badge-gray">Full Fresh Money</span>
+          <span id="detPaymentTotalBadge" class="badge badge-green font-mono">Rp 0</span>
+        </div>
+        <div class="text-[10.5px] text-slate-400 mt-0.5">Pecahan pembayaran pada 1 layanan/site (Fresh Money, Barter / Semi Barter dengan produk perusahaan seperti Walanja) — terpisah dari Multi-Site Bundling.</div>
+      </div>
+      <button type="button" class="btn-secondary !py-1.5 permission-customer-edit" onclick="openPaymentSplitModal('')">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Tambah Komponen Split</span>
+      </button>
+    </div>
+    <div id="detPaymentSummaryBar" class="hidden px-5 py-3 border-b border-slate-100 bg-slate-50/50"></div>
+    <div id="detPaymentSplitsTable" class="table-wrap"></div>
+  </div>
+
   <!-- MULTI-SITE / BUNDLING SITES SECTION -->
   <div id="detBundlingSitesCard" class="card overflow-hidden mb-5">
     <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3">
@@ -47,7 +66,7 @@
           <span id="detSiteTotalBadge" class="badge badge-blue">0 Site</span>
           <span id="detSiteMrrBadge" class="badge badge-green font-mono">Rp 0</span>
         </div>
-        <div id="detSiteBreakdownText" class="text-[10.5px] text-slate-400 mt-0.5">Kelola titik/site pelanggan ini — tambah, kurangi, atau ubah status (Active / Churn / Terminate).</div>
+        <div id="detSiteBreakdownText" class="text-[10.5px] text-slate-400 mt-0.5">Khusus pelanggan multi-site (&gt;1 lokasi/titik instalasi fisik berbeda) — tambah, kurangi, atau ubah status (Active / Churn / Terminate).</div>
       </div>
       <button class="btn-primary !py-1.5 permission-customer-edit" onclick="openCustomerSiteModal(state.detailData?.customer?.CUSTOMER_ID || '')">＋ Tambah Site</button>
     </div>

@@ -842,10 +842,14 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
       var interactions = readObjects_(DB.INTERACTIONS).filter(function(r) { return !isTrue_(r.IS_DELETED); });
       var openFollowUps = interactions.filter(function(r) { return clean_(r.FOLLOW_UP_STATUS).toLowerCase() === "open"; }).length;
       var dupAudit = typeof auditCustomerDuplicatesInternal_ === "function" ? auditCustomerDuplicatesInternal_({}) : { summary: { duplicateClusters: 0, excessDuplicateRecords: 0 }, clusters: [] };
+      var splitPaymentCustomers = typeof buildCustomerPaymentSummary_ === "function"
+        ? allActive.filter(function(c) { return buildCustomerPaymentSummary_(c).isSplitPayment; }).length
+        : 0;
       metrics = {
         totalActive: allActive.length,
         archived: archived.length,
         localLoop: localLoopCount,
+        splitPaymentCustomers: splitPaymentCustomers,
         needsReview: needsRevCount,
         duplicateClusters: (dupAudit.summary && dupAudit.summary.duplicateClusters) || 0,
         excessDuplicateRecords: (dupAudit.summary && dupAudit.summary.excessDuplicateRecords) || 0,
@@ -866,17 +870,23 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
       var bnd = apiGetReconciliationOverview(sessionToken, {}) || {};
       var tot = bnd.totals || {};
       var unmatchedSites = (bnd.sites || []).filter(function(x) { return clean_(x.MATCH_STATUS).toLowerCase() !== "matched"; }).length;
+      var splitAuditBnd = typeof auditSplitPaymentSitesInternal_ === "function" ? auditSplitPaymentSitesInternal_() : { summary: { affectedCustomers: 0, misclassifiedSiteRows: 0 } };
       metrics = {
         bundledClients: (bnd.clients || []).length,
         totalSites: (bnd.sites || []).length,
         activeSites: tot.activeSites || 0,
         churnSites: tot.churnSites || 0,
         terminateSites: tot.terminateSites || 0,
-        unmatchedSites: unmatchedSites
+        unmatchedSites: unmatchedSites,
+        misclassifiedSplitPaymentSites: splitAuditBnd.summary.misclassifiedSiteRows || 0
       };
       if (unmatchedSites > 0) {
         status = "WARN";
         alerts.push(unmatchedSites + " site cabang bundling belum cocok otomatis ke Master Pelanggan.");
+      }
+      if ((splitAuditBnd.summary.misclassifiedSiteRows || 0) > 0) {
+        status = "WARN";
+        alerts.push(splitAuditBnd.summary.misclassifiedSiteRows + " baris Split Payment pada 1 site fisik masih berada di Multi-Site Bundling — pindahkan ke Skema Pembayaran.");
       }
       if (includeData) data = { clients: (bnd.clients || []).slice(0, limit), sites: (bnd.sites || []).slice(0, limit) };
 

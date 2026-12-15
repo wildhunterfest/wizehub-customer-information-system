@@ -646,12 +646,19 @@ function syncAndReconcileBundlingInternal_(actor, options) {
   if (toInsertSites.length > 0) appendObjectsBatch_(DB.SITES, toInsertSites);
   if (toUpdateSites.length > 0) writeObjectsBatch_(DB.SITES, toUpdateSites);
 
+  // Automatically separate same-physical-site Split Payment entries (Fresh Money + Barter/Walanja) out of Multi-Site Bundling
+  var splitReclassified = { customersUpdated: 0, sitesMigrated: 0, splitsCreated: 0 };
+  if (typeof migrateSplitPaymentSitesNoLock_ === "function") {
+    splitReclassified = migrateSplitPaymentSitesNoLock_(actor, "");
+  }
+
   upsertSetting_("BUNDLING_SEED_IMPORTED", "true", actor);
   upsertSetting_("LAST_BUNDLING_SYNC_AT", nowIso, actor);
 
-  var msg = "Rekonsiliasi " + groups.length + " klien bundling (" + incomingRecords.length + " site): " +
+  var msg = "Rekonsiliasi " + groups.length + " klien bundling (" + incomingRecords.length + " baris): " +
     matchedCompanyCount + " cocok database, " + createdCompanyCount + " dibuat baru, +" +
-    toInsertSites.length + " site ditambahkan, " + toUpdateSites.length + " diperbarui.";
+    toInsertSites.length + " site ditambahkan, " + toUpdateSites.length + " diperbarui" +
+    (splitReclassified.sitesMigrated > 0 ? (", " + splitReclassified.sitesMigrated + " baris Split Payment dipisahkan ke Skema Pembayaran.") : ".");
   logAction_(actor, "SYNC", "BUNDLING", "ALL", msg);
 
   return {
@@ -662,6 +669,7 @@ function syncAndReconcileBundlingInternal_(actor, options) {
     updated: toUpdateSites.length,
     matchedCustomers: matchedCompanyCount,
     createdCustomers: createdCompanyCount,
+    splitPaymentMigrated: splitReclassified.sitesMigrated || 0,
     message: msg
   };
 }
