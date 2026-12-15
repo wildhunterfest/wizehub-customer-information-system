@@ -1164,12 +1164,12 @@ async function run() {
             assert.strictEqual(snmpStJson.listener.webhookSecret, undefined, 'SNMP status API must strip webhookSecret');
             assert.ok(snmpStJson.switchConnectivity.total >= 1);
 
-            console.log('12. Testing Customer Duplicate Audit REST API, CLI Dedup Script, ?externalId Lookup & Merged Alias Resolution...');
+            console.log('12. Testing Customer Duplicate Audit REST API, Split Payment Separation, CLI Dedup Script & Alias Resolution...');
             const { dedupCustomersWithRuntime } = require('../scripts/dedup-customers');
             const nowT12 = new Date();
             runtime2.sandbox.appendObjectsBatch_(runtime2.sandbox.DB.CUSTOMERS, [
-              { CUSTOMER_ID: 'CUS-9101', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Bot Dedup Demo', COMPANY_NAME: 'PT Bot Dedup Demo', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-BOT-9100', MRR_AFTER_TAX: 'Rp 3.500.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-BOT-9100' }) },
-              { CUSTOMER_ID: 'CUS-9102', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Bot Dedup Demo', COMPANY_NAME: 'PT Bot Dedup Demo', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-BOT-9100', MRR_AFTER_TAX: 'Rp 1.250.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-BOT-9100' }) }
+              { CUSTOMER_ID: 'CUS-9101', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Bot Hotel Demo', COMPANY_NAME: 'PT Bot Hotel Demo', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-BOT-9100', SERVICE_TYPE: 'Enterprise 100 Mbps (Fresh Money)', MRR_AFTER_TAX: 'Rp 3.500.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-BOT-9100' }) },
+              { CUSTOMER_ID: 'CUS-9102', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Bot Hotel Demo', COMPANY_NAME: 'PT Bot Hotel Demo', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-BOT-9100', SERVICE_TYPE: 'Enterprise 100 Mbps (Semi Barter 50:50)', MRR_AFTER_TAX: 'Rp 1.110.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-BOT-9100' }) }
             ]);
             const dupApiBefore = await httpRequest(`${baseUrl}/api/v1/customers/duplicates`, 'GET', null, fullKeyHdr);
             assert.strictEqual(dupApiBefore.status, 200);
@@ -1180,17 +1180,32 @@ async function run() {
             assert.ok(cliDedupOut.mergeResult && cliDedupOut.mergeResult.recordsMerged >= 1);
             assert.strictEqual(cliDedupOut.mergeResult.remainingDuplicates, 0);
 
-            // Bot exact externalId query returns strictly 1 canonical record!
+            // Bot exact externalId query returns strictly 1 canonical record with Split Payment (0 fake Bundling sites)!
             const botExtRes = await httpRequest(`${baseUrl}/api/v1/customers?externalId=ID-BOT-9100`, 'GET', null, fullKeyHdr);
             assert.strictEqual(botExtRes.status, 200);
             const botExtJson = JSON.parse(botExtRes.body).result;
             assert.strictEqual(botExtJson.items.length, 1, 'After dedup, externalId query must return exactly 1 canonical customer');
             assert.strictEqual(botExtJson.items[0].CUSTOMER_ID, 'CUS-9101');
+            assert.strictEqual(botExtJson.items[0].IS_SPLIT_PAYMENT, true);
+            assert.strictEqual(botExtJson.items[0].SITE_TOTAL, 0, 'Same-site Split Payment must NOT create fake Bundling Sites');
 
-            // Bot sites query unwraps array cleanly & includes preserved Rp 1.250.000 service
+            // Bot ?paymentScheme=split & /customers/:id/payment-splits endpoints
+            const botSplitList = await httpRequest(`${baseUrl}/api/v1/customers?paymentScheme=split`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(botSplitList.status, 200);
+            assert.ok(JSON.parse(botSplitList.body).result.items.some(c => c.CUSTOMER_ID === 'CUS-9101'));
+
+            const botSplitsRes = await httpRequest(`${baseUrl}/api/v1/customers/CUS-9101/payment-splits`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(botSplitsRes.status, 200);
+            const botSplitsJson = JSON.parse(botSplitsRes.body).result.paymentSummary;
+            assert.strictEqual(botSplitsJson.freshMoneyAmount, 3500000);
+            assert.strictEqual(botSplitsJson.barterAmount, 1110000);
+            assert.strictEqual(botSplitsJson.totalAmount, 4610000);
+            assert.ok(botSplitsJson.partnerProducts.includes('Walanja'));
+
+            // Bot sites query unwraps cleanly (0 sites for single-site split payment client)
             const botSitesRes = await httpRequest(`${baseUrl}/api/v1/sites?customerId=CUS-9101`, 'GET', null, fullKeyHdr);
             assert.strictEqual(botSitesRes.status, 200);
-            assert.ok(JSON.parse(botSitesRes.body).result.total >= 1);
+            assert.strictEqual(JSON.parse(botSitesRes.body).result.total, 0);
 
             // Bot lookup via retired CUS-9102 alias resolves cleanly to canonical CUS-9101
             const botAliasRes = await httpRequest(`${baseUrl}/api/v1/customers/CUS-9102`, 'GET', null, fullKeyHdr);

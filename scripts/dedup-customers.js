@@ -44,8 +44,10 @@ async function dedupCustomersWithRuntime(runtime, opts = {}) {
   try {
     const auditBefore = await runtime.callRpc('apiAuditCustomerDuplicates', [token]);
     let mergeResult = null;
-    if (opts.apply && auditBefore.summary.duplicateClusters > 0) {
-      mergeResult = await runtime.callRpc('apiConsolidateCustomerDuplicates', [token, { skipValidation: false }]);
+    const needsWork = (auditBefore.summary.duplicateClusters > 0) ||
+      ((auditBefore.summary.misclassifiedSplitPaymentSites || 0) > 0);
+    if (opts.apply && needsWork) {
+      mergeResult = await runtime.callRpc('apiConsolidateCustomerDuplicates', [token, { skipValidation: false, reclassifySplitSites: true }]);
     }
     return {
       actor: sb.clean_(adminUser.EMAIL || adminUser.NAME),
@@ -80,10 +82,11 @@ async function main() {
     const out = await dedupCustomersWithRuntime(runtime, opts);
     const sum = out.auditBefore.summary;
     const clusters = out.auditBefore.clusters || [];
+    const splitGroups = out.auditBefore.splitPaymentSites || [];
     const reviews = out.auditBefore.reviewClusters || [];
 
     console.log(`[cis:dedup] Audit selesai: ${sum.totalActiveCustomers} pelanggan aktif | ${sum.duplicateClusters} klaster duplikat (${sum.excessDuplicateRecords} CUSTOMER_ID ganda berlebih) -> ${sum.uniqueCustomersAfterDedup} pelanggan unik pasca-merge.`);
-    console.log(`            Rincian klaster: ID_PELANGGAN identik=${sum.byExactExternalId}, Nama/Kontak sama=${sum.byNameAndContact}, Tinjauan manual (ID beda)=${sum.manualReviewClusters}`);
+    console.log(`            Rincian klaster: ID_PELANGGAN identik=${sum.byExactExternalId}, Nama/Kontak sama=${sum.byNameAndContact}, Split Payment salah masuk Bundling=${sum.misclassifiedSplitPaymentSites || 0} baris (${sum.misclassifiedSplitPaymentCustomers || 0} pelanggan), Tinjauan manual (ID beda)=${sum.manualReviewClusters}`);
 
     if (clusters.length > 0) {
       const preview = clusters.slice(0, opts.showLimit);
@@ -91,6 +94,15 @@ async function main() {
       preview.forEach((cl, idx) => {
         const dupIds = cl.duplicates.map(d => d.customerId).join(', ');
         console.log(`  ${idx + 1}. ${cl.companyName}${cl.externalId ? ' [' + cl.externalId + ']' : ''} (${cl.sourceSheet || 'Portal'}) -> Master: ${cl.recommendedMasterId} | Merge: ${dupIds}`);
+      });
+    }
+
+    if (splitGroups.length > 0) {
+      const spPrev = splitGroups.slice(0, opts.showLimit);
+      console.log(`\nDaftar Split Payment yang salah masuk Multi-Site Bundling (menampilkan ${spPrev.length} dari ${splitGroups.length}):`);
+      spPrev.forEach((sg, idx) => {
+        const compDesc = (sg.components || []).map(c => `${c.detectedMethod}${c.detectedPartnerProduct ? '(' + c.detectedPartnerProduct + ')' : ''} ${c.priceExcPpn}`).join(' + ');
+        console.log(`  ${idx + 1}. ${sg.customerId} · ${sg.companyName} [Site: ${sg.siteName || '-'}] -> ${compDesc}`);
       });
     }
 
@@ -103,15 +115,16 @@ async function main() {
 
     if (opts.dryRun) {
       console.log('\n[cis:dedup] Mode DRY-RUN (tidak ada perubahan ditulis ke database).');
-      if (clusters.length > 0) {
-        console.log('            Jalankan "node scripts/dedup-customers.js --apply" untuk menggabungkan seluruh duplikat secara lossless.');
+      if (clusters.length > 0 || splitGroups.length > 0) {
+        console.log('            Jalankan "node scripts/dedup-customers.js --apply" untuk menggabungkan duplikat & memindahkan Split Payment dari Bundling secara lossless.');
       }
     } else if (out.mergeResult) {
       const mr = out.mergeResult;
       console.log(`\n[cis:dedup] ${mr.message}`);
-      console.log(`            Sisa klaster duplikat: ${mr.remainingDuplicates} | Jalankan "supervisorctl restart customer-app" agar cache server live langsung diperbarui.`);
+      console.log(`            Sisa klaster duplikat: ${mr.remainingDuplicates} | Sisa Split Payment di Bundling: ${mr.remainingSplitPaymentSites || 0}`);
+      console.log('            Jalankan "supervisorctl restart customer-app" agar cache server live langsung diperbarui.');
     } else {
-      console.log('\n[cis:dedup] Database sudah bersih — 0 klaster duplikat.');
+      console.log('\n[cis:dedup] Database sudah bersih — 0 klaster duplikat & 0 salah klasifikasi Split Payment.');
     }
   } finally {
     await pool.end();
