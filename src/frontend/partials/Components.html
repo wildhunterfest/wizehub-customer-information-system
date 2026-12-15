@@ -1668,3 +1668,64 @@
     </form>
   </div>
 </div>
+
+<!-- API KEY CREATE / EDIT MODAL -->
+<div id="apiKeyModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('apiKeyModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">External Integration &middot; REST API v1</div>
+        <h2 id="apiKeyModalTitle" class="font-display font-extrabold text-[17px]">Buat API Key Baru</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('apiKeyModal')">×</button>
+    </div>
+    <form onsubmit="submitApiKeyModal(event)">
+      <div class="p-5 space-y-4">
+        <input type="hidden" id="apiKeyId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label" for="apiKeyName">Nama Integrasi / Aplikasi *</label>
+            <input id="apiKeyName" class="field" required placeholder="Contoh: NMS Monitoring Pull / ERP Billing Sync">
+          </div>
+          <div>
+            <label class="field-label" for="apiKeyRateLimit">Rate Limit (Request / Menit)</label>
+            <input id="apiKeyRateLimit" type="number" min="10" max="3000" value="120" class="field font-mono font-bold">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div class="sm:col-span-2">
+            <label class="field-label" for="apiKeyAllowedIps">IP / CIDR Allowlist (Opsional)</label>
+            <input id="apiKeyAllowedIps" class="field font-mono text-[12px]" placeholder="Kosongkan untuk semua IP, atau mis. 127.0.0.1, 10.10.0.0/24">
+          </div>
+          <div>
+            <label class="field-label" for="apiKeyExpiresAt">Kedaluwarsa (Opsional)</label>
+            <input id="apiKeyExpiresAt" type="date" class="field font-mono">
+          </div>
+        </div>
+
+        <div id="apiKeyStatusWrap" class="hidden">
+          <label class="field-label" for="apiKeyStatus">Status Key</label>
+          <select id="apiKeyStatus" class="field">
+            <option value="Active">Active</option>
+            <option value="Revoked">Revoked (Dicabut)</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="field-label">Scope Akses (Default Read-Only)</label>
+          <div id="apiKeyScopesBox" class="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-1"></div>
+        </div>
+
+        <div>
+          <label class="field-label" for="apiKeyNotes">Catatan / PIC Integrasi</label>
+          <input id="apiKeyNotes" class="field" placeholder="Tim / server yang menggunakan key ini">
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('apiKeyModal')">Batal</button>
+        <button id="btnSaveApiKey" type="submit" class="btn-primary">Simpan API Key</button>
+      </div>
+    </form>
+  </div>
+</div>

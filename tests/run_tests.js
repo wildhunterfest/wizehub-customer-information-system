@@ -453,11 +453,12 @@ function runTests() {
 
   console.log('2. Loading GAS backend files & verifying strict session init + Super Admin bootstrap...');
   const gas = createGasSandbox();
-  // Opening the Web App on a blank spreadsheet should auto-initialize all 19 schema sheets & require bootstrap (NO auto-login bypass)
+  // Opening the Web App on a blank spreadsheet should auto-initialize all 20 schema sheets & require bootstrap (NO auto-login bypass)
   const preAuth = gas.apiGetAuthState('');
-  assert.strictEqual(gas._getSheets().size, 19, 'apiGetAuthState() should auto-create all 19 sheets');
+  assert.strictEqual(gas._getSheets().size, 20, 'apiGetAuthState() should auto-create all 20 sheets');
   assert.ok(gas._getSheets().has('IPAM_SUBNETS'), 'IPAM_SUBNETS sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('IPAM_ADDRESSES'), 'IPAM_ADDRESSES sheet must exist after auto-init');
+  assert.ok(gas._getSheets().has('API_KEYS'), 'API_KEYS sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('PENGATURAN'), 'PENGATURAN sheet must exist after auto-init');
   assert.ok(gas._getSheets().has('PELANGGAN_SITES'), 'PELANGGAN_SITES sheet must exist after auto-init');
   assert.strictEqual(preAuth.authenticated, false, 'Fresh portal must not auto-authenticate');
@@ -501,7 +502,7 @@ function runTests() {
   // Calling setupDatabase() again must remain idempotent
   const dbRes = gas.setupDatabase();
   assert.strictEqual(dbRes.success, true);
-  assert.strictEqual(dbRes.sheets.length, 19, 'Should report all 19 sheets');
+  assert.strictEqual(dbRes.sheets.length, 20, 'Should report all 20 sheets');
 
   console.log('3. Testing Active Login Portal, Brute-Force Guard, Change Password, Logout & RBAC...');
   const superToken = authState.sessionToken;
@@ -4187,6 +4188,81 @@ function runTests() {
   assert.strictEqual(prov24.count, 1);
   assert.strictEqual(prov24.provisioned[0].cidr, '198.18.21.0/24');
   assert.strictEqual(prov24.provisioned[0].recordId, poolEmpty24.subnetId, 'Provisioning existing empty /24 must update that /24 pool cleanly');
+
+  // 27. Testing External REST API Key Management, Hash-Only Storage, Scope/CIDR Guard & Inventory Sanitization
+  console.log('27. Testing External Integration API Keys (Hash-Only, Scopes, CIDR Allowlist, Expiry, Revoke & Switch Sanitization)...');
+  const apiBox = createGasSandbox();
+  const apiTok = bootstrapSuperAdminForTest(apiBox).sessionToken;
+  apiBox.apiSaveUser(apiTok, { name: 'ReadOnly Demo', email: 'ro.apikey@demo.local', role: 'Viewer', status: 'Active', password: 'ViewerPassword123!' });
+  const roTok = apiBox.apiLogin('ro.apikey@demo.local', 'ViewerPassword123!').sessionToken;
+  assert.throws(() => apiBox.apiGetApiKeys(roTok), /akses|izin|permission/i, 'Viewer must not list API Keys');
+  assert.throws(() => apiBox.apiCreateApiKey(roTok, { name: 'Forbidden Key' }), /akses|izin|permission/i, 'Viewer must not create API Keys');
+
+  const keyRes = apiBox.apiCreateApiKey(apiTok, {
+    name: 'NMS Monitoring Pull',
+    scopes: ['customers:read', 'inventory:read', 'ipam:read', 'reports:read'],
+    allowedIps: '127.0.0.1, 10.99.0.0/24',
+    rateLimitPerMin: 60,
+    notes: 'Dummy test integration'
+  });
+  assert.strictEqual(keyRes.success, true);
+  assert.ok(keyRes.plainKey && keyRes.plainKey.startsWith('whk_live_'), 'Plain key must use whk_live_ prefix');
+
+  // List keys must NEVER expose hash, salt, or plaintext
+  const keyList = apiBox.apiGetApiKeys(apiTok);
+  const listedKey = keyList.keys.find(k => k.API_KEY_ID === keyRes.apiKeyId);
+  assert.ok(listedKey && listedKey.KEY_PREFIX === keyRes.keyPrefix);
+  assert.strictEqual(listedKey.KEY_HASH, undefined, 'KEY_HASH must never be returned to UI');
+  assert.strictEqual(listedKey.KEY_SALT, undefined, 'KEY_SALT must never be returned to UI');
+
+  // Verify valid key + scope + CIDR allowlist
+  const authOk = apiBox.apiAuthenticateApiKey_(keyRes.plainKey, 'inventory:read', '10.99.0.42');
+  assert.strictEqual(authOk.valid, true);
+  assert.strictEqual(authOk.allowMgmtIp, false);
+  apiBox.apiTouchApiKeyUsage_(authOk.apiKeyId, '10.99.0.42', 1);
+  assert.strictEqual(apiBox.apiGetApiKeys(apiTok).keys.find(k => k.API_KEY_ID === keyRes.apiKeyId).REQUEST_COUNT, 1);
+
+  // Verify wrong key (401), missing scope (403), disallowed IP (403)
+  let errWrong = null;
+  try { apiBox.apiAuthenticateApiKey_('whk_live_invalid_00000000000', 'customers:read', '127.0.0.1'); } catch (e) { errWrong = e; }
+  assert.ok(errWrong && errWrong.statusCode === 401, 'Invalid API key must reject with 401');
+
+  let errScope = null;
+  try { apiBox.apiAuthenticateApiKey_(keyRes.plainKey, 'ipam:write', '127.0.0.1'); } catch (e) { errScope = e; }
+  assert.ok(errScope && errScope.statusCode === 403, 'Missing scope must reject with 403');
+
+  let errIp = null;
+  try { apiBox.apiAuthenticateApiKey_(keyRes.plainKey, 'customers:read', '198.51.100.99'); } catch (e) { errIp = e; }
+  assert.ok(errIp && errIp.statusCode === 403, 'IP outside CIDR allowlist must reject with 403');
+
+  // Verify expiry (401) & revoke (401)
+  const expKey = apiBox.apiCreateApiKey(apiTok, { name: 'Expired Key', expiresAt: '2020-01-01' });
+  let errExp = null;
+  try { apiBox.apiAuthenticateApiKey_(expKey.plainKey, 'customers:read', '127.0.0.1'); } catch (e) { errExp = e; }
+  assert.ok(errExp && errExp.statusCode === 401, 'Expired API key must reject with 401');
+
+  apiBox.apiUpdateApiKey(apiTok, keyRes.apiKeyId, { status: 'Revoked' });
+  let errRev = null;
+  try { apiBox.apiAuthenticateApiKey_(keyRes.plainKey, 'customers:read', '127.0.0.1'); } catch (e) { errRev = e; }
+  assert.ok(errRev && errRev.statusCode === 401, 'Revoked API key must reject with 401');
+
+  // Verify External Inventory Sanitization (NEVER leaks SNMP_COMMUNITY, masks MANAGEMENT_IP unless allowMgmtIp=true)
+  const extRack = apiBox.apiSaveRack(apiTok, { dcId: 'DC-ALPHA', rackName: 'RACK-API-01', status: 'Active' });
+  apiBox.apiSaveSwitch(apiTok, {
+    dcId: 'DC-ALPHA', rackId: extRack.rackId, hostname: 'SW-API-TEST-01', vendor: 'Arista', model: 'DCS-7050S',
+    managementIp: '10.99.9.9', snmpEnabled: true, snmpCommunity: 'DummySecretComm99', status: 'Active'
+  });
+  const extInvMasked = apiBox.apiGetExternalInventory_(apiTok, false);
+  const extSwMasked = extInvMasked.switches.find(s => s.HOSTNAME === 'SW-API-TEST-01');
+  assert.strictEqual(extSwMasked.SNMP_COMMUNITY, undefined, 'External API must strip SNMP_COMMUNITY');
+  assert.strictEqual(extSwMasked.MANAGEMENT_IP, 'Restricted', 'External API must mask MANAGEMENT_IP without inventory:mgmt_ip scope');
+  const extInvFull = apiBox.apiGetExternalInventory_(apiTok, true);
+  const extSwFull = extInvFull.switches.find(s => s.HOSTNAME === 'SW-API-TEST-01');
+  assert.strictEqual(extSwFull.SNMP_COMMUNITY, undefined, 'SNMP_COMMUNITY must stay stripped even with inventory:mgmt_ip');
+  assert.strictEqual(extSwFull.MANAGEMENT_IP, '10.99.9.9', 'MANAGEMENT_IP visible when inventory:mgmt_ip scope granted');
+
+  const extSummary = apiBox.apiGetExternalSummary_(apiTok);
+  assert.ok(extSummary.generatedAt && extSummary.customers && extSummary.ipam, 'External summary must return structured KPIs');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

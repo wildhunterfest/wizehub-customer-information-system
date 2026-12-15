@@ -13,6 +13,7 @@
     <button class="tab-pill" id="admTab-rules" onclick="switchSettingsTab('rules')">Validation Rules</button>
     <button class="tab-pill permission-user-manage" id="admTab-users" onclick="switchSettingsTab('users')">Users &amp; Roles</button>
     <button class="tab-pill permission-audit-view" id="admTab-audit" onclick="switchSettingsTab('audit')">Audit Logs</button>
+    <button class="tab-pill permission-settings-manage" id="admTab-api" onclick="switchSettingsTab('api')">REST API &amp; Keys</button>
     <button class="tab-pill permission-settings-manage" id="admTab-system" onclick="switchSettingsTab('system')">Settings</button>
   </div>
 
@@ -106,20 +107,103 @@
         <option value="">Semua Entity</option>
         <option>CUSTOMER</option><option>INTERCONNECTION</option><option>MASTER_DC</option>
         <option>MASTER_RACK</option><option>MASTER_SWITCH</option><option>MASTER_PORT</option>
-        <option>MASTER_VLAN</option><option>USER</option><option>AUTH</option><option>CUSTOMER_SITE</option><option>BUNDLING</option><option>DATA_ISSUE</option><option>REPORT</option>
-        <option>SHEET_SYNC</option>
+        <option>MASTER_VLAN</option><option>USER</option><option>AUTH</option><option>API_KEY</option><option>CUSTOMER_SITE</option><option>BUNDLING</option><option>DATA_ISSUE</option><option>REPORT</option>
+        <option>SHEET_SYNC</option><option>IPAM_SUBNET</option><option>IPAM_ADDRESS</option><option>IPAM_PROVISION</option><option>IPAM_RECLAIM</option>
       </select>
       <select id="auditActionFilter" class="field" onchange="loadAuditLogs(1)">
         <option value="">Semua Action</option>
         <option>LOGIN</option><option>LOGOUT</option><option>BOOTSTRAP</option><option>CHANGE_PASSWORD</option>
-        <option>CREATE</option><option>UPDATE</option><option>DELETE</option><option>STATUS_CHANGE</option><option>ARCHIVE</option><option>RESTORE</option>
+        <option>CREATE</option><option>UPDATE</option><option>DELETE</option><option>REVOKE</option><option>STATUS_CHANGE</option><option>ARCHIVE</option><option>RESTORE</option>
         <option>PERMANENT_DELETE</option><option>EXPORT</option><option>IMPORT</option><option>VALIDATE_ALL</option>
-        <option>SYNC</option>
+        <option>SYNC</option><option>PROVISION</option><option>SPLIT</option><option>MERGE</option><option>QUARANTINE</option><option>RELEASE</option>
       </select>
     </div>
     <div class="card overflow-hidden">
       <div id="auditLogsTable" class="table-wrap"></div>
       <div id="auditPagination" class="px-5 py-3 border-t border-slate-100 flex justify-between items-center"></div>
+    </div>
+  </div>
+
+  <!-- TAB 4B: REST API & API KEYS MANAGEMENT -->
+  <div id="admPanel-api" class="hidden space-y-4">
+    <div class="card p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span class="badge badge-blue">REST API v1</span>
+            <span class="badge badge-green">OpenAPI 3.0</span>
+            <span class="badge badge-gray">Hash-Only Key Storage &middot; Rate Limited</span>
+          </div>
+          <div class="font-display font-bold text-[15px] text-ink">External Integration API Gateway &amp; API Key Management</div>
+          <p class="text-[11.5px] text-slate-500 mt-0.5">Hubungkan sistem eksternal (NMS, ERP/Billing, Ticketing, Bot NOC, atau BI Dashboard) secara aman menggunakan header <code>X-API-Key</code> dengan kontrol scope granular, IP/CIDR allowlist, dan rate limit per key.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <a id="btnOpenApiSpecLink" href="/api/v1/openapi.json" target="_blank" rel="noopener" class="btn-secondary !py-1.5 !text-[11.5px]">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="file-text"></span><span>OpenAPI JSON</span>
+          </a>
+          <button type="button" class="btn-primary !py-1.5 !text-[11.5px]" onclick="openApiKeyModal()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="key"></span><span>Buat API Key Baru</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+        <div class="flex flex-wrap items-center gap-2 min-w-0">
+          <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Base URL</span>
+          <code id="apiBaseUrlDisplay" class="font-mono font-bold text-ink break-all">/api/v1</code>
+        </div>
+        <button type="button" class="btn-ghost !py-1 !px-2.5 !text-[11px]" onclick="copyApiBaseUrl()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="copy"></span><span>Salin URL</span>
+        </button>
+      </div>
+
+      <!-- ONE-TIME CREATED API KEY REVEAL BANNER -->
+      <div id="apiKeyCreatedBanner" class="hidden rounded-xl border border-emerald-300 bg-emerald-50/80 p-4 space-y-2.5">
+        <div class="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <div class="font-display font-bold text-[13.5px] text-emerald-800 flex items-center gap-1.5">
+              <span class="ui-ico ui-ico-sm" data-ui-icon="shield-check"></span>
+              <span>API Key Berhasil Dibuat &mdash; Simpan Sekarang (Hanya Ditampilkan Sekali)</span>
+            </div>
+            <div class="text-[11px] text-emerald-700 mt-0.5">Server hanya menyimpan hash SHA-256. Jika hilang, cabut key lama dan buat API Key baru.</div>
+          </div>
+          <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" onclick="dismissCreatedApiKeyBanner()">Tutup</button>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <code id="apiKeyCreatedPlain" class="flex-1 min-w-[240px] rounded-lg bg-slate-900 text-emerald-300 px-3 py-2 font-mono text-[12px] font-bold break-all"></code>
+          <button type="button" class="btn-primary !py-2 !text-[11.5px]" onclick="copyCreatedApiKey()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="copy"></span><span>Salin API Key</span>
+          </button>
+        </div>
+        <div class="space-y-1">
+          <div class="flex items-center justify-between">
+            <span class="text-[10px] font-bold uppercase text-emerald-800">Contoh Pengujian Cepat (cURL)</span>
+            <button type="button" class="btn-ghost !py-0.5 !px-2 !text-[10.5px]" onclick="copyCreatedApiKeyCurl()">Salin cURL</button>
+          </div>
+          <pre id="apiKeyCreatedCurl" class="ipam-cli-pre !py-2.5 !text-[11px]"></pre>
+        </div>
+      </div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="font-display font-bold text-[14px]">Daftar API Key Terdaftar</div>
+          <div class="text-[10.5px] text-slate-400">Kelola kredensial akses integrasi eksternal, IP allowlist, rate limit, dan status aktif/revoked.</div>
+        </div>
+        <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadApiKeysTab()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Muat Ulang</span>
+        </button>
+      </div>
+      <div id="apiKeysTable" class="table-wrap"></div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100">
+        <div class="font-display font-bold text-[14px]">Referensi Endpoint REST API v1</div>
+        <div class="text-[10.5px] text-slate-400">Sertakan header <code>X-API-Key: &lt;API_KEY&gt;</code> (atau <code>Authorization: Bearer &lt;sessionToken&gt;</code>). Klik <b>Salin cURL</b> pada endpoint mana saja untuk pengujian instan.</div>
+      </div>
+      <div id="apiEndpointCatalog" class="table-wrap"></div>
     </div>
   </div>
 
