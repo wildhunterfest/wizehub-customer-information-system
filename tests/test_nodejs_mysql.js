@@ -220,11 +220,11 @@ async function run() {
   assert.ok(compiledHtml.includes('id="authScreen"') && compiledHtml.includes('pixel-cabinet'), 'Compiled HTML must preserve 8-bit login portal');
   assert.ok(compiledHtml.includes('/api/rpc') && compiledHtml.includes('/assets/wizehub-logo-orange.png'), 'Compiled HTML must enable REST RPC bridge and static orange favicon');
 
-  console.log('2. Testing MySQL Schema Coverage against Config.js HEADERS (19 tables + KV_STORE)...');
+  console.log('2. Testing MySQL Schema Coverage against Config.js HEADERS (20 tables + KV_STORE)...');
   const headersMap = loadConfigHeaders(ROOT);
   const schemaSql = fs.readFileSync(path.join(ROOT, 'sql', 'schema.sql'), 'utf8');
   assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `KV_STORE`'));
-  assert.strictEqual(Object.keys(headersMap).length, 19);
+  assert.strictEqual(Object.keys(headersMap).length, 20);
   Object.keys(headersMap).forEach(tName => {
     assert.ok(schemaSql.includes('CREATE TABLE IF NOT EXISTS `' + tName + '`'), 'Missing table in sql/schema.sql: ' + tName);
     headersMap[tName].forEach(col => {
@@ -305,7 +305,7 @@ async function run() {
     const healthJson = JSON.parse(healthRes.body);
     assert.strictEqual(healthJson.ok, true);
     assert.strictEqual(healthJson.database, 'mysql');
-    assert.strictEqual(healthJson.tables, 19);
+    assert.strictEqual(healthJson.tables, 20);
     assert.strictEqual(healthJson.snmpListener.listening, true);
 
     const rootRes = await httpRequest(`${baseUrl}/`);
@@ -1013,6 +1013,74 @@ async function run() {
             const restCons = await httpRequest(`${baseUrl}/api/v1/ipam/consolidate-clusters`, 'POST', {}, bearerHdr);
             assert.strictEqual(restCons.status, 200);
             assert.strictEqual(JSON.parse(restCons.body).ok, true);
+
+            console.log('10. Testing External CIS Integration REST API v1 (/api/v1/*, OpenAPI 3.0, DB API Keys, Scopes, Sanitization & Rate Limit 429)...');
+            const openApiRes = await httpRequest(`${baseUrl}/api/v1/openapi.json`, 'GET');
+            assert.strictEqual(openApiRes.status, 200);
+            const openApiJson = JSON.parse(openApiRes.body);
+            assert.strictEqual(openApiJson.openapi, '3.0.3');
+            assert.ok(openApiJson.paths['/customers'] && openApiJson.paths['/inventory/switches'] && openApiJson.paths['/ipam/prefixes']);
+
+            // Provision a DB-managed Read-Only API Key (rate limit 10/min)
+            const createdKey = await runtime2.callRpc('apiCreateApiKey', [token, {
+              name: 'External BI & NMS Connector',
+              scopes: ['customers:read', 'bundling:read', 'inventory:read', 'interconnections:read', 'ipam:read', 'reports:read'],
+              allowedIps: '127.0.0.1',
+              rateLimitPerMin: 10
+            }]);
+            assert.strictEqual(createdKey.success, true);
+            const apiKeyHdr = { 'X-API-Key': createdKey.plainKey };
+
+            // 1) Status + Summary
+            const stRes = await httpRequest(`${baseUrl}/api/v1/status`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(stRes.status, 200);
+            assert.strictEqual(JSON.parse(stRes.body).result.authMode, 'api_key');
+            assert.strictEqual(stRes.headers['x-ratelimit-limit'], '10');
+
+            const sumRes = await httpRequest(`${baseUrl}/api/v1/summary`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(sumRes.status, 200);
+            assert.ok(JSON.parse(sumRes.body).result.customers.totalCustomers >= 1);
+
+            // 2) Customers + Detail
+            const custListRes = await httpRequest(`${baseUrl}/api/v1/customers?page=1&pageSize=20`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(custListRes.status, 200);
+            const custList = JSON.parse(custListRes.body).result;
+            assert.ok(custList.items.some(c => c.CUSTOMER_ID === ipCust.customerId));
+
+            const custDetRes = await httpRequest(`${baseUrl}/api/v1/customers/${ipCust.customerId}`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(custDetRes.status, 200);
+            assert.strictEqual(JSON.parse(custDetRes.body).result.customer.CUSTOMER_ID, ipCust.customerId);
+
+            // 3) Bundling, Sites & Interconnections
+            const bndRes = await httpRequest(`${baseUrl}/api/v1/bundling`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(bndRes.status, 200);
+            const siteRes = await httpRequest(`${baseUrl}/api/v1/sites`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(siteRes.status, 200);
+            const connRes = await httpRequest(`${baseUrl}/api/v1/interconnections`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(connRes.status, 200);
+
+            // 4) Inventory Switches — must NEVER expose SNMP_COMMUNITY and must mask MANAGEMENT_IP without inventory:mgmt_ip scope!
+            const swListRes = await httpRequest(`${baseUrl}/api/v1/inventory/switches`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(swListRes.status, 200);
+            const swApiItem = JSON.parse(swListRes.body).result.items.find(s => s.HOSTNAME === 'SW-UDP-REAL-01');
+            assert.ok(swApiItem, 'External /api/v1/inventory/switches must return switch');
+            assert.strictEqual(swApiItem.SNMP_COMMUNITY, undefined, 'REST API v1 must NEVER leak SNMP_COMMUNITY');
+            assert.strictEqual(swApiItem.MANAGEMENT_IP, 'Restricted', 'REST API v1 must mask MANAGEMENT_IP without inventory:mgmt_ip scope');
+
+            // 5) IPAM Addresses read allowed, but IPAM Write blocked (403 Forbidden) on Read-Only Key
+            const addrApiRes = await httpRequest(`${baseUrl}/api/v1/ipam/addresses?ownerEntity=CIFO`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(addrApiRes.status, 200);
+            assert.ok(Array.isArray(JSON.parse(addrApiRes.body).result.addresses));
+
+            const forbiddenWrite = await httpRequest(`${baseUrl}/api/v1/ipam/provision`, 'POST', { prefixLen: 30, quantity: 1 }, apiKeyHdr);
+            assert.strictEqual(forbiddenWrite.status, 403, 'Read-Only API Key must receive 403 on write endpoint');
+
+            // 6) Trigger sliding-window Rate Limit (limit=10/min; we already sent 9 authorized requests above -> 10th OK, 11th -> 429!)
+            const tenthReq = await httpRequest(`${baseUrl}/api/v1/inventory/data-centers`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(tenthReq.status, 200);
+            const eleventhReq = await httpRequest(`${baseUrl}/api/v1/inventory/data-centers`, 'GET', null, apiKeyHdr);
+            assert.strictEqual(eleventhReq.status, 429, 'Exceeding per-key rateLimitPerMin must return HTTP 429 Too Many Requests');
+            assert.strictEqual(eleventhReq.headers['x-ratelimit-remaining'], '0');
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
