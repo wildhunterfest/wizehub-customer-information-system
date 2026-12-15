@@ -10,22 +10,29 @@
   <?!= include('frontend/Styles'); ?>
 </head>
 <body>
+  <!-- UNIFIED INTERACTIVE KINETIC PARTICLE CANVAS (LOGIN WORDMARK <-> WORKSPACE DISPERSION) -->
+  <canvas id="wizehubKineticCanvas" class="wizehub-kinetic-canvas" aria-hidden="true"></canvas>
 
   <!-- PORTAL LOGIN & BOOTSTRAP SUPER ADMIN SCREEN (8-BIT RETRO THEME) -->
   <div id="authScreen" class="min-h-screen flex flex-col items-center justify-center p-6 pb-14 auth-portal-backdrop relative">
-    <button type="button" id="authThemeToggleBtn" class="pixel-theme-btn fixed top-5 right-5 z-20" onclick="toggleThemeMode()" title="Ganti Mode Terang / Gelap">
-      <span class="pixel-sq-dot"></span><span class="theme-toggle-label">Dark Mode</span>
-    </button>
+    <div class="fixed top-5 right-5 z-20 flex items-center gap-2.5">
+      <button type="button" id="authMotionToggleBtn" class="pixel-theme-btn" onclick="toggleKineticMotion()" title="Aktifkan / Hentikan Animasi Partikel">
+        <span class="ui-ico ui-ico-xs" data-ui-icon="sparkles"></span><span class="motion-toggle-label">FX On</span>
+      </button>
+      <button type="button" id="authThemeToggleBtn" class="pixel-theme-btn" onclick="toggleThemeMode()" title="Ganti Mode Terang / Gelap">
+        <span class="pixel-sq-dot"></span><span class="theme-toggle-label">Dark Mode</span>
+      </button>
+    </div>
 
-    <div class="w-full max-w-[392px]">
-      <div class="pixel-brand-row">
+    <div class="auth-portal-foreground w-full max-w-[520px] flex flex-col items-center">
+      <div id="loginBrandStage" class="pixel-brand-row pixel-brand-stage">
         <div class="pixel-brand-icon">
           <img class="brand-logo-img" alt="WizeHub Logo">
         </div>
-        <div class="pixel-brand-wordmark">WIZE<span class="text-brand">HUB</span></div>
+        <div id="loginKineticWord" class="pixel-brand-wordmark" data-kinetic-word="WIZEHUB" aria-label="WizeHub">WIZE<span class="text-brand">HUB</span></div>
       </div>
 
-      <div class="pixel-cabinet">
+      <div class="pixel-cabinet w-full max-w-[392px]">
         <div class="pixel-plaque">LOGIN</div>
 
         <div id="authCheckingState" class="py-7 text-center space-y-3">
@@ -234,6 +241,10 @@
             <span class="ui-ico ui-ico-xs absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" data-ui-icon="search"></span>
             <input id="globalSearch" class="field !w-[210px] !py-1.5 !pl-8 !text-[11.5px]" placeholder="Cari pelanggan (Enter)..." onkeydown="if(event.key==='Enter'){openCustomersSub('all');document.getElementById('customerSearch').value=this.value;state.customerPage=1;loadCustomers();}">
           </div>
+
+          <button type="button" id="motionToggleBtn" class="theme-toggle-pill" onclick="toggleKineticMotion()" title="Aktifkan / Hentikan Animasi Latar Partikel">
+            <span class="ui-ico ui-ico-xs text-brand" data-ui-icon="sparkles"></span><span class="motion-toggle-label hidden sm:inline">FX On</span>
+          </button>
 
           <button type="button" id="themeToggleBtn" class="theme-toggle-pill" onclick="toggleThemeMode()" title="Ganti Mode Terang / Gelap">
             <span class="signal-dot"></span><span class="theme-toggle-label hidden sm:inline">Dark Mode</span>
