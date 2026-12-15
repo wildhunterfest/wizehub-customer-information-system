@@ -7,8 +7,8 @@
       <p class="text-[12px] text-slate-500 mt-1">Kelola hierarki CIDR multi-entitas (<code>CIFO</code>, <code>SIMAYA</code>, <code>FORTIVA</code>, <code>Infra</code>), Split/Merge anti-overlap, Smart Find Best-Fit, Auto-Quarantine 14 hari saat pelanggan terminate, dan CLI snippet multi-vendor.</p>
     </div>
     <div class="flex flex-wrap items-center gap-2 shrink-0">
-      <button id="btnIpamSmartFind" class="btn-primary" onclick="openIpamSmartFindModal()">
-        <span class="ui-ico ui-ico-sm" data-ui-icon="compass"></span><span>Smart Find Blok</span>
+      <button id="btnIpamSmartFind" class="btn-primary" onclick="switchIpamTab('provisioner')">
+        <span class="ui-ico ui-ico-sm" data-ui-icon="compass"></span><span>Sediakan IP Kosong</span>
       </button>
       <button id="btnIpamAddSubnet" class="btn-secondary permission-ipam-manage" onclick="openIpamSubnetModal()">
         <span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Tambah Subnet</span>
@@ -163,6 +163,13 @@
     <button class="tab-pill active" id="ipamTab-subnets" onclick="switchIpamTab('subnets')">
       <span class="ui-ico ui-ico-sm" data-ui-icon="grid"></span><span>Pohon CIDR &amp; Grid Visual</span>
     </button>
+    <button class="tab-pill" id="ipamTab-slash" onclick="switchIpamTab('slash')">
+      <span class="ui-ico ui-ico-sm" data-ui-icon="bar-chart"></span><span>Klasifikasi Slash Terpakai</span>
+      <span id="ipamTabSlashBadge" class="ml-1 hidden badge badge-blue !py-0 !px-1.5 !text-[10px]">0</span>
+    </button>
+    <button class="tab-pill" id="ipamTab-provisioner" onclick="switchIpamTab('provisioner')">
+      <span class="ui-ico ui-ico-sm" data-ui-icon="compass"></span><span>Sediakan IP Kosong</span>
+    </button>
     <button class="tab-pill" id="ipamTab-addresses" onclick="switchIpamTab('addresses')">
       <span class="ui-ico ui-ico-sm" data-ui-icon="list"></span><span>Daftar Alokasi IP</span>
     </button>
@@ -208,8 +215,11 @@
         <div class="font-display font-bold text-[15px] text-ink">Pilih Blok Subnet di Pohon CIDR</div>
         <p class="text-[12px] text-slate-500 mt-1 max-w-md mx-auto">Klik salah satu blok <code>/21</code>&ndash;<code>/30</code> di panel kiri untuk membuka Visual IP Grid, melakukan Split/Merge anti-overlap, membuat CLI snippet router, atau memindai jaringan secara langsung.</p>
         <div class="mt-4 flex flex-wrap items-center justify-center gap-2">
-          <button type="button" class="btn-primary !py-1.5 !text-[12px]" onclick="openIpamSmartFindModal()">
-            <span class="ui-ico ui-ico-xs" data-ui-icon="compass"></span><span>Cari Blok Kosong (Smart Find)</span>
+          <button type="button" class="btn-primary !py-1.5 !text-[12px]" onclick="switchIpamTab('provisioner')">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="compass"></span><span>Sediakan IP Kosong</span>
+          </button>
+          <button type="button" class="btn-secondary !py-1.5 !text-[12px]" onclick="openIpamSmartFindModal()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="search"></span><span>Quick Smart Find</span>
           </button>
           <button type="button" class="btn-secondary !py-1.5 !text-[12px] permission-ipam-manage" onclick="openIpamSubnetModal()">
             <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Tambah Subnet Baru</span>
@@ -273,6 +283,250 @@
         <!-- CHILD SUBNETS & HOST ALLOCATIONS -->
         <div id="ipamInspectorChildren" class="space-y-2"></div>
         <div id="ipamInspectorAddrs" class="space-y-2"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- PANEL 1B: KLASIFIKASI PENGGUNAAN IP PER SLASH (/24 - /32) -->
+  <div id="ipamPanel-slash" class="hidden space-y-4">
+    <div class="card p-5 space-y-4">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span class="badge badge-blue">Auto-Klasifikasi CIDR</span>
+            <span id="ipamSlashSummaryPill" class="badge badge-gray">0 blok terklasifikasi</span>
+          </div>
+          <div class="font-display font-bold text-[15px] text-ink">Klasifikasi Penggunaan IP Berdasarkan Ukuran Slash (<code>/24</code> s/d <code>/32</code>)</div>
+          <p class="text-[11.5px] text-slate-500 mt-0.5">Mengelompokkan seluruh subnet resmi sekaligus mendeteksi otomatis deretan IP host berurutan milik pelanggan yang sama (misal 6&ndash;8 IP berurutan &rarr; <code>/29</code>, 2&ndash;4 IP &rarr; <code>/30</code>). Klik kartu slash untuk memfilter rincian penggunaannya.</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <button id="btnIpamConsolidateClusters" type="button" class="hidden btn-primary !py-1.5 !text-[11.5px] permission-ipam-manage" onclick="consolidateIpamHostClustersAction()">
+            <span class="ui-ico ui-ico-xs" data-ui-icon="layers"></span><span id="ipamConsolidateLabel">Konversi Cluster Host &rarr; Sub-Blok</span>
+          </button>
+          <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="selectIpamSlashFilter('')">Semua Slash</button>
+        </div>
+      </div>
+
+      <!-- INTERACTIVE SLASH BREAKDOWN CARDS -->
+      <div id="ipamSlashCards" class="ipam-slash-grid"></div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2.5">
+        <div>
+          <div id="ipamSlashTableTitle" class="font-display font-bold text-[14px] text-ink">Rincian Pemakaian Blok per Slash</div>
+          <div id="ipamSlashTableSub" class="text-[10.5px] text-slate-400">Menampilkan semua ukuran slash terpakai</div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <select id="ipamSlashSourceFilter" class="field !w-auto !py-1.5 !text-[11.5px]" onchange="loadIpamSlashView()">
+            <option value="">Semua Sumber</option>
+            <option value="explicit">Subnet Eksplisit</option>
+            <option value="inferred">Auto-Deteksi Cluster Host</option>
+            <option value="host">Single Host (/32)</option>
+          </select>
+          <input id="ipamSlashSearchInput" class="field !w-[210px] !py-1.5 !text-[11.5px]" placeholder="Cari CIDR, pelanggan, VLAN..." oninput="scheduleIpamSlashFilter()">
+        </div>
+      </div>
+      <div id="ipamSlashTable" class="table-wrap"></div>
+    </div>
+  </div>
+
+  <!-- PANEL 1C: PENYEDIA IP KOSONG SESUAI KEBUTUHAN USER (MULTI-SLASH PROVISIONER) -->
+  <div id="ipamPanel-provisioner" class="hidden space-y-4">
+    <div class="card p-5 space-y-3.5">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2 mb-1">
+            <span class="badge badge-green">Live Free Pool Matrix</span>
+            <span id="ipamProvPoolCountPill" class="badge badge-gray">0 pool /24 dipindai</span>
+          </div>
+          <div class="font-display font-bold text-[15px] text-ink">Ketersediaan Blok IP Kosong per Ukuran Slash</div>
+          <p class="text-[11.5px] text-slate-500 mt-0.5">Klik salah satu ukuran slash (<code>/24</code> s/d <code>/32</code>) untuk langsung melihat daftar blok kosong siap pakai beserta Gateway, Usable Range, dan alokasi 1-klik ke pelanggan CIS.</p>
+        </div>
+        <button id="btnIpProvRefresh" type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadIpamProvisioner()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Pindai Ulang Pool</span>
+        </button>
+      </div>
+      <div id="ipamProvMatrix" class="ipam-slash-grid"></div>
+    </div>
+
+    <div class="ipam-prov-layout">
+      <!-- LEFT: USER REQUEST & 1-CLICK PROVISION FORM -->
+      <div class="card p-5 space-y-4">
+        <div class="font-display font-bold text-[14px] text-ink flex items-center gap-2">
+          <span class="ui-ico ui-ico-sm text-brand" data-ui-icon="compass"></span>
+          <span>Permintaan Kebutuhan IP User</span>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label" for="ipProvPrefixLen">Ukuran Slash Dibutuhkan *</label>
+            <select id="ipProvPrefixLen" class="field font-mono font-bold" onchange="loadIpamProvisioner()">
+              <option value="32">/32 (1 IP &mdash; Single Host / Loopback)</option>
+              <option value="31">/31 (2 host &mdash; PTP RFC 3021)</option>
+              <option value="30">/30 (2 usable &mdash; PTP / Small DIA)</option>
+              <option value="29" selected>/29 (6 usable &mdash; Corporate Static)</option>
+              <option value="28">/28 (14 usable &mdash; Enterprise DIA)</option>
+              <option value="27">/27 (30 usable &mdash; Enterprise Block)</option>
+              <option value="26">/26 (62 usable &mdash; Medium Pool)</option>
+              <option value="25">/25 (126 usable &mdash; Large Pool)</option>
+              <option value="24">/24 (254 usable &mdash; POP / BGP Pool)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipProvQty">Jumlah Blok / IP</label>
+            <input id="ipProvQty" type="number" min="1" max="10" value="1" class="field font-mono font-bold" onchange="loadIpamProvisioner()">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label" for="ipProvEntity">Entitas Pool</label>
+            <select id="ipProvEntity" class="field" onchange="loadIpamProvisioner()">
+              <option value="ALL">Semua Entitas</option>
+              <option value="CIFO">CIFO</option>
+              <option value="SIMAYA">SIMAYA</option>
+              <option value="FORTIVA">FORTIVA</option>
+              <option value="INFRA">Private / Infra</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipProvStrategy">Strategi Pemilihan</label>
+            <select id="ipProvStrategy" class="field" onchange="loadIpamProvisioner()">
+              <option value="best-fit">Best-Fit (Minimalkan Fragmentasi)</option>
+              <option value="spacious">Clean Pool (Utilisasi Terendah)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label class="field-label" for="ipProvRegion">Region</label>
+            <select id="ipProvRegion" class="field !text-[11.5px]" onchange="loadIpamProvisioner()">
+              <option value="">Semua Region</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipProvDc">POP / DC</label>
+            <select id="ipProvDc" class="field !text-[11.5px]" onchange="loadIpamProvisioner()">
+              <option value="">Semua POP</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipProvVrf">VRF</label>
+            <select id="ipProvVrf" class="field !text-[11.5px]" onchange="loadIpamProvisioner()">
+              <option value="">Semua VRF</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="border-t border-slate-100 pt-3.5 space-y-3 permission-ipam-manage">
+          <div class="text-[11px] font-bold uppercase tracking-wider text-slate-400">Detail Alokasi / Booking ke Pelanggan</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="field-label" for="ipProvStatus">Status Awal</label>
+              <select id="ipProvStatus" class="field">
+                <option value="Active">Active (Langsung Dipakai)</option>
+                <option value="Reserved">Reserved (Booking Sementara)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="ipProvRole">Role Penggunaan</label>
+              <select id="ipProvRole" class="field">
+                <option>Dedicated Client</option>
+                <option>PTP Customer</option>
+                <option>PTP Backbone/BGP</option>
+                <option>Loopback Device</option>
+                <option>Broadband/PPPoE Pool</option>
+                <option>NAT/CGNAT Pool</option>
+                <option>Server Farm</option>
+                <option>POP Pool</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label class="field-label" for="ipProvCustomerId">Pelanggan CIS (Opsional)</label>
+            <select id="ipProvCustomerId" class="field"><option value="">&mdash; Pilih Pelanggan CIS / Kosongkan untuk Pool &mdash;</option></select>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="field-label" for="ipProvRawClient">Atau Nama Client / Label</label>
+              <input id="ipProvRawClient" class="field" placeholder="PT Contoh Nusantara">
+            </div>
+            <div>
+              <label class="field-label" for="ipProvTenantEntity">Cross-Entity Tenant</label>
+              <select id="ipProvTenantEntity" class="field">
+                <option value="">Sama dengan Pemilik</option>
+                <option value="CIFO">CIFO</option>
+                <option value="SIMAYA">SIMAYA</option>
+                <option value="FORTIVA">FORTIVA</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label class="field-label" for="ipProvVlan">VLAN ID</label>
+              <input id="ipProvVlan" class="field font-mono" placeholder="210">
+            </div>
+            <div>
+              <label class="field-label" for="ipProvGwRouter">Gateway Router</label>
+              <input id="ipProvGwRouter" list="ipamRouterDatalist" class="field font-mono" placeholder="RT-CORE-01">
+            </div>
+            <div>
+              <label class="field-label" for="ipProvTicketNo">No. Tiket / WO</label>
+              <input id="ipProvTicketNo" class="field font-mono" placeholder="WO-2026-001">
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="field-label" for="ipProvGwIface">Interface Router</label>
+              <input id="ipProvGwIface" class="field font-mono" placeholder="ae0 / sfp-sfpplus1">
+            </div>
+            <div>
+              <label class="field-label" for="ipProvCliVendor">Format CLI Output</label>
+              <select id="ipProvCliVendor" class="field">
+                <option value="mikrotik">MikroTik RouterOS</option>
+                <option value="juniper">Juniper Junos</option>
+                <option value="huawei">Huawei VRP</option>
+                <option value="cisco">Cisco IOS / Arista EOS</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="space-y-1.5 text-[11.5px] text-slate-600">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input id="ipProvAutoGw" type="checkbox" checked>
+              <span>Otomatis set IP usable pertama sebagai Gateway (<code>/24</code>&ndash;<code>/30</code>)</span>
+            </label>
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input id="ipProvCreateGwHost" type="checkbox">
+              <span>Daftarkan juga IP Gateway sebagai host record di <code>IPAM_ADDRESSES</code></span>
+            </label>
+          </div>
+
+          <button id="btnIpProvSubmit" type="button" class="btn-primary w-full justify-center" onclick="submitIpamProvisionAction()">
+            <span class="ui-ico ui-ico-sm" data-ui-icon="check-circle"></span><span>Sediakan &amp; Alokasikan Blok Terpilih</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- RIGHT: CANDIDATE FREE BLOCKS & PROVISIONED RESULT + CLI SNIPPET -->
+      <div class="min-w-0 space-y-4">
+        <div id="ipamProvResultBox" class="hidden card p-5 space-y-3 border-emerald-300 bg-emerald-50/40"></div>
+
+        <div class="card overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div id="ipamProvCandTitle" class="font-display font-bold text-[14px] text-ink">Kandidat Blok IP Kosong Siap Pakai</div>
+              <div id="ipamProvCandSub" class="text-[10.5px] text-slate-400">Centang blok spesifik atau klik tombol alokasi cepat pada baris kandidat</div>
+            </div>
+          </div>
+          <div id="ipamProvCandidates" class="p-4 space-y-2.5"></div>
+        </div>
       </div>
     </div>
   </div>

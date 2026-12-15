@@ -900,6 +900,39 @@
     padding: 14px 16px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     font-size: 11.5px; line-height: 1.55; overflow-x: auto; white-space: pre; max-height: 320px;
   }
+  .ipam-slash-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px;
+  }
+  .ipam-slash-card {
+    text-align: left; border-radius: 12px; border: 1px solid #E2E8F0; background: #FFFFFF;
+    padding: 11px 12px; cursor: pointer; transition: all .15s ease;
+  }
+  .ipam-slash-card:hover { border-color: var(--brand, #FF5D34); transform: translateY(-1px); box-shadow: 0 6px 14px rgba(15, 23, 42, .07); }
+  .ipam-slash-card.active { border-color: var(--brand, #FF5D34); background: rgba(255, 93, 52, .06); box-shadow: 0 0 0 2px rgba(255, 93, 52, .16); }
+  .ipam-slash-card.empty { opacity: .62; }
+  .ipam-slash-pill {
+    display: inline-flex; align-items: center; justify-content: center; padding: 2px 7px; border-radius: 7px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; font-weight: 800;
+    background: #EFF6FF; color: #1D4ED8; border: 1px solid #BFDBFE;
+  }
+  .ipam-slash-pill.s24, .ipam-slash-pill.s25 { background: #F5F3FF; color: #6D28D9; border-color: #DDD6FE; }
+  .ipam-slash-pill.s26, .ipam-slash-pill.s27, .ipam-slash-pill.s28 { background: #ECFDF5; color: #047857; border-color: #A7F3D0; }
+  .ipam-slash-pill.s29 { background: #EFF6FF; color: #1D4ED8; border-color: #93C5FD; }
+  .ipam-slash-pill.s30, .ipam-slash-pill.s31 { background: #FFF7ED; color: #C2410C; border-color: #FDBA74; }
+  .ipam-slash-pill.s32 { background: #F1F5F9; color: #475569; border-color: #CBD5E1; }
+  .ipam-prov-layout {
+    display: grid; grid-template-columns: minmax(320px, 42%) 1fr; gap: 16px; align-items: start;
+  }
+  @media (max-width: 1080px) {
+    .ipam-prov-layout { grid-template-columns: 1fr; }
+  }
+  html[data-theme="dark"] .ipam-slash-card { background: #1A1D26; border-color: #2A303E; }
+  html[data-theme="dark"] .ipam-slash-card.active { background: rgba(255, 93, 52, .14); border-color: var(--brand, #FF5D34); }
+  html[data-theme="dark"] .ipam-slash-pill.s24, html[data-theme="dark"] .ipam-slash-pill.s25 { background: rgba(139, 92, 246, .20); color: #DDD6FE; border-color: rgba(196, 181, 253, .40); }
+  html[data-theme="dark"] .ipam-slash-pill.s26, html[data-theme="dark"] .ipam-slash-pill.s27, html[data-theme="dark"] .ipam-slash-pill.s28 { background: rgba(16, 185, 129, .18); color: #6EE7B7; border-color: rgba(16, 185, 129, .40); }
+  html[data-theme="dark"] .ipam-slash-pill.s29 { background: rgba(37, 99, 235, .22); color: #93C5FD; border-color: rgba(96, 165, 250, .45); }
+  html[data-theme="dark"] .ipam-slash-pill.s30, html[data-theme="dark"] .ipam-slash-pill.s31 { background: rgba(234, 88, 12, .22); color: #FDBA74; border-color: rgba(251, 146, 60, .45); }
+  html[data-theme="dark"] .ipam-slash-pill.s32 { background: #232732; color: #C4C9D4; border-color: #3B4254; }
 
   .ipam-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(56px, 1fr)); gap: 5px; }
   .ipam-grid.blocks24 { grid-template-columns: repeat(auto-fill, minmax(126px, 1fr)); }

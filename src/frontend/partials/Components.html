@@ -1435,13 +1435,14 @@
           <div>
             <label class="field-label">Ukuran Blok *</label>
             <select id="ipSfPrefixLen" class="field font-mono font-bold">
+              <option value="32">/32 (1 IP &mdash; Single Host / Loopback)</option>
+              <option value="31">/31 (2 usable &mdash; RFC 3021 PTP)</option>
               <option value="30">/30 (2 usable &mdash; PTP / DIA)</option>
               <option value="29" selected>/29 (6 usable &mdash; Corporate)</option>
               <option value="28">/28 (14 usable &mdash; Enterprise)</option>
               <option value="27">/27 (30 usable)</option>
               <option value="26">/26 (62 usable)</option>
               <option value="25">/25 (126 usable)</option>
-              <option value="31">/31 (2 usable &mdash; RFC 3021 PTP)</option>
               <option value="24">/24 (254 usable &mdash; POP Pool)</option>
             </select>
           </div>
