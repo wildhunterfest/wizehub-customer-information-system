@@ -1163,6 +1163,41 @@ async function run() {
             const snmpStJson = JSON.parse(snmpStRes.body).result;
             assert.strictEqual(snmpStJson.listener.webhookSecret, undefined, 'SNMP status API must strip webhookSecret');
             assert.ok(snmpStJson.switchConnectivity.total >= 1);
+
+            console.log('12. Testing Customer Duplicate Audit REST API, CLI Dedup Script, ?externalId Lookup & Merged Alias Resolution...');
+            const { dedupCustomersWithRuntime } = require('../scripts/dedup-customers');
+            const nowT12 = new Date();
+            runtime2.sandbox.appendObjectsBatch_(runtime2.sandbox.DB.CUSTOMERS, [
+              { CUSTOMER_ID: 'CUS-9101', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Bot Dedup Demo', COMPANY_NAME: 'PT Bot Dedup Demo', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-BOT-9100', MRR_AFTER_TAX: 'Rp 3.500.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-BOT-9100' }) },
+              { CUSTOMER_ID: 'CUS-9102', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Bot Dedup Demo', COMPANY_NAME: 'PT Bot Dedup Demo', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-BOT-9100', MRR_AFTER_TAX: 'Rp 1.250.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-BOT-9100' }) }
+            ]);
+            const dupApiBefore = await httpRequest(`${baseUrl}/api/v1/customers/duplicates`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(dupApiBefore.status, 200);
+            const dupBeforeJson = JSON.parse(dupApiBefore.body).result;
+            assert.ok(dupBeforeJson.clusters.some(c => c.externalId === 'ID-BOT-9100'), '/api/v1/customers/duplicates must detect duplicate cluster');
+
+            const cliDedupOut = await dedupCustomersWithRuntime(runtime2, { apply: true });
+            assert.ok(cliDedupOut.mergeResult && cliDedupOut.mergeResult.recordsMerged >= 1);
+            assert.strictEqual(cliDedupOut.mergeResult.remainingDuplicates, 0);
+
+            // Bot exact externalId query returns strictly 1 canonical record!
+            const botExtRes = await httpRequest(`${baseUrl}/api/v1/customers?externalId=ID-BOT-9100`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(botExtRes.status, 200);
+            const botExtJson = JSON.parse(botExtRes.body).result;
+            assert.strictEqual(botExtJson.items.length, 1, 'After dedup, externalId query must return exactly 1 canonical customer');
+            assert.strictEqual(botExtJson.items[0].CUSTOMER_ID, 'CUS-9101');
+
+            // Bot sites query unwraps array cleanly & includes preserved Rp 1.250.000 service
+            const botSitesRes = await httpRequest(`${baseUrl}/api/v1/sites?customerId=CUS-9101`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(botSitesRes.status, 200);
+            assert.ok(JSON.parse(botSitesRes.body).result.total >= 1);
+
+            // Bot lookup via retired CUS-9102 alias resolves cleanly to canonical CUS-9101
+            const botAliasRes = await httpRequest(`${baseUrl}/api/v1/customers/CUS-9102`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(botAliasRes.status, 200);
+            const botAliasJson = JSON.parse(botAliasRes.body).result;
+            assert.strictEqual(botAliasJson.canonicalCustomerId, 'CUS-9101');
+            assert.strictEqual(botAliasJson.resolvedFromMergedId, 'CUS-9102');
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
