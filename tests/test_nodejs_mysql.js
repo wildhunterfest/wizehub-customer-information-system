@@ -1275,6 +1275,59 @@ async function run() {
             assert.strictEqual(d9201.extendedFields.SITE_BY_OLT || '', '');
             assert.strictEqual(d9201.customer.SN_ONU, '');
             assert.strictEqual(d9201.customer.IP_ADDRESS, '');
+
+            console.log('14. Testing Master Data Hygiene REST API & All-in-One 3-Stage MySQL CLI Script...');
+            const { fixAllDataHygieneWithRuntime } = require('../scripts/fix-all-data-hygiene');
+            runtime2.sandbox.appendObjectsBatch_(runtime2.sandbox.DB.CUSTOMERS, [
+              {
+                CUSTOMER_ID: 'CUS-9301',
+                CUSTOMER_TYPE: 'Enterprise',
+                CUSTOMER_NAME: 'PT Hygiene Server Demo',
+                COMPANY_NAME: 'PT Hygiene Server Demo',
+                CUSTOMER_STATUS: 'Active',
+                SOURCE_SHEET: 'CIFO',
+                ID_PELANGGAN: 'ID-DEMO-9301',
+                BRANCH: 'Bandung',
+                BANDWIDTH: '50 Mbps',
+                IP_ADDRESS: 'vid 410, 203.0.113.210',
+                MRR_AFTER_TAX: 'Rp 3.000.000',
+                IS_DELETED: false,
+                CREATED_AT: nowT12,
+                EXTENDED_FIELDS_JSON: JSON.stringify({
+                  ID_PELANGGAN: 'ID-DEMO-9301',
+                  PERUSAHAAN: 'PT Hygiene Server Demo',
+                  SITE_ID: 'Compliment',
+                  BANDWIDTH: '50 Mbps',
+                  LAYANAN_BY_TEKNIS: 'UP-100M',
+                  IP_ADDRESS: 'vid 410, 203.0.113.210',
+                  IP_ADDRESS_TAMBAHAN: 'none',
+                  TANGGAL_KELUAR: '2025-02-01'
+                })
+              }
+            ]);
+
+            const hygApiBefore = await httpRequest(`${baseUrl}/api/v1/data-quality/hygiene`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(hygApiBefore.status, 200);
+            const hygBeforeJson = JSON.parse(hygApiBefore.body).result;
+            assert.ok(hygBeforeJson.summary.mixedIpVlanRecords >= 1, '/api/v1/data-quality/hygiene must detect mixed IP+VLAN');
+            assert.ok(hygBeforeJson.summary.misplacedSiteIdLabels >= 1, 'Must detect misplaced SITE_ID');
+            assert.ok(hygBeforeJson.summary.expiredActiveContracts >= 1, 'Must detect expired active contract');
+
+            const cliHygDry = await fixAllDataHygieneWithRuntime(runtime2, { apply: false });
+            assert.strictEqual(cliHygDry.fixResult, null);
+
+            const cliHygApply = await fixAllDataHygieneWithRuntime(runtime2, { apply: true });
+            assert.strictEqual(cliHygApply.fixResult.success, true);
+            assert.strictEqual(cliHygApply.fixResult.hygiene.remainingAutoFixable, 0);
+
+            const det9301 = await httpRequest(`${baseUrl}/api/v1/customers/CUS-9301`, 'GET', null, fullKeyHdr);
+            const d9301 = JSON.parse(det9301.body).result;
+            assert.strictEqual(d9301.customer.IP_ADDRESS, '203.0.113.210');
+            assert.strictEqual(d9301.extendedFields.VLAN_ID_TEKNIS, '410');
+            assert.strictEqual(d9301.extendedFields.IP_ADDRESS_TAMBAHAN || '', '');
+            assert.strictEqual(d9301.extendedFields.SITE_ID || '', '');
+            assert.strictEqual(d9301.extendedFields.COMPLIMENT, true);
+            assert.ok(d9301.issues.some(i => i.FIELD_NAME === 'CONTRACT_EXPIRED' && i.ISSUE_STATUS === 'Open'));
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }

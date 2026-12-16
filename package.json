@@ -9,6 +9,7 @@
     "ipam:seed": "node scripts/seed-ipam.js",
     "dedup:customers": "node scripts/dedup-customers.js",
     "audit:tech-mismatch": "node scripts/audit-technical-mismatch.js",
+    "fix:hygiene": "node scripts/fix-all-data-hygiene.js",
     "test": "node tests/run_tests.js && node tests/test_nodejs_mysql.js"
   },
   "engines": {
