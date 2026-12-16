@@ -808,6 +808,15 @@ async function run() {
             const reqPdu = decodeSnmpPduPacket(msg);
             if (reqPdu.community !== 'noc-udp') return;
             const mib = buildNocMib();
+            // Support exact GetRequest (0xA0) for single-port real-time live traffic polling!
+            if (reqPdu.pduTag === 0xA0) {
+              const outVbs = (reqPdu.varbinds || []).map(vb => {
+                const exact = mib.find(item => item.oid === vb.oid);
+                return exact || { oid: vb.oid, type: 'noSuchObject' };
+              });
+              nocAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+              return;
+            }
             const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
             const maxRep = reqPdu.pduTag === 0xA5 ? 10 : 1;
             const outVbs = [];
@@ -858,6 +867,25 @@ async function run() {
           const ntfsUdp = await runtime2.callRpc('apiGetNotifications', [token, false]);
           assert.ok(ntfsUdp.some(n => n.TITLE.includes('Port Mati: SW-NOC-UDP-01 (10GE1/0/1)')), 'UDP port Down transition must push Notification Center alert');
           assert.ok(ntfsUdp.some(n => n.TITLE.includes('Optik Kritis: SW-NOC-UDP-01 (10GE1/0/1)')), 'UDP critical optic Rx -26.8 dBm must push Notification Center alert');
+
+          // 8b. Verify Real-Time Single-Port Live Traffic SNMP GET (apiPollPortLiveTraffic)
+          nocPort1Oper = 1;
+          await new Promise(r => setTimeout(r, 850));
+          nocInOctets += 25000000;  // +200 Mb
+          nocOutOctets += 12500000; // +100 Mb
+          const liveTick1 = await runtime2.callRpc('apiPollPortLiveTraffic', [token, nocSwRes.switchId, p1After.PORT_ID]);
+          assert.strictEqual(liveTick1.supported, true, 'Single-port live SNMP GET must be supported on SNMP switch');
+          assert.strictEqual(liveTick1.live, true);
+          assert.strictEqual(liveTick1.operStatus, 'Up');
+          assert.ok(liveTick1.inBps > 0 && liveTick1.outBps > 0, 'Tick 1 must bootstrap live bps seamlessly from poller counters');
+
+          await new Promise(r => setTimeout(r, 850));
+          nocInOctets += 50000000;  // +400 Mb in ~0.85s
+          nocOutOctets += 25000000; // +200 Mb in ~0.85s
+          const liveTick2 = await runtime2.callRpc('apiPollPortLiveTraffic', [token, nocSwRes.switchId, p1After.PORT_ID]);
+          assert.strictEqual(liveTick2.live, true);
+          assert.strictEqual(liveTick2.waitingDelta, false);
+          assert.ok(liveTick2.inBps > 100000000 && liveTick2.outBps > 50000000, 'Tick 2 must compute real-time bps from consecutive live UDP SNMP GET deltas');
 
           console.log('9. Testing IPAM MySQL Persistence, CIS Client Reconciliation & Live UDP SNMP ARP Discovery...');
           const ipamScanner = new IpamScanner(runtime2, { snmpPort: 161, snmpTimeoutMs: 600, enablePing: false });
