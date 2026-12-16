@@ -149,6 +149,9 @@
             <button class="nav-item" data-view="connections" data-sub="inventory" onclick="openConnectionsSub('inventory')">
               <span class="nav-icon"><span class="ui-ico" data-ui-icon="server"></span></span><span>Data Center Inventory</span>
             </button>
+            <button class="nav-item" data-view="connections" data-sub="topology" onclick="openConnectionsSub('topology')">
+              <span class="nav-icon"><span class="ui-ico" data-ui-icon="share-2"></span></span><span>Topology Map</span>
+            </button>
             <button class="nav-item" data-view="ipam" onclick="switchView('ipam')">
               <span class="nav-icon"><span class="ui-ico" data-ui-icon="network"></span></span><span>IPAM (IP Management)</span>
               <span id="sidebarIpamBadge" class="ml-auto text-[10px] text-brand font-bold"></span>
@@ -237,10 +240,14 @@
         </div>
 
         <div class="flex items-center gap-2 sm:gap-3">
-          <div class="relative hidden md:block">
-            <span class="ui-ico ui-ico-xs absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" data-ui-icon="search"></span>
-            <input id="globalSearch" class="field !w-[210px] !py-1.5 !pl-8 !text-[11.5px]" placeholder="Cari pelanggan (Enter)..." onkeydown="if(event.key==='Enter'){openCustomersSub('all');document.getElementById('customerSearch').value=this.value;state.customerPage=1;loadCustomers();}">
-          </div>
+          <button type="button" id="globalSearch" onclick="openGlobalSearchPalette()" class="hidden md:flex items-center gap-2 field !w-[245px] !py-1.5 !px-3 !text-[11.5px] text-slate-400 hover:border-brand/60 transition cursor-pointer text-left" title="Pencarian Global Lintas Modul (Ctrl+K)">
+            <span class="ui-ico ui-ico-xs text-slate-400 shrink-0" data-ui-icon="search"></span>
+            <span class="truncate flex-1">Cari global IP, MAC, VLAN...</span>
+            <kbd class="cmdk-kbd">Ctrl K</kbd>
+          </button>
+          <button type="button" class="md:hidden btn-ghost !p-2" onclick="openGlobalSearchPalette()" aria-label="Pencarian Global">
+            <span class="ui-ico ui-ico-lg" data-ui-icon="search"></span>
+          </button>
 
           <button type="button" id="motionToggleBtn" class="theme-toggle-pill" onclick="toggleKineticMotion()" title="Aktifkan / Hentikan Animasi Latar Partikel">
             <span class="ui-ico ui-ico-xs text-brand" data-ui-icon="sparkles"></span><span class="motion-toggle-label hidden sm:inline">FX On</span>

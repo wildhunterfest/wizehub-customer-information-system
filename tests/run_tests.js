@@ -5141,6 +5141,141 @@ function runTests() {
   assert.ok(pApjii.UPLINK_TARGET.includes('[IXP / Peering]'), 'APJII port must be labeled [IXP / Peering]');
   assert.strictEqual(pExit.ASSIGNMENT_STATUS, 'Available', 'CLI artifact Exit port must return to Available');
 
+  // =========================================================================
+  // 33. Global Universal Search (Ctrl+K), Auto Network Topology Map & Capacity Planning
+  // =========================================================================
+  console.log('Stage 33: Global Search (Ctrl+K), Network Topology Map (LLDP+LAG+IXP) & Capacity Planning...');
+  const opsBox = createGasSandbox();
+  const opsAuth = bootstrapSuperAdminForTest(opsBox);
+  const opsTok = opsAuth.sessionToken;
+
+  // Create Staff user with assigned-only scope for RBAC verification
+  opsBox.apiSaveUser(opsTok, {
+    name: 'Staff Terbatas Ops', email: 'staffops@company.local', password: 'StaffOpsPass123!',
+    role: 'Staff', status: 'Active', permissionsObj: { scope: 'assigned' }
+  });
+  const staffOpsTok = opsBox.apiLogin('staffops@company.local', 'StaffOpsPass123!').sessionToken;
+
+  // Setup 2 DCs, 2 Switches with LLDP bidirectional LAG + IXP + Transit + Saturated Switch
+  const dcOpsA = opsBox.apiSaveDataCenter(opsTok, { dcCode: 'DC-OPS-A', dcName: 'Demo Facility North', location: 'Jakarta', status: 'Active' });
+  const dcOpsB = opsBox.apiSaveDataCenter(opsTok, { dcCode: 'DC-OPS-B', dcName: 'Demo Facility South', location: 'Bandung', status: 'Active' });
+  const rkOpsA = opsBox.apiSaveRack(opsTok, { dcId: dcOpsA.dcId, rackName: 'RACK-OPS-A1', status: 'Active' });
+  const rkOpsB = opsBox.apiSaveRack(opsTok, { dcId: dcOpsB.dcId, rackName: 'RACK-OPS-B1', status: 'Active' });
+
+  const swOpsA = opsBox.apiSaveSwitch(opsTok, {
+    dcId: dcOpsA.dcId, rackId: rkOpsA.rackId, hostname: 'SW-OPS-CORE-A', vendor: 'Huawei', model: 'CE6881-48S6CQ',
+    managementIp: '198.51.100.240', snmpCommunity: 'ops-ro', status: 'Active'
+  });
+  const swOpsB = opsBox.apiSaveSwitch(opsTok, {
+    dcId: dcOpsB.dcId, rackId: rkOpsB.rackId, hostname: 'SW-OPS-DIST-B', vendor: 'Arista', model: 'DCS-7050S-52-R',
+    managementIp: '198.51.100.241', snmpCommunity: 'ops-ro', status: 'Active'
+  });
+
+  // Ingest SNMP telemetry for both switches: 2x10G LAG inter-DC (merged bidirectional), 100G APJII IXP (92% saturated!), 10G Transit, and 4/4 ports busy on SW-OPS-DIST-B
+  opsBox.apiIngestSnmpPollSnapshot_({
+    switchId: swOpsA.switchId, sourceIp: '198.51.100.240', community: 'ops-ro',
+    sysName: 'SW-OPS-CORE-A', sysDescr: 'Huawei CE6881',
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', ifType: 6, operStatus: 'Up', speedMbps: 10000, bondingGroup: 'Eth-Trunk1', ifAlias: 'TO-OPS-DIST-B', lldpNeighbor: 'SW-OPS-DIST-B (Ethernet1)', inBps: 4200000000, outBps: 2100000000, rxDbm: -4.2, txDbm: -2.1 },
+      { ifIndex: '2', portName: '10GE1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000, bondingGroup: 'Eth-Trunk1', ifAlias: 'TO-OPS-DIST-B', lldpNeighbor: 'SW-OPS-DIST-B (Ethernet2)', inBps: 3800000000, outBps: 1900000000, rxDbm: -4.5, txDbm: -2.2 },
+      { ifIndex: '3', portName: '100GE1/0/1', ifType: 6, operStatus: 1, speedMbps: 100000, ifAlias: 'APJII-IX-PEERING', inBps: 88000000000, outBps: 52000000000, rxDbm: -3.1, txDbm: -2.0 },
+      { ifIndex: '4', portName: '10GE1/0/4', ifType: 6, operStatus: 'Down', speedMbps: 10000, ifAlias: 'TO-NTT-IP-TRANSIT' },
+      { ifIndex: '5', portName: '10GE1/0/5', ifType: 6, operStatus: 'Up', speedMbps: 10000, ifAlias: 'CUST-LINK-GAMMA', macCount: 1, macList: [{ mac: 'AA:BB:CC:11:22:33', vlan: '310' }] }
+    ],
+    vlans: [{ vlanId: 310, vlanName: 'VLAN-GAMMA-310' }]
+  }, 'SecretHook42!');
+
+  opsBox.apiIngestSnmpPollSnapshot_({
+    switchId: swOpsB.switchId, sourceIp: '198.51.100.241', community: 'ops-ro',
+    sysName: 'SW-OPS-DIST-B', sysDescr: 'Arista EOS',
+    ports: [
+      { ifIndex: '1', portName: 'Ethernet1', ifType: 6, operStatus: 'Up', speedMbps: 10000, bondingGroup: 'Po1', ifAlias: 'TO-OPS-CORE-A', lldpNeighbor: 'SW-OPS-CORE-A (10GE1/0/1)', inBps: 2100000000, outBps: 4200000000 },
+      { ifIndex: '2', portName: 'Ethernet2', ifType: 6, operStatus: 'Up', speedMbps: 10000, bondingGroup: 'Po1', ifAlias: 'TO-OPS-CORE-A', lldpNeighbor: 'SW-OPS-CORE-A (10GE1/0/2)', inBps: 1900000000, outBps: 3800000000 },
+      { ifIndex: '3', portName: 'Ethernet3', ifType: 6, operStatus: 'Up', speedMbps: 10000, ifAlias: 'CLIENT-OPS-B1' },
+      { ifIndex: '4', portName: 'Ethernet4', ifType: 6, operStatus: 'Up', speedMbps: 10000, ifAlias: 'CLIENT-OPS-B2' }
+    ],
+    vlans: []
+  }, 'SecretHook42!');
+
+  // Seed 2 customers (1 assigned to staffops, 1 unassigned), interconnection, and nearly-full IPAM /29 pool (7/6 used -> 100% + Zombie)
+  const opsCustAllowed = opsBox.apiAddCustomer(opsTok, {
+    customerName: 'PT Ops Alpha Assigned', companyName: 'PT Ops Alpha Assigned',
+    customerType: 'Local Loop', status: 'Active', assignedStaff: 'staffops@company.local',
+    phone: '081300009901', city: 'Bandung', ipAddress: '203.0.113.10',
+    extendedFields: { SN_ONU: 'DEMO-ONU-9901', IP_ADDRESS: '203.0.113.10' }, skipConnectionCheck: true
+  });
+  const opsCustSecret = opsBox.apiAddCustomer(opsTok, {
+    customerName: 'PT Ops Beta Restricted', companyName: 'PT Ops Beta Restricted',
+    customerType: 'Enterprise', status: 'Active', assignedStaff: 'other@company.local',
+    phone: '081300009902', city: 'Surabaya', ipAddress: '203.0.113.20', skipConnectionCheck: true
+  });
+  const opsCustChurn = opsBox.apiAddCustomer(opsTok, {
+    customerName: 'PT Ops Churn Zombie', companyName: 'PT Ops Churn Zombie',
+    customerType: 'Enterprise', status: 'Terminated', phone: '081300009903', skipConnectionCheck: true
+  });
+
+  const swAPorts = opsBox.apiGetPortsBySwitch(opsTok, swOpsA.switchId, true);
+  const pGamma = swAPorts.find(p => p.PORT_NAME === '10GE1/0/5');
+  opsBox.apiAddInterconnection(opsTok, {
+    customerId: opsCustAllowed.customerId, dataCenterId: dcOpsA.dcId, rackId: rkOpsA.rackId,
+    switchId: swOpsA.switchId, portId: pGamma.PORT_ID, vlanMode: 'Trunk', vlanId: '310', allowedVlans: '310', connectionStatus: 'Active'
+  });
+
+  const opsSub29 = opsBox.apiSaveIpamSubnet(opsTok, {
+    cidr: '203.0.113.0/29', subnetName: 'Ops Saturated /29 Pool', vrf: 'Global Public', role: 'POP Pool', dcId: dcOpsA.dcId, ownerEntity: 'CIFO'
+  });
+  for (let h = 1; h <= 6; h++) {
+    opsBox.apiSaveIpamAddress(opsTok, {
+      ipAddress: '203.0.113.' + h, subnetId: opsSub29.subnetId, vrf: 'Global Public',
+      customerId: h === 6 ? opsCustChurn.customerId : opsCustAllowed.customerId,
+      status: 'Active', macAddress: h === 1 ? 'DE:AD:BE:EF:99:01' : ''
+    });
+  }
+
+  // 33a. Test Global Search (Customer, SN ONU, MAC Colon/Hex Normalization, VLAN, IP, Switch + RBAC Masking)
+  const gsMac = opsBox.apiGlobalSearch(opsTok, 'aabbcc112233');
+  assert.ok(gsMac.items.some(it => it.type === 'port' && it.portId === pGamma.PORT_ID && it.subtitle.includes('AA:BB:CC:11:22:33')), 'Global search must match normalized MAC on live switch port telemetry');
+
+  const gsMacDotted = opsBox.apiGlobalSearch(opsTok, 'dead.beef');
+  assert.ok(gsMacDotted.items.some(it => it.type === 'ipam_address' && it.queryHint === '203.0.113.1'), 'Global search must match normalized MAC in IPAM addresses');
+
+  const gsOnu = opsBox.apiGlobalSearch(opsTok, 'DEMO-ONU-9901');
+  assert.ok(gsOnu.items.some(it => it.type === 'customer' && it.customerId === opsCustAllowed.customerId), 'Global search must match SN ONU');
+
+  const gsAdminMgmt = opsBox.apiGlobalSearch(opsTok, '198.51.100.240');
+  assert.ok(gsAdminMgmt.items.some(it => it.type === 'switch' && it.switchId === swOpsA.switchId), 'Super Admin must find switch by Management IP');
+
+  // Restricted Staff MUST NOT see unassigned PT Ops Beta Restricted or search hidden Switch Management IP!
+  const gsStaffCust = opsBox.apiGlobalSearch(staffOpsTok, 'Beta Restricted');
+  assert.strictEqual(gsStaffCust.items.length, 0, 'Assigned-scope Staff must NOT see customers outside scope');
+  const gsStaffMgmt = opsBox.apiGlobalSearch(staffOpsTok, '198.51.100.240');
+  assert.strictEqual(gsStaffMgmt.items.some(it => it.type === 'switch'), false, 'Staff without sensitive:view_mgmt_ip must NOT match switches by hidden Management IP');
+
+  // 33b. Test Automatic Network Topology Map (Bidirectional LLDP Merge, LAG Capacity, IXP & Transit)
+  const topoRes = opsBox.apiGetNetworkTopology(opsTok, {});
+  assert.ok(topoRes.summary.totalDataCenters >= 2 && topoRes.dataCenters.some(d => d.dcId === dcOpsA.dcId) && topoRes.dataCenters.some(d => d.dcId === dcOpsB.dcId));
+  assert.ok(topoRes.summary.totalSwitches >= 2 && topoRes.nodes.some(n => n.switchId === swOpsA.switchId) && topoRes.nodes.some(n => n.switchId === swOpsB.switchId));
+  assert.strictEqual(topoRes.summary.interDcLinks, 1, 'Bidirectional Eth-Trunk1 <-> Po1 LLDP pair must merge into 1 Inter-DC backbone link');
+  assert.strictEqual(topoRes.summary.ixpLinks, 1, 'Must auto-map APJII IXP peering link');
+  assert.strictEqual(topoRes.summary.transitLinks, 1, 'Must auto-map NTT IP Transit link');
+  assert.ok(topoRes.externalNodes.some(e => e.label === 'APJII IXP') && topoRes.externalNodes.some(e => e.label === 'NTT'), 'External nodes must include APJII IXP and NTT');
+
+  const interDcLink = topoRes.links.find(l => l.isInterDc);
+  assert.ok(interDcLink && interDcLink.bidirectional === true && interDcLink.capacityMbps === 20000, 'Merged 2x10G LAG must report 20000 Mbps capacity');
+  const apjiiLink = topoRes.links.find(l => l.category === 'IXP_PEERING');
+  assert.ok(apjiiLink && apjiiLink.utilizationPct === 88 && apjiiLink.health === 'crit', '100G APJII port with 88 Gbps traffic must report 88% critical utilization');
+  const nttLink = topoRes.links.find(l => l.category === 'UPSTREAM_TRANSIT');
+  assert.ok(nttLink && nttLink.health === 'down', 'Down NTT IP Transit port must show health=down');
+
+  // 33c. Test Capacity Planning & Early Warnings
+  const capRes = opsBox.apiGetCapacityPlanning(opsTok, {});
+  assert.ok(capRes.summary.criticalAlerts >= 3, 'Must trigger CRITICAL early warnings for saturated APJII link, Down NTT link, 100% full SW-OPS-DIST-B, and 100% full /29 IPAM pool');
+  assert.ok(capRes.alerts.some(a => a.domain === 'SWITCH_PORTS' && a.switchId === swOpsB.switchId), 'SW-OPS-DIST-B (4/4 ports = 100%) must trigger SWITCH_PORTS capacity alert');
+  assert.ok(capRes.alerts.some(a => a.domain === 'BANDWIDTH' && a.severity === 'CRITICAL'), '88% APJII link must trigger BANDWIDTH CRITICAL alert');
+  assert.ok(capRes.alerts.some(a => a.domain === 'LINK_HEALTH' && a.severity === 'CRITICAL'), 'Down NTT Transit link must trigger LINK_HEALTH CRITICAL alert');
+  assert.ok(capRes.alerts.some(a => a.domain === 'IPAM_EXHAUSTION' && a.subnetId === opsSub29.subnetId), '100% utilized /29 pool must trigger IPAM_EXHAUSTION alert');
+  assert.ok(capRes.alerts.some(a => a.domain === 'IPAM_RECLAIM'), 'Terminated customer IP in pool must trigger IPAM_RECLAIM Zombie notice');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

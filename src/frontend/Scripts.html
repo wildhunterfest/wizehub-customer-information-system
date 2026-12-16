@@ -78,6 +78,16 @@ const state = {
   ipamSlashFilter: '',
   ipamSlashTimer: null,
   ipamProvData: null,
+  globalSearchTimer: null,
+  globalSearchCat: 'all',
+  globalSearchItems: [],
+  globalSearchSelectedIdx: 0,
+  topologyData: null,
+  topoSearchTimer: null,
+  topoSelectedNodeId: '',
+  topoSelectedLinkId: '',
+  capacityData: null,
+  capacityTab: 'alerts',
   ipamLastProvSnippet: '',
   ipamData: null,
   ipamSelectedSubnetId: '',
@@ -887,6 +897,7 @@ async function loadDashboard() {
 
     renderDashboardCharts(data.charts || {});
     renderRecentCustomers(data.recentCustomers || []);
+    loadDashboardCapacity();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -935,6 +946,9 @@ function applyThemeMode(theme, persist = true) {
   }
   syncThemeToggleButtons(next);
   WizeHubKineticField.syncTheme();
+  if (state.topologyData && state.currentView === 'connections' && state.activeConnectionTab === 'topology') {
+    renderNetworkTopologySvg(state.topologyData);
+  }
   Object.keys(state.chartSpecs || {}).forEach(key => {
     const spec = state.chartSpecs[key];
     if (spec && spec.canvasId && spec.configOrBuilder) {
@@ -2663,13 +2677,18 @@ function createSearchableCombo(containerId, hiddenInputId, placeholder, items, o
 
 function switchConnectionTab(tab) {
   state.activeConnectionTab = tab || 'list';
-  ['list', 'inventory'].forEach(t => {
-    document.getElementById('connTab-' + t).classList.toggle('active', t === tab);
-    document.getElementById('connPanel-' + t).classList.toggle('hidden', t !== tab);
+  ['list', 'inventory', 'topology'].forEach(t => {
+    const tabBtn = document.getElementById('connTab-' + t);
+    const panelEl = document.getElementById('connPanel-' + t);
+    if (tabBtn) tabBtn.classList.toggle('active', t === state.activeConnectionTab);
+    if (panelEl) panelEl.classList.toggle('hidden', t !== state.activeConnectionTab);
   });
-  if (tab === 'list') {
+  if (state.activeConnectionTab === 'list') {
     stopDcInventoryAutoRefresh();
     loadConnectionsList();
+  } else if (state.activeConnectionTab === 'topology') {
+    stopDcInventoryAutoRefresh();
+    loadNetworkTopologyView();
   } else {
     loadDcInventoryView();
     startDcInventoryAutoRefresh();
@@ -6457,6 +6476,7 @@ async function jumpToSwitchInInventory(switchId) {
   if (!switchId) return;
   switchView('connections');
   switchConnectionTab('inventory');
+  highlightSubNav('connections', 'inventory');
   const inv = await ensureMasterAdminData();
   const sw = (inv.switches || []).find(s => s.SWITCH_ID === switchId);
   if (sw) {
@@ -6467,6 +6487,774 @@ async function jumpToSwitchInInventory(switchId) {
     setTimeout(() => {
       document.getElementById('swCard-' + sw.SWITCH_ID)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 120);
+  }
+}
+
+async function jumpToPortInInventory(switchId, portId) {
+  if (!switchId) return;
+  await jumpToSwitchInInventory(switchId);
+  if (portId) {
+    setTimeout(() => {
+      const slotBtn = document.querySelector(`[data-port-slot="1"][data-port-id="${portId}"]`);
+      if (slotBtn) {
+        slotBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        openPortPreviewPopover({ stopPropagation: () => {}, currentTarget: slotBtn }, portId);
+      }
+    }, 240);
+  }
+}
+
+async function jumpToIpamTarget(queryText, subnetId = '') {
+  switchView('ipam');
+  switchIpamTab('subnets');
+  const lookEl = document.getElementById('ipamLookupInput');
+  if (lookEl) lookEl.value = queryText || '';
+  if (subnetId) state.ipamSelectedSubnetId = subnetId;
+  await loadIpamView();
+  if (subnetId && typeof selectIpamSubnet === 'function') {
+    setTimeout(() => {
+      selectIpamSubnet(subnetId);
+    }, 150);
+  }
+}
+
+/**************** 1. GLOBAL COMMAND SEARCH (CTRL+K) ****************/
+
+function openGlobalSearchPalette(presetQuery = '') {
+  const modal = document.getElementById('globalSearchModal');
+  const input = document.getElementById('globalSearchInput');
+  if (!modal || !input) return;
+  modal.classList.remove('hidden');
+  if (presetQuery) input.value = presetQuery;
+  setTimeout(() => {
+    input.focus();
+    if (input.value) input.select();
+  }, 20);
+  if (String(input.value || '').trim().length >= 2) {
+    runGlobalSearchNow();
+  }
+}
+
+function closeGlobalSearchPalette() {
+  const modal = document.getElementById('globalSearchModal');
+  if (modal) modal.classList.add('hidden');
+  clearTimeout(state.globalSearchTimer);
+}
+
+function setGlobalSearchCategory(cat) {
+  state.globalSearchCat = cat || 'all';
+  document.querySelectorAll('#globalSearchTabs [data-gs-cat]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.gsCat === state.globalSearchCat);
+  });
+  runGlobalSearchNow();
+}
+
+function onGlobalSearchInput() {
+  clearTimeout(state.globalSearchTimer);
+  state.globalSearchTimer = setTimeout(() => {
+    runGlobalSearchNow();
+  }, 190);
+}
+
+function onGlobalSearchKeyDown(ev) {
+  const items = state.globalSearchItems || [];
+  if (ev.key === 'Escape') {
+    ev.preventDefault();
+    closeGlobalSearchPalette();
+    return;
+  }
+  if (!items.length) return;
+  if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    state.globalSearchSelectedIdx = Math.min(items.length - 1, (state.globalSearchSelectedIdx || 0) + 1);
+    renderGlobalSearchResults({ query: valueOf('globalSearchInput'), items, counts: state.globalSearchCounts || {}, totalMatches: state.globalSearchTotal || items.length });
+    document.querySelector(`#globalSearchResults [data-gs-idx="${state.globalSearchSelectedIdx}"]`)?.scrollIntoView({ block: 'nearest' });
+  } else if (ev.key === 'ArrowUp') {
+    ev.preventDefault();
+    state.globalSearchSelectedIdx = Math.max(0, (state.globalSearchSelectedIdx || 0) - 1);
+    renderGlobalSearchResults({ query: valueOf('globalSearchInput'), items, counts: state.globalSearchCounts || {}, totalMatches: state.globalSearchTotal || items.length });
+    document.querySelector(`#globalSearchResults [data-gs-idx="${state.globalSearchSelectedIdx}"]`)?.scrollIntoView({ block: 'nearest' });
+  } else if (ev.key === 'Enter') {
+    ev.preventDefault();
+    const activeItem = items[state.globalSearchSelectedIdx || 0];
+    if (activeItem) executeGlobalSearchItem(state.globalSearchSelectedIdx || 0);
+  }
+}
+
+async function runGlobalSearchNow() {
+  const q = String(valueOf('globalSearchInput') || '').trim();
+  const box = document.getElementById('globalSearchResults');
+  const sumEl = document.getElementById('globalSearchSummary');
+  if (!box) return;
+  if (q.length < 2) {
+    state.globalSearchItems = [];
+    box.innerHTML = '<div class="p-6 text-center text-[11.5px] text-slate-400">Ketik minimal 2 karakter (nama pelanggan, IP, MAC, VLAN, SN ONU, atau hostname switch).</div>';
+    if (sumEl) sumEl.textContent = 'Lintas Pelanggan · Port & MAC Aktif · Switch · IPAM';
+    return;
+  }
+  const reqSeq = (state.globalSearchReqSeq || 0) + 1;
+  state.globalSearchReqSeq = reqSeq;
+  box.innerHTML = '<div class="p-4 space-y-2"><div class="skeleton h-10"></div><div class="skeleton h-10"></div></div>';
+  try {
+    const res = await apiCall('apiGlobalSearch', q, { category: state.globalSearchCat || 'all', limit: 10 });
+    if (reqSeq !== state.globalSearchReqSeq) return;
+    state.globalSearchItems = res.items || [];
+    state.globalSearchCounts = res.counts || {};
+    state.globalSearchTotal = res.totalMatches || 0;
+    state.globalSearchSelectedIdx = 0;
+    renderGlobalSearchResults(res);
+  } catch (err) {
+    if (reqSeq !== state.globalSearchReqSeq) return;
+    box.innerHTML = `<div class="p-5 text-center text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderGlobalSearchResults(res) {
+  const box = document.getElementById('globalSearchResults');
+  const sumEl = document.getElementById('globalSearchSummary');
+  const items = res.items || [];
+  const counts = res.counts || {};
+  document.querySelectorAll('#globalSearchTabs [data-gs-cat]').forEach(btn => {
+    const cat = btn.dataset.gsCat;
+    const baseLbl = { all: 'Semua', customers: 'Pelanggan & Site', ports: 'Port & MAC', switches: 'Switch & DC', ipam: 'IPAM', connections: 'Interkoneksi' }[cat] || cat;
+    const cnt = cat === 'all' ? (res.totalMatches || 0) : (counts[cat] || 0);
+    btn.textContent = `${baseLbl} (${cnt})`;
+  });
+  if (sumEl) sumEl.textContent = `${res.totalMatches || 0} kecocokan ditemukan untuk "${res.query || ''}"`;
+  if (!box) return;
+  if (!items.length) {
+    box.innerHTML = `<div class="p-7 text-center text-[12px] text-slate-400">Tidak ada hasil cocok untuk "<b>${escapeHtml(res.query || '')}</b>".</div>`;
+    return;
+  }
+  const catMeta = {
+    customers: { label: 'Pelanggan', icon: 'users', tone: 'text-brand bg-orange-50' },
+    ports: { label: 'Port Switch', icon: 'activity', tone: 'text-emerald-700 bg-emerald-50' },
+    switches: { label: 'Switch / DC', icon: 'server', tone: 'text-indigo-700 bg-indigo-50' },
+    ipam: { label: 'IPAM', icon: 'network', tone: 'text-sky-700 bg-sky-50' },
+    connections: { label: 'Interkoneksi', icon: 'git-branch', tone: 'text-purple-700 bg-purple-50' }
+  };
+  box.innerHTML = items.map((it, idx) => {
+    const cm = catMeta[it.category] || catMeta.customers;
+    const activeCls = idx === (state.globalSearchSelectedIdx || 0) ? ' active' : '';
+    const bCls = it.badgeTone === 'green' ? 'badge-green' : (it.badgeTone === 'red' ? 'badge-red' : (it.badgeTone === 'purple' ? 'badge-purple' : (it.badgeTone === 'blue' ? 'badge-blue' : 'badge-gray')));
+    return `<button type="button" data-gs-idx="${idx}" class="cmdk-row${activeCls}" onclick="executeGlobalSearchItem(${idx})">
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="w-8 h-8 rounded-lg ${cm.tone} grid place-items-center shrink-0">${uiIcon(cm.icon, 'ui-ico-sm')}</div>
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-bold text-[12.5px] text-ink truncate max-w-[360px]">${escapeHtml(it.title)}</span>
+            <span class="text-[9.5px] font-bold uppercase tracking-wide text-slate-400">${escapeHtml(cm.label)}</span>
+          </div>
+          <div class="text-[11px] text-slate-500 truncate max-w-[460px] mt-0.5">${escapeHtml(it.subtitle || '')}</div>
+        </div>
+      </div>
+      <span class="badge ${bCls} shrink-0">${escapeHtml(it.badge || '')}</span>
+    </button>`;
+  }).join('');
+}
+
+async function executeGlobalSearchItem(idx) {
+  const item = (state.globalSearchItems || [])[idx];
+  if (!item) return;
+  closeGlobalSearchPalette();
+  if (item.type === 'customer' && item.customerId) {
+    viewCustomerDetail(item.customerId);
+  } else if (item.type === 'port' && item.switchId) {
+    await jumpToPortInInventory(item.switchId, item.portId);
+  } else if (item.type === 'switch' && item.switchId) {
+    await jumpToSwitchInInventory(item.switchId);
+  } else if (item.type === 'dc' && item.dcId) {
+    openConnectionsSub('inventory');
+    state.expandedDataCenters[item.dcId] = true;
+    const inv = await ensureMasterAdminData();
+    const dcSel = document.getElementById('dcInvDcFilter');
+    if (dcSel) dcSel.value = item.dcId;
+    renderDcInventoryFromState(inv);
+  } else if (item.type === 'connection') {
+    if (item.switchId && item.portId) await jumpToPortInInventory(item.switchId, item.portId);
+    else if (item.customerId) viewCustomerDetail(item.customerId);
+  } else if (item.type === 'ipam_subnet' || item.type === 'ipam_address') {
+    await jumpToIpamTarget(item.queryHint || '', item.subnetId || '');
+  }
+}
+
+/**************** 4. NETWORK TOPOLOGY MAP (LLDP + LAG + INFRA) ****************/
+
+function onTopoSearchInput() {
+  clearTimeout(state.topoSearchTimer);
+  state.topoSearchTimer = setTimeout(() => {
+    loadNetworkTopologyView();
+  }, 220);
+}
+
+async function loadNetworkTopologyView() {
+  const container = document.getElementById('topoMapContainer');
+  if (!container) return;
+  const dcId = valueOf('topoDcFilter');
+  const category = valueOf('topoCatFilter') || 'ALL';
+  const search = valueOf('topoSearchInput');
+  try {
+    const topo = await apiCall('apiGetNetworkTopology', { dcId, category, search });
+    state.topologyData = topo;
+
+    const dcSel = document.getElementById('topoDcFilter');
+    if (dcSel) {
+      const prevDc = dcSel.value;
+      dcSel.innerHTML = '<option value="">Semua Data Center / POP</option>' +
+        (topo.dataCenters || []).map(d => `<option value="${escapeHtml(d.dcId)}">${escapeHtml(d.dcCode)} — ${escapeHtml(d.dcName)} (${d.switchCount} SW)</option>`).join('');
+      if (prevDc) dcSel.value = prevDc;
+    }
+
+    renderTopologySummary(topo);
+    renderNetworkTopologySvg(topo);
+    renderTopologyLinksTable(topo);
+  } catch (err) {
+    container.innerHTML = `<div class="p-6 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderTopologySummary(topo) {
+  const el = document.getElementById('topoSummaryStrip');
+  if (!el) return;
+  const s = topo.summary || {};
+  el.innerHTML = `
+    <div class="card p-3.5"><div class="eyebrow">Data Center / Switch</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalDataCenters || 0} DC · ${s.totalSwitches || 0} SW</div><div class="text-[10px] text-emerald-700 font-semibold">${s.snmpConnectedSwitches || 0} SNMP Live</div></div>
+    <div class="card p-3.5"><div class="eyebrow">Total Link Infra</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalLinks || 0}</div><div class="text-[10px] text-slate-500">${s.interDcLinks || 0} Inter-DC · ${s.intraDcLinks || 0} Intra-DC</div></div>
+    <div class="card p-3.5"><div class="eyebrow">IXP &amp; Peering</div><div class="font-display text-lg font-extrabold text-purple-700 mt-1">${s.ixpLinks || 0} Link</div><div class="text-[10px] text-slate-500">APJII / IIX / OpenIXP</div></div>
+    <div class="card p-3.5"><div class="eyebrow">Transit &amp; Content</div><div class="font-display text-lg font-extrabold text-sky-700 mt-1">${(s.transitLinks || 0) + (s.cdnLinks || 0)} Link</div><div class="text-[10px] text-slate-500">${s.transitLinks || 0} Transit · ${s.cdnLinks || 0} CDN</div></div>
+    <div class="card p-3.5"><div class="eyebrow">Kapasitas Backbone</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalBackboneCapacityGbps || 0} Gbps</div><div class="text-[10px] text-slate-500">Live Peak: ${escapeHtml(formatBpsShort(s.totalLiveTrafficBps || 0))}</div></div>
+    <div class="card p-3.5"><div class="eyebrow">Kesehatan Link</div><div class="font-display text-lg font-extrabold ${(s.downLinks || s.degradedLinks) ? 'text-rose-600' : 'text-emerald-700'} mt-1">${s.healthyLinks || 0} OK</div><div class="text-[10px] text-slate-500">${s.degradedLinks || 0} Warn/Crit · ${s.downLinks || 0} Down</div></div>`;
+}
+
+function renderNetworkTopologySvg(topo) {
+  const wrap = document.getElementById('topoMapContainer');
+  if (!wrap) return;
+  const allNodes = topo.nodes || [];
+  const links = topo.links || [];
+  const extNodes = (topo.externalNodes || []).filter(en => links.some(lk => lk.targetId === en.nodeId));
+  const fDc = valueOf('topoDcFilter');
+  const connectedNodeIds = new Set();
+  links.forEach(lk => {
+    connectedNodeIds.add(lk.sourceId);
+    if (lk.isInternal) connectedNodeIds.add(lk.targetId);
+  });
+  const visNodes = allNodes.filter(n => (!fDc || n.dcId === fDc || connectedNodeIds.has(n.nodeId)));
+
+  if (!visNodes.length && !extNodes.length) {
+    wrap.innerHTML = '<div class="empty-state !py-12 text-xs">Belum ada switch atau link infrastruktur pada filter ini.</div>';
+    return;
+  }
+
+  const isDark = getCurrentTheme() === 'dark';
+  const col = {
+    cardBg: isDark ? '#1A1E28' : '#FFFFFF',
+    cardBorder: isDark ? '#334155' : '#CBD5E1',
+    dcBg: isDark ? 'rgba(30, 36, 48, 0.72)' : 'rgba(255, 255, 255, 0.78)',
+    dcStroke: isDark ? '#475569' : '#CBD5E1',
+    text: isDark ? '#F1F5F9' : '#0F172A',
+    muted: isDark ? '#94A3B8' : '#64748B',
+    extBg: isDark ? '#231C35' : '#FAF5FF',
+    extStroke: isDark ? '#7E22CE' : '#C084FC',
+    pillBg: isDark ? '#111827' : '#F8FAFC'
+  };
+
+  // Layout geometris: Baris atas = External Upstream/IXP/CDN; Tengah/Bawah = Group per Data Center
+  const nodeW = 192;
+  const nodeH = 62;
+  const dcPadX = 18;
+  const dcPadTop = 34;
+  const dcPadBot = 16;
+  const nodeGapX = 18;
+  const nodeGapY = 18;
+
+  const dcBuckets = {};
+  const dcOrder = [];
+  visNodes.forEach(n => {
+    const k = n.dcId || 'UNASSIGNED';
+    if (!dcBuckets[k]) {
+      dcBuckets[k] = { dcId: k, label: n.dcCode || n.dcName || k, nodes: [] };
+      dcOrder.push(k);
+    }
+    dcBuckets[k].nodes.push(n);
+  });
+
+  const maxRowWidth = Math.max(920, wrap.clientWidth ? wrap.clientWidth - 16 : 960);
+  const posMap = {};
+  const dcBoxes = [];
+
+  // Baris External Clouds (IXP / Transit / CDN / External Routers)
+  let extY = 22;
+  if (extNodes.length) {
+    const extW = 162;
+    const extH = 52;
+    const extGap = 16;
+    const perRowExt = Math.max(1, Math.floor((maxRowWidth - 40) / (extW + extGap)));
+    extNodes.forEach((en, idx) => {
+      const r = Math.floor(idx / perRowExt);
+      const c = idx % perRowExt;
+      const x = 24 + c * (extW + extGap);
+      const y = extY + r * (extH + 14);
+      posMap[en.nodeId] = { cx: x + extW / 2, cy: y + extH / 2, x, y, w: extW, h: extH, isExt: true, data: en };
+    });
+    const extRows = Math.ceil(extNodes.length / perRowExt);
+    extY += extRows * (extH + 14) + 38;
+  }
+
+  let curX = 24;
+  let curY = extY;
+  let rowMaxH = 0;
+
+  dcOrder.forEach(dcId => {
+    const grp = dcBuckets[dcId];
+    const colsInDc = grp.nodes.length >= 4 ? 2 : 1;
+    const rowsInDc = Math.ceil(grp.nodes.length / colsInDc);
+    const boxW = dcPadX * 2 + colsInDc * nodeW + Math.max(0, colsInDc - 1) * nodeGapX;
+    const boxH = dcPadTop + rowsInDc * nodeH + Math.max(0, rowsInDc - 1) * nodeGapY + dcPadBot;
+
+    if (curX > 24 && (curX + boxW + 24) > maxRowWidth) {
+      curX = 24;
+      curY += rowMaxH + 28;
+      rowMaxH = 0;
+    }
+
+    dcBoxes.push({ dcId, label: grp.label, x: curX, y: curY, w: boxW, h: boxH });
+    grp.nodes.forEach((sw, idx) => {
+      const c = idx % colsInDc;
+      const r = Math.floor(idx / colsInDc);
+      const nx = curX + dcPadX + c * (nodeW + nodeGapX);
+      const ny = curY + dcPadTop + r * (nodeH + nodeGapY);
+      posMap[sw.nodeId] = { cx: nx + nodeW / 2, cy: ny + nodeH / 2, x: nx, y: ny, w: nodeW, h: nodeH, isExt: false, data: sw };
+    });
+
+    curX += boxW + 24;
+    if (boxH > rowMaxH) rowMaxH = boxH;
+  });
+
+  const totalW = Math.max(maxRowWidth, ...dcBoxes.map(b => b.x + b.w + 24), ...Object.values(posMap).map(p => p.x + p.w + 24));
+  const totalH = Math.max(360, curY + rowMaxH + 28);
+
+  const linkStroke = lk => {
+    if (lk.health === 'down' || lk.health === 'crit') return '#E11D48';
+    if (lk.health === 'warn') return '#F59E0B';
+    if (lk.category === 'IXP_PEERING') return '#9333EA';
+    if (lk.category === 'UPSTREAM_TRANSIT' || lk.category === 'CONTENT_CDN') return '#0284C7';
+    if (lk.health === 'standby') return '#94A3B8';
+    return '#10B981';
+  };
+
+  const linkSvg = links.map(lk => {
+    const a = posMap[lk.sourceId];
+    const b = posMap[lk.targetId];
+    if (!a || !b) return '';
+    const dx = b.cx - a.cx;
+    const dy = b.cy - a.cy;
+    const curveOffset = Math.abs(dy) < 25 ? -36 : Math.min(48, Math.max(-48, dx * 0.12));
+    const midX = (a.cx + b.cx) / 2 + (Math.abs(dy) >= 25 ? curveOffset * 0.45 : 0);
+    const midY = (a.cy + b.cy) / 2 + curveOffset;
+    const dPath = `M ${a.cx} ${a.cy} Q ${midX} ${midY} ${b.cx} ${b.cy}`;
+    const stroke = linkStroke(lk);
+    const widthPx = lk.capacityMbps >= 40000 ? 3.5 : (lk.capacityMbps >= 10000 ? 2.5 : 1.8);
+    const dash = lk.health === 'standby' ? ' stroke-dasharray="5 4"' : '';
+    const selected = state.topoSelectedLinkId === lk.linkId;
+    const lblX = Math.round((a.cx + 2 * midX + b.cx) / 4);
+    const lblY = Math.round((a.cy + 2 * midY + b.cy) / 4);
+    const rateTxt = lk.peakBps > 0 ? formatBpsShort(lk.peakBps) : lk.capacityLabel;
+
+    return `<g class="topo-svg-link" opacity="${selected ? '1' : '0.84'}" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')">
+      <path d="${dPath}" fill="none" stroke="transparent" stroke-width="12"/>
+      <path d="${dPath}" fill="none" stroke="${stroke}" stroke-width="${selected ? widthPx + 1.5 : widthPx}"${dash}/>
+      <rect x="${lblX - 28}" y="${lblY - 9}" width="56" height="16" rx="5" fill="${col.cardBg}" stroke="${selected ? '#F04E23' : stroke}" stroke-width="${selected ? '1.8' : '1'}"/>
+      <text x="${lblX}" y="${lblY + 2}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="JetBrains Mono, monospace" fill="${col.text}">${escapeHtml(rateTxt)}</text>
+    </g>`;
+  }).join('');
+
+  const dcSvg = dcBoxes.map(b => `
+    <g>
+      <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="${col.dcBg}" stroke="${col.dcStroke}" stroke-width="1.2" stroke-dasharray="5 3"/>
+      <text x="${b.x + 12}" y="${b.y + 20}" font-size="10.5" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(b.label)}</text>
+    </g>`).join('');
+
+  const nodesSvg = Object.keys(posMap).map(id => {
+    const p = posMap[id];
+    const isSel = state.topoSelectedNodeId === id;
+    if (p.isExt) {
+      const en = p.data;
+      const extAccent = en.category === 'IXP_PEERING' ? '#9333EA' : (en.category === 'MANAGEMENT_OOB' ? '#64748B' : '#0284C7');
+      return `<g class="topo-svg-node" onclick="selectTopologyNode('${escapeHtml(id)}')">
+        <rect class="topo-node-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="${col.extBg}" stroke="${isSel ? '#F04E23' : extAccent}" stroke-width="${isSel ? '2.4' : '1.4'}"/>
+        <text x="${p.cx}" y="${p.y + 22}" text-anchor="middle" font-size="11" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.text}">${escapeHtml(en.label)}</text>
+        <text x="${p.cx}" y="${p.y + 38}" text-anchor="middle" font-size="9" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(en.subtitle)} · ${en.linkCount} link</text>
+      </g>`;
+    }
+    const sw = p.data;
+    const dotCol = sw.snmpState === 'connected' ? '#10B981' : (sw.snmpState === 'disconnected' ? '#E11D48' : '#94A3B8');
+    const subText = [sw.vendor || '', `${sw.upPorts}/${sw.totalPorts} Up`].filter(Boolean).join(' · ');
+    return `<g class="topo-svg-node" onclick="selectTopologyNode('${escapeHtml(id)}')">
+      <rect class="topo-node-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="${col.cardBg}" stroke="${isSel ? '#F04E23' : col.cardBorder}" stroke-width="${isSel ? '2.4' : '1.2'}"/>
+      <circle cx="${p.x + 14}" cy="${p.y + 21}" r="4.5" fill="${dotCol}"/>
+      <text x="${p.x + 24}" y="${p.y + 24}" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace" fill="${col.text}">${escapeHtml(String(sw.hostname || '').slice(0, 19))}</text>
+      <text x="${p.x + 12}" y="${p.y + 42}" font-size="9.5" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(subText)}</text>
+      <rect x="${p.x + p.w - 46}" y="${p.y + 32}" width="36" height="15" rx="4" fill="${col.pillBg}" stroke="${col.dcStroke}" stroke-width="0.8"/>
+      <text x="${p.x + p.w - 28}" y="${p.y + 42.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml((sw.tier || 'SW').toUpperCase().slice(0, 5))}</text>
+    </g>`;
+  }).join('');
+
+  wrap.innerHTML = `<svg width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" xmlns="http://www.w3.org/2000/svg" class="block">
+    ${dcSvg}
+    ${linkSvg}
+    ${nodesSvg}
+  </svg>`;
+}
+
+function selectTopologyNode(nodeId) {
+  state.topoSelectedNodeId = nodeId;
+  state.topoSelectedLinkId = '';
+  const topo = state.topologyData;
+  if (!topo) return;
+  renderNetworkTopologySvg(topo);
+  const card = document.getElementById('topoInspectorCard');
+  if (!card) return;
+
+  const swNode = (topo.nodes || []).find(n => n.nodeId === nodeId);
+  const extNode = (topo.externalNodes || []).find(e => e.nodeId === nodeId);
+  const relLinks = (topo.links || []).filter(lk => lk.sourceId === nodeId || lk.targetId === nodeId);
+
+  if (swNode) {
+    const snmpPill = swNode.snmpState === 'connected'
+      ? '<span class="badge badge-green">SNMP Connected</span>'
+      : (swNode.snmpState === 'disconnected' ? '<span class="badge badge-red">SNMP Disconnected</span>' : '<span class="badge badge-gray">SNMP Off</span>');
+    card.innerHTML = `
+      <div class="space-y-3">
+        <div class="flex items-start justify-between gap-2">
+          <div>
+            <div class="eyebrow">Node Switch (${escapeHtml(swNode.dcCode)})</div>
+            <div class="font-display font-extrabold text-[15px] text-ink">${escapeHtml(swNode.hostname)}</div>
+            <div class="text-[11px] text-slate-500">${escapeHtml([swNode.vendor, swNode.model, swNode.rackName].filter(Boolean).join(' · '))}</div>
+          </div>
+          ${snmpPill}
+        </div>
+        <div class="grid grid-cols-3 gap-2 text-center">
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">PORT UP</div><div class="font-display font-bold text-sm text-emerald-700">${swNode.upPorts}/${swNode.totalPorts}</div></div>
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">KOSONG</div><div class="font-display font-bold text-sm text-ink">${swNode.emptyPorts}</div></div>
+          <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">CPU / TEMP</div><div class="font-display font-bold text-sm text-ink">${swNode.cpuPct !== null ? swNode.cpuPct + '%' : '—'}${swNode.tempC !== null ? ' / ' + swNode.tempC + '°C' : ''}</div></div>
+        </div>
+        <div class="text-[11px] font-bold text-slate-600">Link Terhubung (${relLinks.length})</div>
+        <div class="space-y-1.5 max-h-[210px] overflow-y-auto">
+          ${relLinks.map(lk => `<button type="button" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')" class="w-full text-left rounded-lg border border-slate-200 px-2.5 py-2 hover:border-brand/50 transition text-[11px]">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-ink truncate">${escapeHtml(lk.sourceId === nodeId ? ('→ ' + lk.targetLabel) : ('← ' + lk.sourceHostname))}</span>
+              <span class="font-mono text-[10px] font-bold text-brand">${escapeHtml(lk.peakBps > 0 ? formatBpsShort(lk.peakBps) : lk.capacityLabel)}</span>
+            </div>
+            <div class="text-[10px] text-slate-400 font-mono truncate">${escapeHtml(lk.sourcePortLabel)}</div>
+          </button>`).join('') || '<div class="text-[11px] text-slate-400">Belum ada link Uplink/LLDP terpetakan.</div>'}
+        </div>
+        <button type="button" class="btn-primary w-full !py-2 !text-[11.5px]" onclick="jumpToSwitchInInventory('${escapeHtml(swNode.switchId)}')">Buka Switch di Inventory →</button>
+      </div>`;
+  } else if (extNode) {
+    card.innerHTML = `
+      <div class="space-y-3">
+        <div>
+          <div class="eyebrow">External Entity</div>
+          <div class="font-display font-extrabold text-[15px] text-ink">${escapeHtml(extNode.label)}</div>
+          <div class="text-[11px] text-slate-500">${escapeHtml(extNode.subtitle)} · ${relLinks.length} koneksi</div>
+        </div>
+        <div class="space-y-1.5 max-h-[260px] overflow-y-auto">
+          ${relLinks.map(lk => `<button type="button" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')" class="w-full text-left rounded-lg border border-slate-200 px-2.5 py-2 hover:border-brand/50 transition text-[11px]">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-ink">${escapeHtml(lk.sourceHostname)}</span>
+              <span class="font-mono text-[10px] text-brand font-bold">${escapeHtml(lk.capacityLabel)}</span>
+            </div>
+            <div class="text-[10px] text-slate-400 font-mono">${escapeHtml(lk.sourcePortLabel)} · ${escapeHtml(formatBpsShort(lk.peakBps))}</div>
+          </button>`).join('')}
+        </div>
+      </div>`;
+  }
+}
+
+function selectTopologyLink(linkId) {
+  state.topoSelectedLinkId = linkId;
+  state.topoSelectedNodeId = '';
+  const topo = state.topologyData;
+  if (!topo) return;
+  renderNetworkTopologySvg(topo);
+  const card = document.getElementById('topoInspectorCard');
+  const lk = (topo.links || []).find(l => l.linkId === linkId);
+  if (!card || !lk) return;
+
+  const hBadge = lk.health === 'down'
+    ? '<span class="badge badge-red">DOWN</span>'
+    : (lk.health === 'crit' ? '<span class="badge badge-red">KRITIS</span>' : (lk.health === 'warn' ? '<span class="badge badge-yellow">WARNING</span>' : '<span class="badge badge-green">UP / SEHAT</span>'));
+  card.innerHTML = `
+    <div class="space-y-3">
+      <div class="flex items-start justify-between gap-2">
+        <div>
+          <div class="eyebrow">${escapeHtml(lk.categoryLabel)}</div>
+          <div class="font-display font-extrabold text-[14px] text-ink">${escapeHtml(lk.sourceHostname)} → ${escapeHtml(lk.targetLabel)}</div>
+          <div class="text-[10.5px] font-mono text-slate-500 mt-0.5">${escapeHtml(lk.sourcePortLabel)}${lk.targetPortLabel ? ' ↔ ' + escapeHtml(lk.targetPortLabel) : ''}</div>
+        </div>
+        ${hBadge}
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">KAPASITAS</div><div class="font-display font-bold text-sm text-ink">${escapeHtml(lk.capacityLabel)}</div></div>
+        <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">UTILISASI PEAK</div><div class="font-display font-bold text-sm ${lk.utilizationPct >= 80 ? 'text-rose-600' : 'text-emerald-700'}">${lk.utilizationPct}%</div></div>
+        <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">RX LIVE</div><div class="font-mono font-bold text-xs text-emerald-700">↓ ${escapeHtml(formatBpsShort(lk.inBps))}</div></div>
+        <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">TX LIVE</div><div class="font-mono font-bold text-xs text-sky-700">↑ ${escapeHtml(formatBpsShort(lk.outBps))}</div></div>
+      </div>
+      <div class="text-[11px] font-bold text-slate-600">Member Port (${(lk.ports || []).length})</div>
+      <div class="space-y-1.5 max-h-[190px] overflow-y-auto">
+        ${(lk.ports || []).map(pt => `<div class="rounded-lg border border-slate-200 px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]">
+          <div class="min-w-0">
+            <div class="font-mono font-bold text-ink truncate">${escapeHtml(pt.switchHostname)} : ${escapeHtml(pt.portName)}</div>
+            <div class="text-[10px] text-slate-400 truncate">${escapeHtml(pt.description || pt.lldpNeighbor || pt.portType)}</div>
+          </div>
+          <button type="button" class="btn-secondary !py-1 !px-2 !text-[10px] shrink-0" onclick="jumpToPortInInventory('${escapeHtml(pt.switchId)}','${escapeHtml(pt.portId)}')">Cek Port</button>
+        </div>`).join('')}
+      </div>
+    </div>`;
+}
+
+function renderTopologyLinksTable(topo) {
+  const wrap = document.getElementById('topoLinksTableWrap');
+  const cntEl = document.getElementById('topoLinksCount');
+  const links = topo.links || [];
+  if (cntEl) cntEl.textContent = `${links.length} link infrastruktur ditampilkan`;
+  if (!wrap) return;
+  if (!links.length) {
+    wrap.innerHTML = '<div class="empty-state text-xs">Tidak ada link cocok dengan filter topologi.</div>';
+    return;
+  }
+  wrap.innerHTML = `<table>
+    <thead>
+      <tr>
+        <th>Sumber (DC / Switch / Port)</th>
+        <th>Tujuan (Target / Peer)</th>
+        <th>Kategori</th>
+        <th>Kapasitas</th>
+        <th>Traffic Live</th>
+        <th>Utilisasi</th>
+        <th>Status</th>
+        <th class="text-right">Aksi</th>
+      </tr>
+    </thead>
+    <tbody>
+      ${links.map(lk => {
+        const stBadge = lk.health === 'down'
+          ? '<span class="badge badge-red">Down</span>'
+          : (lk.health === 'crit' ? '<span class="badge badge-red">Kritis</span>' : (lk.health === 'warn' ? '<span class="badge badge-yellow">Warning</span>' : (lk.health === 'standby' ? '<span class="badge badge-gray">Standby</span>' : '<span class="badge badge-green">Up</span>')));
+        const barCol = lk.utilizationPct >= 80 ? 'bg-rose-500' : (lk.utilizationPct >= 65 ? 'bg-amber-500' : 'bg-emerald-500');
+        const firstPort = (lk.ports || [])[0];
+        return `<tr>
+          <td>
+            <div class="font-bold text-ink text-[12px]">${escapeHtml(lk.sourceHostname)} <span class="font-normal text-slate-400">(${escapeHtml(lk.sourceDcCode || '-')})</span></div>
+            <div class="font-mono text-[10.5px] text-slate-500">${escapeHtml(lk.sourcePortLabel)}</div>
+          </td>
+          <td>
+            <div class="font-semibold text-ink text-[12px]">${escapeHtml(lk.targetLabel)} ${lk.targetDcCode ? `<span class="text-slate-400 font-normal">(${escapeHtml(lk.targetDcCode)})</span>` : ''}</div>
+            <div class="font-mono text-[10.5px] text-slate-500 truncate max-w-[220px]">${escapeHtml(lk.targetPortLabel || '-')}</div>
+          </td>
+          <td class="whitespace-nowrap"><span class="badge badge-gray">${escapeHtml(lk.categoryLabel)}</span></td>
+          <td class="font-mono text-[11px] font-bold whitespace-nowrap">${escapeHtml(lk.capacityLabel)}</td>
+          <td class="font-mono text-[11px] whitespace-nowrap">↓ ${escapeHtml(formatBpsShort(lk.inBps))} · ↑ ${escapeHtml(formatBpsShort(lk.outBps))}</td>
+          <td class="min-w-[110px]">
+            <div class="flex items-center justify-between text-[10.5px] font-mono mb-1"><span>${lk.utilizationPct}%</span></div>
+            <div class="cap-bar-track"><div class="cap-bar-fill ${barCol}" style="width:${Math.min(100, lk.utilizationPct)}%"></div></div>
+          </td>
+          <td class="whitespace-nowrap">${stBadge}</td>
+          <td class="text-right whitespace-nowrap">
+            <button type="button" class="btn-ghost !px-2 text-[11px] text-brand font-bold" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')">Detail</button>
+            ${firstPort ? `<button type="button" class="btn-ghost !px-2 text-[11px]" onclick="jumpToPortInInventory('${escapeHtml(firstPort.switchId)}','${escapeHtml(firstPort.portId)}')">Cek Port</button>` : ''}
+          </td>
+        </tr>`;
+      }).join('')}
+    </tbody>
+  </table>`;
+}
+
+/**************** 5. DASHBOARD CAPACITY PLANNING & EARLY WARNING ****************/
+
+async function loadDashboardCapacity(forceNotify = false) {
+  const body = document.getElementById('dashCapacityBody');
+  if (!body) return;
+  try {
+    const cap = await apiCall('apiGetCapacityPlanning', {});
+    state.capacityData = cap;
+    renderDashboardCapacity(cap);
+    if (forceNotify) showToast('Analisis kapasitas infrastruktur & IPAM diperbarui.');
+  } catch (err) {
+    body.innerHTML = `<div class="p-4 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function setCapacityTab(tab) {
+  state.capacityTab = tab || 'alerts';
+  ['alerts', 'switches', 'links', 'ipam'].forEach(t => {
+    const btn = document.getElementById('capTab-' + t);
+    if (btn) btn.classList.toggle('active', t === state.capacityTab);
+  });
+  if (state.capacityData) renderDashboardCapacity(state.capacityData);
+}
+
+function renderDashboardCapacity(cap) {
+  const s = cap.summary || {};
+  const setBar = (id, pct, warnAt = 75, critAt = 85) => {
+    const bar = document.getElementById(id);
+    if (!bar) return;
+    bar.style.width = Math.min(100, Number(pct || 0)) + '%';
+    bar.className = 'cap-bar-fill ' + (pct >= critAt ? 'bg-rose-500' : (pct >= warnAt ? 'bg-amber-500' : 'bg-emerald-500'));
+  };
+
+  document.getElementById('capPortsPctBadge').textContent = (s.overallPortUtilPct || 0) + '%';
+  document.getElementById('capKpiPorts').textContent = `${s.usedSwitchPorts || 0} / ${s.totalSwitchPorts || 0}`;
+  document.getElementById('capKpiPortsSub').textContent = `${s.freeSwitchPorts || 0} port kosong (${s.congestedSwitchesCount || 0} switch padat)`;
+  setBar('capPortsBar', s.overallPortUtilPct || 0, 75, 85);
+
+  const maxLinkUtil = (cap.linkCapacity || []).reduce((mx, l) => Math.max(mx, Number(l.utilizationPct || 0)), 0);
+  document.getElementById('capLinksPctBadge').textContent = 'Peak ' + maxLinkUtil + '%';
+  document.getElementById('capKpiLinks').textContent = formatBpsShort(s.totalLiveTrafficBps || 0);
+  document.getElementById('capKpiLinksSub').textContent = `Dari ${s.totalBackboneCapacityGbps || 0} Gbps (${s.totalInfraLinks || 0} link, ${s.saturatedLinksCount || 0} saturasi ≥80%)`;
+  setBar('capLinksBar', maxLinkUtil, 65, 80);
+
+  document.getElementById('capIpamPctBadge').textContent = (s.overallIpamUtilPct || 0) + '%';
+  document.getElementById('capKpiIpam').textContent = `${s.totalIpUsed || 0} / ${s.totalIpUsable || 0}`;
+  document.getElementById('capKpiIpamSub').textContent = `Tersisa ${s.freeSlash29Total || 0}×/29 · ${s.freeSlash30Total || 0}×/30 blok`;
+  setBar('capIpamBar', s.overallIpamUtilPct || 0, 75, 85);
+
+  document.getElementById('capKpiAlerts').textContent = `${s.criticalAlerts || 0} Kritis · ${s.warningAlerts || 0} Warn`;
+  document.getElementById('capKpiAlertsSub').textContent = `${s.downLinksCount || 0} link Down · ${s.zombieCount || 0} IP Zombie siap reclaim`;
+  document.getElementById('capZombieChip').textContent = s.zombieCount ? `${s.zombieCount} Zombie` : 'Optimal';
+  document.getElementById('capAlertsBadge').textContent = String(s.totalAlerts || 0);
+
+  const badge = document.getElementById('capOverallBadge');
+  if (badge) {
+    if ((s.criticalAlerts || 0) > 0) {
+      badge.className = 'badge badge-red';
+      badge.textContent = `${s.criticalAlerts} Peringatan Kritis`;
+    } else if ((s.warningAlerts || 0) > 0) {
+      badge.className = 'badge badge-yellow';
+      badge.textContent = `${s.warningAlerts} Perlu Perhatian`;
+    } else {
+      badge.className = 'badge badge-green';
+      badge.textContent = 'Kapasitas Sehat';
+    }
+  }
+
+  const body = document.getElementById('dashCapacityBody');
+  if (!body) return;
+  const tab = state.capacityTab || 'alerts';
+
+  if (tab === 'alerts') {
+    const alerts = cap.alerts || [];
+    if (!alerts.length) {
+      body.innerHTML = `<div class="rounded-xl border border-emerald-200 bg-emerald-50/40 p-4 flex items-center gap-3">
+        <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 grid place-items-center shrink-0">${uiIcon('shield-check', 'ui-ico-md')}</div>
+        <div>
+          <div class="font-bold text-[12.5px] text-emerald-900">Semua Kapasitas &amp; Link Dalam Batas Aman</div>
+          <div class="text-[11px] text-emerald-800">Tidak ada switch hampir penuh (≥75%), link saturasi tinggi (≥65%), maupun blok IPv4 hampir habis.</div>
+        </div>
+      </div>`;
+      return;
+    }
+    body.innerHTML = `<div class="space-y-2 max-h-[290px] overflow-y-auto pr-1">
+      ${alerts.map((al, idx) => {
+        const cls = al.severity === 'CRITICAL' ? 'badge-red' : (al.severity === 'WARNING' ? 'badge-yellow' : 'badge-blue');
+        return `<div class="rounded-xl border border-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 hover:border-brand/40 transition">
+          <div class="min-w-0 flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="badge ${cls} !text-[9.5px]">${escapeHtml(al.severity)}</span>
+              <span class="font-bold text-[12px] text-ink">${escapeHtml(al.title)}</span>
+            </div>
+            <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(al.description)}</div>
+          </div>
+          <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[10.5px] shrink-0" onclick="handleCapacityAlertAction(${idx})">${escapeHtml(al.buttonLabel || 'Lihat')} →</button>
+        </div>`;
+      }).join('')}
+    </div>`;
+  } else if (tab === 'switches') {
+    const sws = cap.switchCapacity || [];
+    body.innerHTML = sws.length ? `<div class="table-wrap max-h-[290px] overflow-y-auto">
+      <table>
+        <thead><tr><th>Switch</th><th>Data Center</th><th>Terpakai</th><th>Sisa Kosong</th><th>Utilisasi</th><th class="text-right">Aksi</th></tr></thead>
+        <tbody>
+          ${sws.map(sw => {
+            const bCol = sw.level === 'critical' ? 'bg-rose-500' : (sw.level === 'warning' ? 'bg-amber-500' : 'bg-emerald-500');
+            return `<tr>
+              <td><div class="font-bold text-ink">${escapeHtml(sw.hostname)}</div><div class="text-[10px] text-slate-400">${escapeHtml(sw.vendorModel || '-')}</div></td>
+              <td><span class="badge badge-gray">${escapeHtml(sw.dcCode)}</span></td>
+              <td class="font-mono text-[11px]">${sw.usedPorts}/${sw.totalPorts} port</td>
+              <td class="font-mono text-[11px] font-bold ${sw.freePorts <= 2 ? 'text-rose-600' : 'text-emerald-700'}">${sw.freePorts} kosong</td>
+              <td class="min-w-[120px]">
+                <div class="text-[10.5px] font-mono font-bold mb-1">${sw.utilizationPct}%</div>
+                <div class="cap-bar-track"><div class="cap-bar-fill ${bCol}" style="width:${Math.min(100, sw.utilizationPct)}%"></div></div>
+              </td>
+              <td class="text-right"><button type="button" class="btn-ghost text-brand font-bold !text-[11px]" onclick="jumpToSwitchInInventory('${escapeHtml(sw.switchId)}')">Buka</button></td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>` : '<div class="empty-state !py-6 text-xs">Belum ada switch terdaftar.</div>';
+  } else if (tab === 'links') {
+    const lks = cap.linkCapacity || [];
+    body.innerHTML = lks.length ? `<div class="table-wrap max-h-[290px] overflow-y-auto">
+      <table>
+        <thead><tr><th>Link Infrastruktur</th><th>Kategori</th><th>Kapasitas</th><th>Live Traffic</th><th>Utilisasi</th><th class="text-right">Aksi</th></tr></thead>
+        <tbody>
+          ${lks.map(lk => {
+            const bCol = lk.level === 'critical' ? 'bg-rose-500' : (lk.level === 'warning' ? 'bg-amber-500' : 'bg-emerald-500');
+            return `<tr>
+              <td><div class="font-bold text-ink">${escapeHtml(lk.sourceHostname)} → ${escapeHtml(lk.targetLabel)}</div><div class="font-mono text-[10px] text-slate-400">${escapeHtml(lk.sourcePortLabel)}</div></td>
+              <td><span class="badge badge-gray">${escapeHtml(lk.categoryLabel)}</span></td>
+              <td class="font-mono text-[11px]">${escapeHtml(lk.capacityLabel)}</td>
+              <td class="font-mono text-[11px]">↓ ${escapeHtml(formatBpsShort(lk.inBps))} · ↑ ${escapeHtml(formatBpsShort(lk.outBps))}</td>
+              <td class="min-w-[120px]">
+                <div class="text-[10.5px] font-mono font-bold mb-1">${lk.utilizationPct}%</div>
+                <div class="cap-bar-track"><div class="cap-bar-fill ${bCol}" style="width:${Math.min(100, lk.utilizationPct)}%"></div></div>
+              </td>
+              <td class="text-right">${lk.portId ? `<button type="button" class="btn-ghost text-brand font-bold !text-[11px]" onclick="jumpToPortInInventory('${escapeHtml(lk.sourceId)}','${escapeHtml(lk.portId)}')">Cek Port</button>` : '—'}</td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>` : '<div class="empty-state !py-6 text-xs">Belum ada link Uplink / Backbone terdeteksi.</div>';
+  } else if (tab === 'ipam') {
+    const pools = cap.ipamCapacity || [];
+    body.innerHTML = pools.length ? `<div class="table-wrap max-h-[290px] overflow-y-auto">
+      <table>
+        <thead><tr><th>CIDR Pool</th><th>Entitas / VRF</th><th>Terpakai</th><th>Sisa Free</th><th>Utilisasi</th><th class="text-right">Aksi</th></tr></thead>
+        <tbody>
+          ${pools.map(pl => {
+            const bCol = pl.level === 'critical' ? 'bg-rose-500' : (pl.level === 'warning' ? 'bg-amber-500' : 'bg-emerald-500');
+            return `<tr>
+              <td><div class="font-mono font-bold text-ink">${escapeHtml(pl.cidr)}</div><div class="text-[10px] text-slate-400">${escapeHtml(pl.subnetName || pl.dcLabel || '-')}</div></td>
+              <td><span class="badge badge-purple">${escapeHtml(pl.ownerEntity)}</span> <span class="text-[10.5px] text-slate-500">${escapeHtml(pl.vrf)}</span></td>
+              <td class="font-mono text-[11px]">${pl.usedCount}/${pl.usableHosts}</td>
+              <td class="font-mono text-[11px] font-bold ${pl.freeCount <= 16 ? 'text-rose-600' : 'text-emerald-700'}">${pl.freeCount} IP</td>
+              <td class="min-w-[120px]">
+                <div class="text-[10.5px] font-mono font-bold mb-1">${pl.utilizationPct}%</div>
+                <div class="cap-bar-track"><div class="cap-bar-fill ${bCol}" style="width:${Math.min(100, pl.utilizationPct)}%"></div></div>
+              </td>
+              <td class="text-right"><button type="button" class="btn-ghost text-brand font-bold !text-[11px]" onclick="jumpToIpamTarget('${escapeHtml(pl.cidr)}','${escapeHtml(pl.subnetId)}')">Buka IPAM</button></td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>` : '<div class="empty-state !py-6 text-xs">Belum ada pool IPAM IPv4 atau akses IPAM tidak aktif.</div>';
+  }
+}
+
+async function handleCapacityAlertAction(idx) {
+  const al = (state.capacityData && state.capacityData.alerts || [])[idx];
+  if (!al) return;
+  if (al.actionType === 'port' && al.switchId) {
+    await jumpToPortInInventory(al.switchId, al.portId || '');
+  } else if (al.actionType === 'switch' && al.switchId) {
+    await jumpToSwitchInInventory(al.switchId);
+  } else if (al.actionType === 'ipam_pool') {
+    await jumpToIpamTarget(al.cidr || '', al.subnetId || '');
+  } else if (al.actionType === 'ipam_reclaim') {
+    switchView('ipam');
+    switchIpamTab('reconcile');
+  } else {
+    openConnectionsSub('topology');
   }
 }
 
@@ -12831,6 +13619,21 @@ const WizeHubKineticField = (function() {
     }
   };
 })();
+
+document.addEventListener('keydown', ev => {
+  if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') {
+    if (!state.sessionToken) return;
+    ev.preventDefault();
+    const modal = document.getElementById('globalSearchModal');
+    if (modal && !modal.classList.contains('hidden')) closeGlobalSearchPalette();
+    else openGlobalSearchPalette();
+  } else if (ev.key === 'Escape') {
+    const modal = document.getElementById('globalSearchModal');
+    if (modal && !modal.classList.contains('hidden')) {
+      closeGlobalSearchPalette();
+    }
+  }
+});
 
 document.addEventListener('DOMContentLoaded', () => {
   syncThemeToggleButtons(getCurrentTheme());
