@@ -70,11 +70,15 @@ function scoreCustomerCanonicalCandidate_(cust, relStats) {
     cust.IP_ADDRESS, cust.MRR_AFTER_TAX, cust.SOURCE_SHEET
   ];
   var richness = coreFields.filter(function(v) { return clean_(v) !== ""; }).length + Object.keys(ext).length;
+  var hasTechConflict = (typeof isTechnicalFieldConflictingForCustomer_ === "function" &&
+    (isTechnicalFieldConflictingForCustomer_(cust, ext, "NAMA_BY_TEKNIS", ext.NAMA_BY_TEKNIS) ||
+     isTechnicalFieldConflictingForCustomer_(cust, ext, "SITE", ext.SITE || cust.SITE_NAME))) ? 1 : 0;
   var seq = getCustomerNumericSeq_(cid);
 
   return {
     linkScore: linkScore,
     isActive: isActive,
+    hasTechConflict: hasTechConflict,
     isComplete: isComplete,
     hasExtId: hasExtId,
     richness: richness,
@@ -87,6 +91,7 @@ function compareCanonicalCandidates_(a, b, relStats) {
   var sb = scoreCustomerCanonicalCandidate_(b, relStats);
   if (sb.linkScore !== sa.linkScore) return sb.linkScore - sa.linkScore;
   if (sb.isActive !== sa.isActive) return sb.isActive - sa.isActive;
+  if (sa.hasTechConflict !== sb.hasTechConflict) return sa.hasTechConflict - sb.hasTechConflict;
   if (sb.isComplete !== sa.isComplete) return sb.isComplete - sa.isComplete;
   if (sb.hasExtId !== sa.hasExtId) return sb.hasExtId - sa.hasExtId;
   if (sb.richness !== sa.richness) return sb.richness - sa.richness;
@@ -369,8 +374,18 @@ function consolidateCustomerClusterNoLock_(actor, masterId, duplicateIds, contex
       dupExt.MERGED_FROM_IDS.forEach(function(x) { if (clean_(x)) mergedFromSet[clean_(x)] = true; });
     }
 
-    // 1. Backfill missing core & extended fields on master
+    // 1. Backfill missing core & extended fields on master (guard against copying conflicting technical fields!)
+    var dupHasTechConflict = typeof isTechnicalFieldConflictingForCustomer_ === "function" &&
+      (isTechnicalFieldConflictingForCustomer_(master, masterExt, "NAMA_BY_TEKNIS", dupExt.NAMA_BY_TEKNIS) ||
+       isTechnicalFieldConflictingForCustomer_(master, masterExt, "SITE", dupExt.SITE || dup.SITE_NAME));
+    var techCoreSet = { SITE_NAME: true, IP_ADDRESS: true, SN_ONU: true };
+    var techExtSet = {
+      NAMA_BY_TEKNIS: true, SITE: true, SITE_BY_OLT: true, SN_ONU: true,
+      LAYANAN_BY_TEKNIS: true, IP_ADDRESS: true, IP_ADDRESS_TAMBAHAN: true,
+      DETAIL_PERANGKAT: true, PENYESUAIAN_JARINGAN_BILLING: true, SITE_ID_LAMA: true
+    };
     backfillCoreFields.forEach(function(field) {
+      if (dupHasTechConflict && techCoreSet[field]) return;
       if (!clean_(master[field]) && clean_(dup[field])) {
         master[field] = dup[field];
       }
@@ -386,6 +401,11 @@ function consolidateCustomerClusterNoLock_(actor, masterId, duplicateIds, contex
     }
     Object.keys(dupExt).forEach(function(k) {
       if (k === "MERGED_FROM_IDS") return;
+      if (dupHasTechConflict && techExtSet[k]) return;
+      if (typeof isTechnicalFieldConflictingForCustomer_ === "function" &&
+          isTechnicalFieldConflictingForCustomer_(master, masterExt, k, dupExt[k])) {
+        return;
+      }
       if ((masterExt[k] === undefined || clean_(masterExt[k]) === "") && clean_(dupExt[k]) !== "") {
         masterExt[k] = dupExt[k];
       }

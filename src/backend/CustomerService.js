@@ -281,6 +281,9 @@ function apiGetCustomerDetail(sessionToken, customerId) {
   var paymentSummary = typeof buildCustomerPaymentSummary_ === "function"
     ? buildCustomerPaymentSummary_(customer, extFields)
     : null;
+  var technicalAudit = typeof evaluateSingleCustomerTechnicalAudit_ === "function"
+    ? evaluateSingleCustomerTechnicalAudit_(customer, extFields)
+    : null;
 
   return {
     customer: custObj,
@@ -288,6 +291,7 @@ function apiGetCustomerDetail(sessionToken, customerId) {
     resolvedFromMergedId: resolved.resolvedFromMergedId || "",
     extendedFields: extFields,
     paymentSummary: paymentSummary,
+    technicalAudit: technicalAudit,
     sheetGroups: SHEET_COLUMN_GROUPS,
     sheetSchema: SHEET_COLUMNS_SCHEMA,
     interconnections: connections,

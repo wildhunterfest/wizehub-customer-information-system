@@ -4467,6 +4467,180 @@ function runTests() {
   assert.strictEqual(delSpl.paymentSummary.isSplitPayment, false);
   assert.strictEqual(delSpl.paymentSummary.freshMoneyAmount, 2000000);
 
+  // =========================================================================
+  // 30. ERP vs Technical Identity Mismatch Cross-Check & Safe Clearing
+  // =========================================================================
+  console.log('Stage 30: ERP vs Technical Identity Mismatch Audit, Safe Clearing & Sync/Merge Guards...');
+  const techBox = createGasSandbox();
+  const techAuth = bootstrapSuperAdminForTest(techBox);
+  const techTok = techAuth.sessionToken;
+
+  // Seed 3 valid Bandung customers on OLT-DEMO-ALPHA so dynamic OLT region profile learns OLT-DEMO-ALPHA -> Bandung
+  const seedTechCust = (id, extId, company, branch, sidErp, bw, extExtra) => {
+    const ext = Object.assign({
+      ID_PELANGGAN: extId,
+      PERUSAHAAN: company,
+      CABANG: branch,
+      SID_ERP: sidErp,
+      BANDWIDTH: bw,
+      LAYANAN: 'Enterprise',
+      LAYANAN_SITE: 'Enterprise ' + bw,
+      HARGA_SETELAH_PPN: 'Rp 2.500.000'
+    }, extExtra || {});
+    techBox.appendObject_('MASTER_PELANGGAN', {
+      CUSTOMER_ID: id,
+      CUSTOMER_TYPE: 'Enterprise',
+      CUSTOMER_NAME: company,
+      COMPANY_NAME: company,
+      CUSTOMER_CATEGORY: 'Enterprise',
+      CUSTOMER_STATUS: 'Active',
+      CONTACT_PERSON: 'PIC Demo',
+      PHONE: '081200001111',
+      EMAIL: 'demo@example.test',
+      ADDRESS: 'Jl Raya ' + branch + ' No 10',
+      CITY: branch,
+      BRANCH: branch,
+      SERVICE_TYPE: 'Enterprise',
+      BANDWIDTH: bw,
+      ID_PELANGGAN: extId,
+      SITE_NAME: ext.SITE || ext.SITE_BY_OLT || '',
+      IP_ADDRESS: ext.IP_ADDRESS || '',
+      SN_ONU: ext.SN_ONU || '',
+      MRR_AFTER_TAX: 'Rp 2.500.000',
+      SOURCE_SHEET: 'CIFO',
+      COMPLETENESS_STATUS: 'Complete',
+      EXTENDED_FIELDS_JSON: JSON.stringify(ext),
+      CREATED_AT: new Date(),
+      CREATED_BY: 'SEED',
+      IS_DELETED: false
+    });
+  };
+
+  // True owner of ID-DEMO-0088 on OLT-DEMO-ALPHA (Bandung)
+  seedTechCust('CUS-7001', 'ID-DEMO-0088', 'PT OtherTech Solusi', 'Bandung', 'ENT100BDG99010101-1', '100 Mbps', {
+    SITE_ID_LAMA: 'LLBDG9906002 - 1',
+    SITE: 'PT OtherTech Solusi - LLBDG9906002 - 1',
+    NAMA_BY_TEKNIS: 'ID-DEMO-0088-LLBDG9906002-1_PT-OtherTech',
+    SITE_BY_OLT: 'OLT-DEMO-ALPHA',
+    SN_ONU: 'DEMOONU9901AA21',
+    LAYANAN_BY_TEKNIS: 'UP-100M',
+    IP_ADDRESS: 'vid 960, 198.51.100.133'
+  });
+  // 2 more clean Bandung customers on OLT-DEMO-ALPHA (triggers dynamic OLT->Bandung profile with >=3 valid votes)
+  seedTechCust('CUS-7002', 'ID-DEMO-0901', 'PT Demo Akses Mandiri', 'Bandung', 'ENT50BDG99010102-1', '50 Mbps', {
+    SITE_ID_LAMA: 'LLBDG9901001 - 1',
+    SITE: 'DAM Bandung',
+    NAMA_BY_TEKNIS: 'ID-DEMO-0901-LLBDG9901001_DAM',
+    SITE_BY_OLT: 'OLT-DEMO-ALPHA',
+    SN_ONU: 'DEMOONU111BB02',
+    LAYANAN_BY_TEKNIS: 'UP-50M',
+    IP_ADDRESS: '198.51.100.134'
+  });
+  seedTechCust('CUS-7003', 'ID-DEMO-0902', 'PT Induk Karya Sentosa', 'Bandung', 'ENT30BDG99010103-1', '30 Mbps', {
+    SITE: 'Outlet Sentosa',
+    NAMA_BY_TEKNIS: 'Cafe Sentosa',
+    SITE_BY_OLT: 'OLT-DEMO-ALPHA',
+    SN_ONU: 'DEMOONU111BB03',
+    LAYANAN_BY_TEKNIS: 'UP-30M',
+    IP_ADDRESS: '198.51.100.135'
+  });
+  // Contaminated Ciamis customer whose Layanan & Teknis accidentally carries OtherTech (Bandung) + OtherCell (Pangandaran)!
+  seedTechCust('CUS-7004', 'ID-DEMO-0059', 'PT Demo Jaringan Nusantara', 'Ciamis', 'ENT50CMS99010315-3', '50 Mbps', {
+    SITE_ID_LAMA: 'LLBDG9906002 - 1',
+    SITE: 'Other Cell - LLPND9902011 - 3',
+    NAMA_BY_TEKNIS: 'ID-DEMO-0088-LLBDG9906002-1_PT-OtherTech',
+    SITE_BY_OLT: 'OLT-DEMO-ALPHA',
+    SN_ONU: 'DEMOONU9901AA21',
+    LAYANAN_BY_TEKNIS: 'UP-100M',
+    IP_ADDRESS: 'vid 960, 198.51.100.133',
+    IP_ADDRESS_TAMBAHAN: 'none',
+    PENYESUAIAN_JARINGAN_BILLING: 'Done'
+  });
+  // Clean Ciamis customer with blank technical fields (must NEVER be flagged)
+  seedTechCust('CUS-7005', 'ID-DEMO-0060', 'PT Ciamis Bersih Abadi', 'Ciamis', 'ENT50CMS99010320-1', '50 Mbps', {});
+
+  const techAudit = techBox.apiAuditTechnicalMismatches(techTok, {});
+  assert.strictEqual(techAudit.summary.highConfidence, 1, 'Exactly 1 HIGH-confidence mismatch (CUS-7004) must be detected');
+  assert.ok(techAudit.summary.learnedOltRegions >= 1, 'Dynamic OLT-to-region learning must infer OLT-DEMO-ALPHA -> Bandung');
+  const badItem = techAudit.items.find(x => x.customerId === 'CUS-7004');
+  assert.ok(badItem, 'CUS-7004 must appear in technical mismatch audit');
+  assert.strictEqual(badItem.confidence, 'HIGH');
+  assert.ok(badItem.reasonCodes.includes('EMBEDDED_ID_MISMATCH'), 'Must detect embedded ID mismatch');
+  assert.ok(badItem.reasonCodes.includes('EMBEDDED_COMPANY_FOREIGN_MATCH'), 'Must detect foreign company name match');
+  assert.ok(badItem.reasonCodes.includes('REGION_CODE_MISMATCH'), 'Must detect region code mismatch (BDG vs CMS)');
+  assert.ok(badItem.reasonCodes.includes('SITE_REGION_MISMATCH'), 'Must detect site region mismatch (PND vs CMS)');
+  assert.ok(badItem.reasonCodes.includes('OLT_BRANCH_MISMATCH'), 'Must detect OLT branch mismatch dynamically');
+  assert.ok(badItem.reasonCodes.includes('HARDWARE_OWNERSHIP_COLLISION'), 'Must detect shared SN ONU owned by CUS-7001');
+  assert.ok(badItem.reasonCodes.includes('BANDWIDTH_MISMATCH'), 'Must detect bandwidth discrepancy (50 Mbps vs UP-100M)');
+  assert.ok(badItem.fieldsToClear.includes('NAMA_BY_TEKNIS'));
+  assert.ok(badItem.fieldsToClear.includes('SITE_BY_OLT'));
+  assert.ok(badItem.fieldsToClear.includes('SITE'));
+  assert.ok(badItem.fieldsToClear.includes('SITE_ID_LAMA'));
+  assert.ok(badItem.fieldsToClear.includes('SN_ONU'));
+  assert.ok(badItem.fieldsToClear.includes('IP_ADDRESS'));
+  assert.ok(badItem.foreignOwners.some(o => o.customerId === 'CUS-7001'), 'Must trace foreign owner back to CUS-7001');
+
+  // Verify zero false positives on clean true owner (CUS-7001), acronym customer (CUS-7002), and clean blank customer (CUS-7005)
+  assert.ok(!techAudit.items.some(x => x.customerId === 'CUS-7001'), 'True owner CUS-7001 must NOT be flagged');
+  assert.ok(!techAudit.items.some(x => x.customerId === 'CUS-7002'), 'Acronym customer CUS-7002 (DAM) must NOT be flagged');
+  assert.ok(!techAudit.items.some(x => x.customerId === 'CUS-7005'), 'Blank-tech customer CUS-7005 must NOT be flagged');
+  assert.ok(!techAudit.items.some(x => x.customerId === 'CUS-7003' && x.confidence === 'HIGH'), 'Same-city brand customer CUS-7003 must NEVER be HIGH');
+
+  // Verify apiGetCustomerDetail exposes technicalAudit banner payload & full-section check reports quality alert
+  const badDetail = techBox.apiGetCustomerDetail(techTok, 'CUS-7004');
+  assert.ok(badDetail.technicalAudit && badDetail.technicalAudit.confidence === 'HIGH');
+  const cleanDetail = techBox.apiGetCustomerDetail(techTok, 'CUS-7001');
+  assert.strictEqual(cleanDetail.technicalAudit, null);
+
+  const qualCheck = techBox.apiRunFullSectionCheck(techTok, { section: 'quality' });
+  assert.strictEqual(qualCheck.metrics.technicalMismatchHigh, 1);
+  assert.strictEqual(qualCheck.status, 'WARN');
+
+  // Execute safe clearing (HIGH confidence only)
+  const clearRes = techBox.apiClearMismatchedTechnicalFields(techTok, { includeMedium: false });
+  assert.strictEqual(clearRes.success, true);
+  assert.strictEqual(clearRes.customersCleared, 1);
+  assert.strictEqual(clearRes.remainingHighConfidence, 0);
+
+  // Verify CUS-7004 ERP identity is 100% preserved while contaminated technical fields are cleared to ""
+  const afterDet = techBox.apiGetCustomerDetail(techTok, 'CUS-7004');
+  assert.strictEqual(afterDet.customer.ID_PELANGGAN, 'ID-DEMO-0059');
+  assert.strictEqual(afterDet.customer.COMPANY_NAME, 'PT Demo Jaringan Nusantara');
+  assert.strictEqual(afterDet.customer.BRANCH, 'Ciamis');
+  assert.strictEqual(afterDet.customer.BANDWIDTH, '50 Mbps');
+  assert.strictEqual(afterDet.extendedFields.SID_ERP, 'ENT50CMS99010315-3');
+  assert.strictEqual(afterDet.extendedFields.NAMA_BY_TEKNIS || '', '');
+  assert.strictEqual(afterDet.extendedFields.SITE || '', '');
+  assert.strictEqual(afterDet.extendedFields.SITE_BY_OLT || '', '');
+  assert.strictEqual(afterDet.extendedFields.SN_ONU || '', '');
+  assert.strictEqual(afterDet.extendedFields.LAYANAN_BY_TEKNIS || '', '');
+  assert.strictEqual(afterDet.extendedFields.IP_ADDRESS || '', '');
+  assert.strictEqual(afterDet.extendedFields.SITE_ID_LAMA || '', '');
+  assert.strictEqual(afterDet.customer.SITE_NAME, '');
+  assert.strictEqual(afterDet.customer.SN_ONU, '');
+  assert.strictEqual(afterDet.customer.IP_ADDRESS, '');
+  assert.strictEqual(afterDet.technicalAudit, null, 'After clearing, CUS-7004 must have 0 technical mismatch warnings');
+  assert.ok(afterDet.logs.some(l => l.ACTION === 'CLEAR_TECH_MISMATCH'), 'Audit log must record previous snapshot');
+  assert.ok(afterDet.issues.some(i => i.FIELD_NAME === 'LAYANAN_TEKNIS' && i.ISSUE_STATUS === 'Open'), 'Data Quality issue must be opened for follow-up');
+
+  // Verify true owner CUS-7001 was completely untouched!
+  const ownerAfter = techBox.apiGetCustomerDetail(techTok, 'CUS-7001');
+  assert.strictEqual(ownerAfter.extendedFields.NAMA_BY_TEKNIS, 'ID-DEMO-0088-LLBDG9906002-1_PT-OtherTech');
+  assert.strictEqual(ownerAfter.customer.SN_ONU, 'DEMOONU9901AA21');
+
+  // Verify Dedup Guard: merging a duplicate that has foreign NAMA_BY_TEKNIS must NOT copy foreign tech fields to master!
+  seedTechCust('CUS-7006', 'ID-DEMO-0059', 'PT Demo Jaringan Nusantara', 'Ciamis', 'ENT50CMS99010315-3', '50 Mbps', {
+    NAMA_BY_TEKNIS: 'ID-DEMO-0088-LLBDG9906002-1_PT-OtherTech',
+    SITE_BY_OLT: 'OLT-DEMO-ALPHA',
+    SN_ONU: 'DEMOONU9901AA21',
+    IP_ADDRESS: '198.51.100.133'
+  });
+  const dedupGuardRes = techBox.apiConsolidateCustomerDuplicates(techTok, {});
+  assert.strictEqual(dedupGuardRes.recordsMerged, 1);
+  const guardedMaster = techBox.apiGetCustomerDetail(techTok, 'CUS-7004');
+  assert.strictEqual(guardedMaster.extendedFields.NAMA_BY_TEKNIS || '', '', 'Dedup merge guard must block copying foreign NAMA_BY_TEKNIS');
+  assert.strictEqual(guardedMaster.customer.SN_ONU || '', '', 'Dedup merge guard must block copying foreign SN_ONU');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 
