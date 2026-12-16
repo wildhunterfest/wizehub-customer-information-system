@@ -887,6 +887,20 @@ async function run() {
           assert.strictEqual(liveTick2.waitingDelta, false);
           assert.ok(liveTick2.inBps > 100000000 && liveTick2.outBps > 50000000, 'Tick 2 must compute real-time bps from consecutive live UDP SNMP GET deltas');
 
+          // 8c. Verify Active MAC Address decoding & Show-More on-demand FDB fetcher (apiGetPortActiveMacs)
+          assert.ok(Array.isArray(p1After.SNMP_METRICS.macList) && p1After.SNMP_METRICS.macList.length === 2, 'macList must persist decoded MAC addresses from Q-BRIDGE FDB');
+          assert.strictEqual(p1After.SNMP_METRICS.macList[0].mac, '01:02:03:04:05:06');
+          assert.strictEqual(p1After.SNMP_METRICS.macList[0].vlan, '100');
+          const macResCached = await runtime2.callRpc('apiGetPortActiveMacs', [token, nocSwRes.switchId, p1After.PORT_ID]);
+          assert.strictEqual(macResCached.macs.length, 2);
+          assert.strictEqual(macResCached.source, 'live_fdb_cache');
+          // Simulate RAM cache miss (after restart) -> must walk FDB on-demand via UDP!
+          snmpPoller._switchMacTable.clear();
+          const macResLive = await runtime2.callRpc('apiGetPortActiveMacs', [token, nocSwRes.switchId, p1After.PORT_ID]);
+          assert.strictEqual(macResLive.source, 'snmp_live_fdb');
+          assert.strictEqual(macResLive.macs.length, 2);
+          assert.ok(macResLive.macs.some(m => m.mac === '01:02:03:04:05:07' && m.vlan === '100'));
+
           console.log('9. Testing IPAM MySQL Persistence, CIS Client Reconciliation & Live UDP SNMP ARP Discovery...');
           const ipamScanner = new IpamScanner(runtime2, { snmpPort: 161, snmpTimeoutMs: 600, enablePing: false });
           runtime2.setIpamScanner(ipamScanner);
