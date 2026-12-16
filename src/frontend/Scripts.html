@@ -2743,7 +2743,7 @@ async function loadConnectionsList() {
 }
 
 function isPortDownStatus(opStatus) {
-  return ['inactive', 'down', 'faulty'].includes(String(opStatus || '').toLowerCase());
+  return ['inactive', 'down', 'faulty', 'not present', 'notpresent', 'lowerlayerdown', 'dormant', 'testing', 'unknown', 'standby', 'disabled', 'err-disabled', 'shutdown'].includes(String(opStatus || '').trim().toLowerCase());
 }
 
 function shortPortLabel(portName) {
@@ -3519,7 +3519,7 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   const parsedVlanSpecs = [];
 
   noteSegs.forEach(seg => {
-    if (/^(?:connected|notconnect|down|up|disabled|err-disabled|shutdown|inactive|available)$/i.test(seg)) return;
+    if (/^(?:connected|notconnect|not\s*connected|not\s*present|notpresent|sfp\s*absent|down|up|disabled|err-disabled|shutdown|inactive|available)$/i.test(seg)) return;
     const vm = seg.match(/^(Trunk|Access|QinQ|Hybrid)\s+(?:VLANs?\s+)?(.+)$/i);
     if (vm) {
       if (!parsedVlanMode) parsedVlanMode = vm[1].charAt(0).toUpperCase() + vm[1].slice(1).toLowerCase();
@@ -3582,9 +3582,9 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   const roleLabel = p.PORT_ROLE_LABEL || (isUplink ? 'Port Uplink' : 'Port Arah Client');
   const policyLabel = p.ASSIGNMENT_POLICY || 'Dedicated';
   const statusBadgeText = isDown
-    ? (isDownAlert ? 'DOWN' : 'DOWN · KOSONG')
+    ? (isDownAlert ? 'DOWN' : 'KOSONG')
     : (p.IS_OCCUPIED ? 'UP · TERISI' : (isSnmpLive ? 'UP · AKTIF' : 'KOSONG'));
-  const statusKind = isDown ? 'down' : ((p.IS_OCCUPIED || isSnmpLive) ? 'up' : 'empty');
+  const statusKind = isDown ? (isDownAlert ? 'down' : 'empty') : ((p.IS_OCCUPIED || isSnmpLive) ? 'up' : 'empty');
 
   const pm = p.SNMP_METRICS || null;
   const fmtTipBps = v => {
