@@ -654,6 +654,7 @@ function toggleSidebar(open) {
 }
 
 function switchView(view) {
+  if (typeof closePortPreviewPopover === 'function') closePortPreviewPopover();
   state.currentView = view;
   document.querySelectorAll('.view-section').forEach(s => s.classList.add('hidden'));
   const target = document.getElementById('view-' + view);
@@ -3544,10 +3545,22 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   if (p.NOTES) tooltipParts.push(p.NOTES);
 
   const canManage = !!state.permissions['master:manage'];
+  const canConnect = !!state.permissions['interconnection:manage'] && !isDown && !isUplink;
+  if (state) {
+    if (!state.portPreviewCache) state.portPreviewCache = {};
+    state.portPreviewCache[p.PORT_ID] = {
+      portId: p.PORT_ID,
+      switchId: p.SWITCH_ID,
+      portName: p.PORT_NAME,
+      lines: tooltipParts.slice(),
+      canManage,
+      canConnect
+    };
+  }
   const isPickerDisabled = opts.mode === 'picker' && (isUplink || isDown);
   const clickAttr = opts.mode === 'picker'
     ? (!isPickerDisabled ? `onclick="pickPortInForm('${escapeHtml(opts.pickerPrefix || 'c')}', '${escapeHtml(p.PORT_ID)}')"` : '')
-    : (canManage ? `onclick="openMasterPortModal('${escapeHtml(p.PORT_ID)}')"` : '');
+    : `onclick="openPortPreviewPopover(event, '${escapeHtml(p.PORT_ID)}')"`;
 
   const pState = isDownAlert ? 'down' : (isUp ? 'up' : 'empty');
   const pRole = isUplink ? 'uplink' : 'client';
@@ -3564,8 +3577,182 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
     (activeFilter === 'empty' && pState === 'empty') ||
     (activeFilter === 'uplink' && pRole === 'uplink')) && (!activeQ || searchHay.includes(activeQ));
   const filterCls = isFiltering ? (matchesFilter ? ' slot-match' : ' slot-dimmed') : '';
+  const pinnedCls = (state && state.portPreviewPopoverPortId === p.PORT_ID) ? ' slot-pinned' : '';
 
-  return `<button type="button" ${clickAttr} ${isPickerDisabled ? 'disabled' : ''} data-port-slot="1" data-port-state="${pState}" data-port-role="${pRole}" data-port-search="${escapeHtml(searchHay)}" class="sw-slot ${slotCls}${lagSlotCls}${selCls}${filterCls}" title="${escapeHtml(tooltipParts.join('\n'))}">${innerHtml}</button>`;
+  return `<button type="button" ${clickAttr} ${isPickerDisabled ? 'disabled' : ''} data-port-slot="1" data-port-id="${escapeHtml(p.PORT_ID)}" data-port-state="${pState}" data-port-role="${pRole}" data-port-search="${escapeHtml(searchHay)}" class="sw-slot ${slotCls}${lagSlotCls}${selCls}${filterCls}${pinnedCls}" title="${escapeHtml(tooltipParts.join('\n'))}">${innerHtml}</button>`;
+}
+
+function positionPortPreviewPopover() {
+  const pop = document.getElementById('portPreviewPopover');
+  let anchor = state.portPreviewAnchorEl;
+  if (!pop || pop.classList.contains('hidden')) return;
+  if ((!anchor || !document.body.contains(anchor)) && state.portPreviewPopoverPortId) {
+    anchor = document.querySelector(`[data-port-slot="1"][data-port-id="${state.portPreviewPopoverPortId}"]`);
+    if (anchor) {
+      state.portPreviewAnchorEl = anchor;
+      anchor.classList.add('slot-pinned');
+    }
+  }
+  if (!anchor || !document.body.contains(anchor)) {
+    closePortPreviewPopover();
+    return;
+  }
+  const rect = anchor.getBoundingClientRect();
+  if (rect.width === 0 && rect.height === 0) {
+    closePortPreviewPopover();
+    return;
+  }
+  const margin = 12;
+  const gap = 8;
+  const vw = window.innerWidth || document.documentElement.clientWidth || 1280;
+  const vh = window.innerHeight || document.documentElement.clientHeight || 800;
+  const popRect = pop.getBoundingClientRect();
+  const popW = popRect.width || 340;
+  const popH = popRect.height || 130;
+
+  let left = rect.left;
+  if (left + popW > vw - margin) left = vw - popW - margin;
+  if (left < margin) left = margin;
+
+  let top = rect.bottom + gap;
+  if (top + popH > vh - margin) {
+    const aboveTop = rect.top - gap - popH;
+    top = aboveTop >= margin ? aboveTop : Math.max(margin, vh - popH - margin);
+  }
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round(top) + 'px';
+}
+
+function closePortPreviewPopover() {
+  const pop = document.getElementById('portPreviewPopover');
+  if (pop) {
+    pop.classList.add('hidden');
+    pop.innerHTML = '';
+  }
+  if (state.portPreviewAnchorEl) {
+    state.portPreviewAnchorEl.classList.remove('slot-pinned');
+    if (state.portPreviewAnchorEl.dataset.savedTitle !== undefined) {
+      state.portPreviewAnchorEl.setAttribute('title', state.portPreviewAnchorEl.dataset.savedTitle);
+      delete state.portPreviewAnchorEl.dataset.savedTitle;
+    }
+    state.portPreviewAnchorEl = null;
+  }
+  state.portPreviewPopoverPortId = '';
+}
+
+function openPortPreviewPopover(ev, portId) {
+  if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+  const anchorEl = (ev && ev.currentTarget) ? ev.currentTarget : document.querySelector(`[data-port-slot="1"][data-port-id="${portId}"]`);
+  if (!anchorEl) return;
+
+  // Klik port yang sama -> tutup popup (toggle)
+  if (state.portPreviewPopoverPortId === portId) {
+    closePortPreviewPopover();
+    return;
+  }
+
+  closePortPreviewPopover();
+
+  const cached = state.portPreviewCache && state.portPreviewCache[portId];
+  const fallbackTitle = anchorEl.getAttribute('title') || anchorEl.dataset.savedTitle || '';
+  const lines = (cached && Array.isArray(cached.lines) && cached.lines.length)
+    ? cached.lines
+    : fallbackTitle.split('\n').filter(Boolean);
+  if (!lines.length) return;
+
+  const pop = document.getElementById('portPreviewPopover');
+  if (!pop) return;
+
+  // Simpan & sembunyikan native title agar tidak menimpa popup saat cursor diarahkan ulang
+  if (anchorEl.hasAttribute('title')) {
+    anchorEl.dataset.savedTitle = anchorEl.getAttribute('title') || '';
+    anchorEl.removeAttribute('title');
+  }
+  anchorEl.classList.add('slot-pinned');
+  state.portPreviewAnchorEl = anchorEl;
+  state.portPreviewPopoverPortId = portId;
+
+  const headLine = lines[0] || '';
+  const bodyLines = lines.slice(1);
+  const canManage = cached ? !!cached.canManage : !!(state.permissions && state.permissions['master:manage']);
+  const canConnect = cached ? !!cached.canConnect : false;
+
+  const bodyHtml = bodyLines.map(line => {
+    let cls = '';
+    if (line.includes('[KRITIS]') || /Status:\s*Down\b/i.test(line)) cls = ' port-preview-line-crit';
+    else if (line.includes('[LEMAH]') || /^CRC \/ Errors:/i.test(line)) cls = ' port-preview-line-warn';
+    return `<div class="${cls}">${escapeHtml(line)}</div>`;
+  }).join('');
+
+  pop.innerHTML = `
+    <div class="port-preview-head">
+      <div class="port-preview-title">${escapeHtml(headLine)}</div>
+      <button type="button" class="port-preview-close" title="Tutup (Esc)" aria-label="Tutup preview" onclick="closePortPreviewPopover()">×</button>
+    </div>
+    <div class="port-preview-lines">${bodyHtml}</div>
+    <div class="port-preview-foot">
+      <span>Siap tangkapan layar</span>
+      <div class="port-preview-actions">
+        <button type="button" class="port-preview-act" onclick="copyPortPreviewPopoverText()">Salin</button>
+        ${canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
+        ${canManage ? `<button type="button" class="port-preview-act act-brand" onclick="editPortFromPreviewPopover('${escapeHtml(portId)}')">Edit Port</button>` : ''}
+      </div>
+    </div>`;
+
+  pop.classList.remove('hidden');
+  positionPortPreviewPopover();
+  bindPortPreviewPopoverGlobalListeners();
+}
+
+function copyPortPreviewPopoverText() {
+  const pid = state.portPreviewPopoverPortId;
+  const cached = pid && state.portPreviewCache && state.portPreviewCache[pid];
+  const txt = cached && Array.isArray(cached.lines) ? cached.lines.join('\n') : '';
+  if (!txt) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => showToast('Info port disalin ke clipboard.')).catch(() => showToast('Gagal menyalin teks.', 'error'));
+  } else {
+    const ta = document.createElement('textarea');
+    ta.value = txt;
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); showToast('Info port disalin ke clipboard.'); } catch (_e) {}
+    document.body.removeChild(ta);
+  }
+}
+
+function editPortFromPreviewPopover(portId) {
+  closePortPreviewPopover();
+  openMasterPortModal(portId);
+}
+
+function connectClientFromPreviewPopover(portId) {
+  closePortPreviewPopover();
+  openConnectionWithPort(portId);
+}
+
+function bindPortPreviewPopoverGlobalListeners() {
+  if (window._portPreviewPopoverBound) return;
+  window._portPreviewPopoverBound = true;
+  document.addEventListener('mousedown', e => {
+    if (!state.portPreviewPopoverPortId) return;
+    const pop = document.getElementById('portPreviewPopover');
+    if (pop && pop.contains(e.target)) return;
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('[data-port-slot="1"]')) return;
+    closePortPreviewPopover();
+  });
+  document.addEventListener('keydown', e => {
+    // Hanya tutup saat tombol Escape ditekan — shortcut screenshot (Win+Shift+S, PrtSc, dll.) tidak menutup popup
+    if (e.key === 'Escape' && state.portPreviewPopoverPortId) {
+      closePortPreviewPopover();
+    }
+  });
+  window.addEventListener('scroll', () => {
+    if (state.portPreviewPopoverPortId) positionPortPreviewPopover();
+  }, true);
+  window.addEventListener('resize', () => {
+    if (state.portPreviewPopoverPortId) positionPortPreviewPopover();
+  });
 }
 
 function renderSwitchBondingStripHtml(sw, bondingSpec, bondingGroups, opts) {
