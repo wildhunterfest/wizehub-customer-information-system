@@ -1350,6 +1350,16 @@ async function run() {
             const ncApiAfter = await httpRequest(`${baseUrl}/api/v1/data-quality/non-customers?confidence=HIGH`, 'GET', null, fullKeyHdr);
             assert.strictEqual(ncApiAfter.status, 200);
             assert.strictEqual(JSON.parse(ncApiAfter.body).result.items.length, 0);
+
+            // Verify HTTP 502 prevention timeouts & unified lightweight quality badge RPC
+            const { configureServerTimeouts } = require('../server');
+            configureServerTimeouts(srv);
+            assert.ok(srv.keepAliveTimeout >= 75000, 'keepAliveTimeout must exceed Nginx 65s to prevent HTTP 502 race');
+            assert.ok(srv.headersTimeout > srv.keepAliveTimeout, 'headersTimeout must exceed keepAliveTimeout');
+            const badgeRpc = await httpRequest(`${baseUrl}/api/rpc`, 'POST', { fn: 'apiGetQualityTabBadges', args: [token] });
+            assert.strictEqual(badgeRpc.status, 200);
+            const badgeObj = JSON.parse(badgeRpc.body).result;
+            assert.ok(typeof badgeObj.duplicates === 'number' && typeof badgeObj.techMismatch === 'number' && typeof badgeObj.infraClassify === 'number' && typeof badgeObj.hygiene === 'number');
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }

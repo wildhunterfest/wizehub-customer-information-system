@@ -155,7 +155,27 @@ function createApp(runtime, pool, opts = {}) {
   return app;
 }
 
+function configureServerTimeouts(server) {
+  if (!server) return server;
+  // Harus lebih besar dari keepalive_timeout Nginx (default 65s) untuk mencegah race HTTP 502 Bad Gateway
+  const keepAliveMs = Number(process.env.HTTP_KEEPALIVE_TIMEOUT_MS || 75000);
+  const headersMs = Math.max(keepAliveMs + 5000, Number(process.env.HTTP_HEADERS_TIMEOUT_MS || 80000));
+  const requestMs = Number(process.env.HTTP_REQUEST_TIMEOUT_MS || 300000);
+  server.keepAliveTimeout = keepAliveMs;
+  server.headersTimeout = headersMs;
+  if ('requestTimeout' in server) server.requestTimeout = requestMs;
+  if (typeof server.setTimeout === 'function') server.setTimeout(requestMs);
+  return server;
+}
+
 async function startServer() {
+  process.on('unhandledRejection', reason => {
+    console.error('[WizeHub CIS] Unhandled Promise Rejection (guarded):', reason && reason.stack ? reason.stack : reason);
+  });
+  process.on('uncaughtException', err => {
+    console.error('[WizeHub CIS] Uncaught Exception (guarded):', err && err.stack ? err.stack : err);
+  });
+
   const pool = mysql.createPool({
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
@@ -164,7 +184,9 @@ async function startServer() {
     password: process.env.DB_PASSWORD || '',
     waitForConnections: true,
     connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 10),
-    enableKeepAlive: true
+    connectTimeout: Number(process.env.DB_CONNECT_TIMEOUT_MS || 15000),
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10000
   });
 
   const runtime = new WizeHubRuntime(pool);
@@ -212,6 +234,7 @@ async function startServer() {
   const server = app.listen(port, host, () => {
     console.log(`[WizeHub CIS] Node.js + MySQL server listening on http://${host}:${port}`);
   });
+  configureServerTimeouts(server);
 
   const shutdown = async signal => {
     console.log(`[WizeHub CIS] ${signal} received, shutting down gracefully...`);
@@ -237,4 +260,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createApp, startServer, mapErrorStatus };
+module.exports = { createApp, startServer, mapErrorStatus, configureServerTimeouts };
