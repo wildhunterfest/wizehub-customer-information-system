@@ -3897,7 +3897,7 @@ function openPortPreviewPopover(ev, portId) {
     telRows.push(`<div class="port-preview-lbl">CRC / Err</div><div class="port-preview-val port-preview-line-warn" data-live-err="1">In ${cached.inErr} · Out ${cached.outErr}${cached.errDelta > 0 ? ' (+' + cached.errDelta + ')' : ''}</div>`);
   }
   if (cached.lldpNeighbor) {
-    telRows.push(`<div class="port-preview-lbl">LLDP</div><div class="port-preview-val font-mono text-[10.5px] text-indigo-300">${escapeHtml(cached.lldpNeighbor)}</div>`);
+    telRows.push(`<div class="port-preview-lbl">LLDP</div><div class="port-preview-val port-preview-lldp font-mono text-[10.5px]">${escapeHtml(cached.lldpNeighbor)}</div>`);
   }
   if ((cached.macCount || 0) > 0) {
     telRows.push(`<div class="port-preview-lbl">MAC Aktif</div><div class="port-preview-val">${cached.macCount}</div>`);
@@ -3941,21 +3941,28 @@ function openPortPreviewPopover(ev, portId) {
   pop.innerHTML = `
     <div class="port-preview-head">
       <div class="port-preview-head-left">
+        <span class="port-preview-dots" aria-hidden="true">
+          <span class="port-preview-dot d1"></span>
+          <span class="port-preview-dot d2"></span>
+          <span class="port-preview-dot d3"></span>
+        </span>
         <span class="port-preview-title">${escapeHtml(cached.portName)}</span>
         <span class="port-preview-chip rate">${escapeHtml(cached.portType)}</span>
         <span class="port-preview-chip ${stCls}">${escapeHtml(cached.statusBadgeText)}</span>
       </div>
       <button type="button" class="port-preview-close" title="Tutup (Esc)" aria-label="Tutup preview" onclick="closePortPreviewPopover()">×</button>
     </div>
-    ${metaHtml}
-    ${telHtml}
-    ${vlanHtml}
-    <div class="port-preview-foot">
-      <span data-live-badge="1"></span>
-      <div class="port-preview-actions">
-        <button type="button" class="port-preview-act" onclick="copyPortPreviewPopoverText()">Salin</button>
-        ${cached.canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
-        ${cached.canManage ? `<button type="button" class="port-preview-act act-brand" onclick="editPortFromPreviewPopover('${escapeHtml(portId)}')">Edit Port</button>` : ''}
+    <div class="port-preview-body">
+      ${metaHtml}
+      ${telHtml}
+      ${vlanHtml}
+      <div class="port-preview-foot">
+        <span data-live-badge="1"></span>
+        <div class="port-preview-actions">
+          <button type="button" class="port-preview-act" onclick="copyPortPreviewPopoverText()">Salin</button>
+          ${cached.canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
+          ${cached.canManage ? `<button type="button" class="port-preview-act act-primary" onclick="editPortFromPreviewPopover('${escapeHtml(portId)}')">Edit Port</button>` : ''}
+        </div>
       </div>
     </div>`;
 
