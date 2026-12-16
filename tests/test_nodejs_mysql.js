@@ -1328,6 +1328,28 @@ async function run() {
             assert.strictEqual(d9301.extendedFields.SITE_ID || '', '');
             assert.strictEqual(d9301.extendedFields.COMPLIMENT, true);
             assert.ok(d9301.issues.some(i => i.FIELD_NAME === 'CONTRACT_EXPIRED' && i.ISSUE_STATUS === 'Open'));
+
+            console.log('15. Testing Non-Customer Infrastructure Classification REST API & Reclassify MySQL CLI...');
+            const { reclassifyInfraWithRuntime } = require('../scripts/reclassify-infra-ports');
+            runtime2.sandbox.appendObjectsBatch_(runtime2.sandbox.DB.CUSTOMERS, [
+              { CUSTOMER_ID: 'CUS-9401', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'APJII CIFO 100g', COMPANY_NAME: 'APJII CIFO 100g', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' },
+              { CUSTOMER_ID: 'CUS-9402', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'Mgmt To Mkt', COMPANY_NAME: 'Mgmt To Mkt', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' },
+              { CUSTOMER_ID: 'CUS-9403', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'Exit', COMPANY_NAME: 'Exit', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' }
+            ]);
+            const ncApiBefore = await httpRequest(`${baseUrl}/api/v1/data-quality/non-customers`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(ncApiBefore.status, 200);
+            const ncJson = JSON.parse(ncApiBefore.body).result;
+            assert.ok(ncJson.items.some(x => x.customerId === 'CUS-9401' && x.category === 'IXP_PEERING'));
+            assert.ok(ncJson.items.some(x => x.customerId === 'CUS-9402' && x.category === 'MANAGEMENT_OOB'));
+            assert.ok(ncJson.items.some(x => x.customerId === 'CUS-9403' && x.category === 'CLI_ARTIFACT'));
+
+            const cliInfraRes = await reclassifyInfraWithRuntime(runtime2, { apply: true });
+            assert.ok(cliInfraRes.reclassifyResult && cliInfraRes.reclassifyResult.reclassifiedCount >= 3);
+            assert.strictEqual(cliInfraRes.reclassifyResult.remainingHighConfidence, 0);
+
+            const ncApiAfter = await httpRequest(`${baseUrl}/api/v1/data-quality/non-customers?confidence=HIGH`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(ncApiAfter.status, 200);
+            assert.strictEqual(JSON.parse(ncApiAfter.body).result.items.length, 0);
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }

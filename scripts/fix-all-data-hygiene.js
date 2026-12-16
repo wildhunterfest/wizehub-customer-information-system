@@ -57,6 +57,7 @@ async function fixAllDataHygieneWithRuntime(runtime, opts = {}) {
   try {
     const dupAudit = await runtime.callRpc('apiAuditCustomerDuplicates', [token]);
     const techAudit = await runtime.callRpc('apiAuditTechnicalMismatches', [token, {}]);
+    const infraAudit = await runtime.callRpc('apiAuditNonCustomerInfra', [token, {}]);
     const hygieneAudit = await runtime.callRpc('apiAuditDataHygiene', [token, {}]);
 
     let fixResult = null;
@@ -69,7 +70,8 @@ async function fixAllDataHygieneWithRuntime(runtime, opts = {}) {
       } else {
         fixResult = await runtime.callRpc('apiRunComprehensiveDataFix', [token, {
           runDedup: true,
-          runTechClear: true
+          runTechClear: true,
+          runInfraReclassify: true
         }]);
       }
     }
@@ -79,6 +81,7 @@ async function fixAllDataHygieneWithRuntime(runtime, opts = {}) {
       before: {
         duplicates: dupAudit.summary,
         technicalMismatches: techAudit.summary,
+        nonCustomerInfra: infraAudit.summary,
         hygiene: hygieneAudit.summary
       },
       fixResult
@@ -118,6 +121,7 @@ async function main() {
 
     const d = out.before.duplicates || {};
     const t = out.before.technicalMismatches || {};
+    const n = out.before.nonCustomerInfra || {};
     const h = out.before.hygiene || {};
 
     console.log('\n=== RINGKASAN AUDIT MENYELURUH (SEBELUM PERBAIKAN) ===');
@@ -125,7 +129,8 @@ async function main() {
     console.log(`[Tahap 1] Duplikat CUSTOMER_ID         : ${d.duplicateClusters || 0} klaster (${d.excessDuplicateRecords || 0} ID ganda berlebih)`);
     console.log(`[Tahap 1] Split Payment salah Bundling : ${d.misclassifiedSplitPaymentSites || 0} baris (${d.misclassifiedSplitPaymentCustomers || 0} pelanggan)`);
     console.log(`[Tahap 2] Datek != Identitas ERP (HIGH): ${t.highConfidence || 0} pelanggan (Medium: ${t.mediumConfidence || 0}, Site: ${t.mismatchedSiteRows || 0})`);
-    console.log(`[Tahap 3] Auto-Hygiene Siap Dinormalkan: ${h.totalAutoFixable || 0} total`);
+    console.log(`[Tahap 3] Infra / Non-Pelanggan (HIGH) : ${n.highConfidence || 0} entitas (IXP=${(n.byCategory && n.byCategory.IXP_PEERING) || 0}, Transit=${(n.byCategory && n.byCategory.UPSTREAM_TRANSIT) || 0}, Content=${(n.byCategory && n.byCategory.CONTENT_CDN) || 0}, Uplink/BB=${(n.byCategory && n.byCategory.UPLINK_DOWNLINK_BACKBONE) || 0}, Mgmt=${(n.byCategory && n.byCategory.MANAGEMENT_OOB) || 0}, CLI=${(n.byCategory && n.byCategory.CLI_ARTIFACT) || 0})`);
+    console.log(`[Tahap 4] Auto-Hygiene Siap Dinormalkan: ${h.totalAutoFixable || 0} total`);
     console.log(`          - Placeholder ("none"/"-")   : ${h.placeholderRecords || 0}`);
     console.log(`          - Format IP+VLAN campuran    : ${h.mixedIpVlanRecords || 0}`);
     console.log(`          - Status Done semu (datek 0) : ${h.staleAdjustmentDone || 0}`);
@@ -151,8 +156,11 @@ async function main() {
       if (fr.technicalMismatchClear) {
         console.log('  Tahap 2 (Datek Clear)  :', fr.technicalMismatchClear.message);
       }
+      if (fr.infraReclassify) {
+        console.log('  Tahap 3 (Infra Port)   :', fr.infraReclassify.message);
+      }
       if (fr.hygiene) {
-        console.log('  Tahap 3 (Hygiene)      :', fr.hygiene.message);
+        console.log('  Tahap 4 (Hygiene)      :', fr.hygiene.message);
         console.log('  Rincian Hygiene        :', JSON.stringify(fr.hygiene.stats));
       }
       console.log('\n[cis:hygiene] Selesai tersimpan ke MySQL. Jalankan "supervisorctl restart customer-app" agar cache server live langsung memuat hasil terbaru.');
