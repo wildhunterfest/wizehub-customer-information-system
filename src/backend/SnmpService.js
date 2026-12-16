@@ -1757,3 +1757,31 @@ function apiGetSnmpInventoryAudit(sessionToken, filters) {
     recentEvents: trapFeed.traps || []
   };
 }
+
+/**
+ * Fallback pembacaan traffic port (mode non-UDP / GAS).
+ * Pada server Node.js + MySQL standalone, fungsi ini di-intercept oleh
+ * WizeHubRuntime -> SnmpPoller.pollSinglePortLive() untuk melakukan SNMP GET
+ * langsung (real-time tiap 2 detik) ke switch tanpa menulis ke database.
+ */
+function apiPollPortLiveTraffic(sessionToken, switchId, portId) {
+  requireAuth_(sessionToken, "master:view");
+  var swId = clean_(switchId);
+  var pId = clean_(portId);
+  var sw = swId ? findById_(DB.SWITCH, "SWITCH_ID", swId) : null;
+  var port = pId ? findById_(DB.PORT, "PORT_ID", pId) : null;
+  var tel = sw ? parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, null) : null;
+  var pm = (tel && tel.ports && pId && tel.ports[pId]) ? tel.ports[pId] : null;
+  return {
+    supported: false,
+    live: false,
+    switchId: swId,
+    portId: pId,
+    operStatus: port ? clean_(port.OPERATIONAL_STATUS) : "",
+    inBps: (pm && pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null,
+    outBps: (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null,
+    inErr: (pm && pm.inErr !== undefined && pm.inErr !== null) ? Number(pm.inErr) : null,
+    outErr: (pm && pm.outErr !== undefined && pm.outErr !== null) ? Number(pm.outErr) : null,
+    sampledAt: new Date().toISOString()
+  };
+}
