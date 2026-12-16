@@ -3605,11 +3605,9 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   const inBpsVal = (pm && pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null;
   const outBpsVal = (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null;
 
+  const displayDescription = portDescription || cleanUplinkTarget || clientSummaryClean;
   const tooltipParts = [`${p.PORT_NAME} (${p.PORT_TYPE || '-'}) · ${statusBadgeText}`];
-  if (portDescription) tooltipParts.push(`Deskripsi: ${portDescription}`);
-  if (clientSummaryClean) tooltipParts.push(`Pelanggan: ${clientSummaryClean}`);
-  else if (cleanUplinkTarget && cleanUplinkTarget.toLowerCase() !== portDescription.toLowerCase()) tooltipParts.push(`Target: ${cleanUplinkTarget}`);
-  tooltipParts.push(`Peran: ${roleLabel} · ${policyLabel}`);
+  if (displayDescription) tooltipParts.push(`Deskripsi: ${displayDescription}`);
   if (lagMeta) tooltipParts.push(`Bonding: ${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}`);
   if (inBpsVal !== null || outBpsVal !== null) tooltipParts.push(`Traffic: ↓ ${fmtTipBps(inBpsVal)} · ↑ ${fmtTipBps(outBpsVal)}`);
   if (rxDbmVal !== null) {
@@ -3634,11 +3632,7 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
       statusKind,
       isUplink,
       isSnmpLive,
-      portDescription,
-      clientSummaryClean,
-      cleanUplinkTarget,
-      roleLabel,
-      policyLabel,
+      portDescription: displayDescription,
       lagText: lagMeta ? `${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}` : '',
       vlanMode: parsedVlanMode,
       vlanText,
@@ -3874,30 +3868,16 @@ function openPortPreviewPopover(ev, portId) {
   state.portPreviewPopoverPortId = portId;
 
   const stCls = cached.statusKind === 'down' ? 'st-down' : (cached.statusKind === 'up' ? 'st-up' : 'st-empty');
-  const roleCls = cached.isUplink ? 'role-uplink' : 'role-client';
 
-  // Bagian 1: Identitas Port (Deskripsi, Pelanggan/Target, Peran, Bonding) — dipisah jelas per label
+  // Bagian 1: Cukup Deskripsi Port (& Bonding bila LAG), tanpa baris Pelanggan & Peran
   const metaRows = [];
   if (cached.portDescription) {
     metaRows.push(`<div class="port-preview-lbl">Deskripsi</div><div class="port-preview-val strong">${escapeHtml(cached.portDescription)}</div>`);
   }
-  if (cached.clientSummaryClean) {
-    if (!cached.portDescription || cached.clientSummaryClean.toLowerCase() !== cached.portDescription.toLowerCase()) {
-      metaRows.push(`<div class="port-preview-lbl">Pelanggan</div><div class="port-preview-val">${escapeHtml(cached.clientSummaryClean)}</div>`);
-    }
-  } else if (cached.cleanUplinkTarget) {
-    if (!cached.portDescription || cached.cleanUplinkTarget.toLowerCase() !== cached.portDescription.toLowerCase()) {
-      metaRows.push(`<div class="port-preview-lbl">Target</div><div class="port-preview-val">${escapeHtml(cached.cleanUplinkTarget)}</div>`);
-    }
-  }
-  const roleChips = [
-    `<span class="port-preview-chip ${roleCls}">${escapeHtml(cached.roleLabel)}</span>`,
-    cached.policyLabel ? `<span class="port-preview-chip rate">${escapeHtml(cached.policyLabel)}</span>` : ''
-  ].filter(Boolean).join(' ');
-  metaRows.push(`<div class="port-preview-lbl">Peran</div><div class="port-preview-val flex flex-wrap items-center gap-1">${roleChips}</div>`);
   if (cached.lagText) {
     metaRows.push(`<div class="port-preview-lbl">Bonding</div><div class="port-preview-val font-mono text-[11px]">${escapeHtml(cached.lagText)}</div>`);
   }
+  const metaHtml = metaRows.length ? `<div class="port-preview-grid">${metaRows.join('')}</div>` : '';
 
   // Bagian 2: Telemetri Live (Traffic, Optik SFP, CRC Error, LLDP, MAC)
   const telRows = [];
@@ -3924,16 +3904,39 @@ function openPortPreviewPopover(ev, portId) {
   }
   const telHtml = telRows.length ? `<div class="port-preview-telemetry">${telRows.join('')}</div>` : '';
 
-  // Bagian 3: VLAN (kotak monospace terpisah, tampil 1x tanpa duplikasi)
-  const vlanHtml = cached.vlanText
-    ? `<div class="port-preview-vlan-box">
-        <div class="port-preview-vlan-head">
+  // Bagian 3: VLAN (kotak monospace terpisah, tampil 1x + tombol Show more bila terlalu banyak)
+  state.portPreviewVlanExpanded = false;
+  let vlanHtml = '';
+  if (cached.vlanText) {
+    const vTokens = cached.vlanText.split(/,\s*/).filter(Boolean);
+    const maxPreviewTokens = 8;
+    const isLongVlan = vTokens.length > maxPreviewTokens || cached.vlanText.length > 72;
+    let shortVlanText = cached.vlanText;
+    let hiddenCount = 0;
+    if (isLongVlan) {
+      if (vTokens.length > maxPreviewTokens) {
+        shortVlanText = vTokens.slice(0, maxPreviewTokens).join(', ') + ', ...';
+        hiddenCount = vTokens.length - maxPreviewTokens;
+      } else {
+        shortVlanText = cached.vlanText.slice(0, 68).replace(/,\s*$/, '') + '...';
+      }
+    }
+    state.portPreviewVlanMeta = {
+      shortText: shortVlanText,
+      fullText: cached.vlanText,
+      hiddenCount
+    };
+    vlanHtml = `<div class="port-preview-vlan-box">
+      <div class="port-preview-vlan-head">
+        <div class="port-preview-vlan-head-left">
           <span class="port-preview-lbl">VLAN</span>
           ${cached.vlanMode ? `<span class="port-preview-chip mode">${escapeHtml(cached.vlanMode)}</span>` : ''}
         </div>
-        <div class="port-preview-vlan-list">${escapeHtml(cached.vlanText)}</div>
-      </div>`
-    : '';
+        ${isLongVlan ? `<button type="button" class="port-preview-vlan-toggle" data-vlan-toggle="1" onclick="togglePortPreviewVlanExpand()">Show more${hiddenCount ? ` (+${hiddenCount})` : ''}</button>` : ''}
+      </div>
+      <div class="port-preview-vlan-list" data-vlan-list="1">${escapeHtml(shortVlanText)}</div>
+    </div>`;
+  }
 
   pop.innerHTML = `
     <div class="port-preview-head">
@@ -3944,7 +3947,7 @@ function openPortPreviewPopover(ev, portId) {
       </div>
       <button type="button" class="port-preview-close" title="Tutup (Esc)" aria-label="Tutup preview" onclick="closePortPreviewPopover()">×</button>
     </div>
-    <div class="port-preview-grid">${metaRows.join('')}</div>
+    ${metaHtml}
     ${telHtml}
     ${vlanHtml}
     <div class="port-preview-foot">
@@ -3963,6 +3966,25 @@ function openPortPreviewPopover(ev, portId) {
   if (cached.switchId && cached.isSnmpLive) {
     startPortPreviewLivePolling(cached.switchId, portId);
   }
+}
+
+function togglePortPreviewVlanExpand() {
+  const pop = document.getElementById('portPreviewPopover');
+  const meta = state.portPreviewVlanMeta;
+  if (!pop || !meta) return;
+  state.portPreviewVlanExpanded = !state.portPreviewVlanExpanded;
+  const listEl = pop.querySelector('[data-vlan-list="1"]');
+  const btnEl = pop.querySelector('[data-vlan-toggle="1"]');
+  if (listEl) {
+    listEl.textContent = state.portPreviewVlanExpanded ? meta.fullText : meta.shortText;
+    listEl.classList.toggle('is-expanded', state.portPreviewVlanExpanded);
+  }
+  if (btnEl) {
+    btnEl.textContent = state.portPreviewVlanExpanded
+      ? 'Show less'
+      : `Show more${meta.hiddenCount ? ` (+${meta.hiddenCount})` : ''}`;
+  }
+  positionPortPreviewPopover();
 }
 
 function copyPortPreviewPopoverText() {
