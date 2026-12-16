@@ -1213,6 +1213,68 @@ async function run() {
             const botAliasJson = JSON.parse(botAliasRes.body).result;
             assert.strictEqual(botAliasJson.canonicalCustomerId, 'CUS-9101');
             assert.strictEqual(botAliasJson.resolvedFromMergedId, 'CUS-9102');
+
+            console.log('13. Testing ERP vs Technical Mismatch REST API & MySQL CLI Audit Script...');
+            const { auditTechnicalMismatchWithRuntime } = require('../scripts/audit-technical-mismatch');
+            runtime2.sandbox.appendObjectsBatch_(runtime2.sandbox.DB.CUSTOMERS, [
+              {
+                CUSTOMER_ID: 'CUS-9201',
+                CUSTOMER_TYPE: 'Enterprise',
+                CUSTOMER_NAME: 'PT Demo Wilayah Ciamis',
+                COMPANY_NAME: 'PT Demo Wilayah Ciamis',
+                CUSTOMER_STATUS: 'Active',
+                SOURCE_SHEET: 'CIFO',
+                ID_PELANGGAN: 'ID-DEMO-9201',
+                BRANCH: 'Ciamis',
+                CITY: 'Ciamis',
+                BANDWIDTH: '50 Mbps',
+                SITE_NAME: 'Other Cell - LLPND9909001 - 1',
+                SN_ONU: 'DEMOONU9201XX',
+                IP_ADDRESS: '198.51.100.201',
+                IS_DELETED: false,
+                CREATED_AT: nowT12,
+                EXTENDED_FIELDS_JSON: JSON.stringify({
+                  ID_PELANGGAN: 'ID-DEMO-9201',
+                  PERUSAHAAN: 'PT Demo Wilayah Ciamis',
+                  CABANG: 'Ciamis',
+                  SID_ERP: 'ENT50CMS99010101-1',
+                  BANDWIDTH: '50 Mbps',
+                  SITE_ID_LAMA: 'LLBDG9909002 - 1',
+                  SITE: 'Other Cell - LLPND9909001 - 1',
+                  NAMA_BY_TEKNIS: 'ID-DEMO-9999-LLBDG9909002-1_PT-ForeignNet',
+                  SITE_BY_OLT: 'OLT-BDG-DEMO',
+                  SN_ONU: 'DEMOONU9201XX',
+                  LAYANAN_BY_TEKNIS: 'UP-100M',
+                  IP_ADDRESS: '198.51.100.201'
+                })
+              }
+            ]);
+
+            const techApiBefore = await httpRequest(`${baseUrl}/api/v1/data-quality/technical-mismatches?confidence=HIGH`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(techApiBefore.status, 200);
+            const techApiJson = JSON.parse(techApiBefore.body).result;
+            assert.ok(techApiJson.items.some(x => x.customerId === 'CUS-9201'), '/api/v1/data-quality/technical-mismatches must detect CUS-9201');
+
+            const cliTechDry = await auditTechnicalMismatchWithRuntime(runtime2, { apply: false, confidence: 'HIGH' });
+            assert.strictEqual(cliTechDry.clearResult, null, 'Dry-run must not mutate database');
+            assert.ok(cliTechDry.auditBefore.summary.highConfidence >= 1);
+
+            const cliTechApply = await auditTechnicalMismatchWithRuntime(runtime2, { apply: true, customerId: 'CUS-9201' });
+            assert.ok(cliTechApply.clearResult && cliTechApply.clearResult.customersCleared === 1);
+
+            const techApiAfter = await httpRequest(`${baseUrl}/api/v1/data-quality/technical-mismatches?confidence=HIGH`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(techApiAfter.status, 200);
+            assert.ok(!JSON.parse(techApiAfter.body).result.items.some(x => x.customerId === 'CUS-9201'), 'CUS-9201 must be clean after CLI --apply');
+
+            const det9201 = await httpRequest(`${baseUrl}/api/v1/customers/CUS-9201`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(det9201.status, 200);
+            const d9201 = JSON.parse(det9201.body).result;
+            assert.strictEqual(d9201.customer.ID_PELANGGAN, 'ID-DEMO-9201');
+            assert.strictEqual(d9201.customer.BRANCH, 'Ciamis');
+            assert.strictEqual(d9201.extendedFields.NAMA_BY_TEKNIS || '', '');
+            assert.strictEqual(d9201.extendedFields.SITE_BY_OLT || '', '');
+            assert.strictEqual(d9201.customer.SN_ONU, '');
+            assert.strictEqual(d9201.customer.IP_ADDRESS, '');
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }

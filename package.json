@@ -7,6 +7,8 @@
     "start": "node server.js",
     "db:migrate": "node scripts/migrate.js",
     "ipam:seed": "node scripts/seed-ipam.js",
+    "dedup:customers": "node scripts/dedup-customers.js",
+    "audit:tech-mismatch": "node scripts/audit-technical-mismatch.js",
     "test": "node tests/run_tests.js && node tests/test_nodejs_mysql.js"
   },
   "engines": {
