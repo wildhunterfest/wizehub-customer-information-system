@@ -5934,7 +5934,7 @@ async function loadSnmpAuditPanel() {
   }
 }
 
-async function loadQuality() {
+async function loadQuality(forceBadges) {
   try {
     const tab = state.qualityTab || 'all';
     const tabLoader = tab === 'snmp_audit'
@@ -5955,34 +5955,23 @@ async function loadQuality() {
     document.getElementById('dqInvalid').textContent = s.invalid ?? 0;
     document.getElementById('dqReview').textContent = s.needsReview ?? 0;
     document.getElementById('dqOpenIssues').textContent = s.openIssues ?? 0;
-    if (tab !== 'tech_mismatch') {
-      apiCall('apiAuditTechnicalMismatches', {}).then(res => {
-        const badge = document.getElementById('dqTechMismatchBadge');
-        const cnt = (res && res.summary) ? (res.summary.highConfidence || res.summary.totalMismatched || 0) : 0;
-        if (badge) {
-          badge.textContent = String(cnt);
-          badge.classList.toggle('hidden', !(cnt > 0));
-        }
-      }).catch(() => {});
-    }
-    if (tab !== 'infra_classify') {
-      apiCall('apiAuditNonCustomerInfra', {}).then(res => {
-        const badge = document.getElementById('dqInfraClassifyBadge');
-        const cnt = (res && res.summary) ? (res.summary.highConfidence || res.summary.totalNonCustomerInfra || 0) : 0;
-        if (badge) {
-          badge.textContent = String(cnt);
-          badge.classList.toggle('hidden', !(cnt > 0));
-        }
-      }).catch(() => {});
-    }
-    if (tab !== 'hygiene') {
-      apiCall('apiAuditDataHygiene', {}).then(res => {
-        const badge = document.getElementById('dqHygieneBadge');
-        const cnt = (res && res.summary) ? ((res.summary.totalAutoFixable || 0) + (res.summary.totalOperationalAlerts || 0)) : 0;
-        if (badge) {
-          badge.textContent = String(cnt);
-          badge.classList.toggle('hidden', !(cnt > 0));
-        }
+
+    // 1 panggilan ringan terpadu (dibatasi cache 20 detik) agar tidak menembakkan 4 RPC audit berat paralel
+    const nowTs = Date.now();
+    if (forceBadges || !state._qualityBadgeFetchedAt || (nowTs - state._qualityBadgeFetchedAt) > 20000) {
+      state._qualityBadgeFetchedAt = nowTs;
+      apiCall('apiGetQualityTabBadges').then(b => {
+        if (!b || typeof b !== 'object') return;
+        const applyB = (id, val) => {
+          const el = document.getElementById(id);
+          if (!el) return;
+          el.textContent = String(val || 0);
+          el.classList.toggle('hidden', !(val > 0));
+        };
+        applyB('dqDupTabBadge', b.duplicates);
+        applyB('dqTechMismatchBadge', b.techMismatch);
+        applyB('dqInfraClassifyBadge', b.infraClassify);
+        applyB('dqHygieneBadge', b.hygiene);
       }).catch(() => {});
     }
   } catch (err) {
@@ -5990,10 +5979,21 @@ async function loadQuality() {
   }
 }
 
+let _dqSearchDebounceTimer = null;
+function debouncedLoadQualityIssues() {
+  clearTimeout(_dqSearchDebounceTimer);
+  _dqSearchDebounceTimer = setTimeout(() => {
+    loadQualityIssues();
+  }, 220);
+}
+
 async function loadQualityIssues() {
+  const reqSeq = (state.qualityIssueReqSeq || 0) + 1;
+  state.qualityIssueReqSeq = reqSeq;
+  const activeTabAtStart = state.qualityTab || 'all';
   const filters = {
-    status: state.qualityTab === 'resolved' ? 'Resolved' : 'Open',
-    category: ['incomplete', 'invalid', 'needs_review'].includes(state.qualityTab) ? state.qualityTab.toUpperCase() : '',
+    status: activeTabAtStart === 'resolved' ? 'Resolved' : 'Open',
+    category: ['incomplete', 'invalid', 'needs_review'].includes(activeTabAtStart) ? activeTabAtStart.toUpperCase() : '',
     search: valueOf('dqSearch'),
     dataCenterId: valueOf('dqFilterDc'),
     severity: valueOf('dqFilterSeverity'),
@@ -6001,6 +6001,10 @@ async function loadQualityIssues() {
   };
   try {
     const issues = await apiCall('apiGetDataIssues', filters);
+    // Abaikan respons lama bila user sudah berpindah tab atau mengetik filter baru
+    if (reqSeq !== state.qualityIssueReqSeq || (state.qualityTab || 'all') !== activeTabAtStart) {
+      return;
+    }
     state.qualityIssues = issues || [];
     document.getElementById('dqResultCount').textContent = `${state.qualityIssues.length} issue ditemukan`;
 

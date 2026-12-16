@@ -194,7 +194,11 @@ function normalizeHygieneCompanyCompact_(raw) {
 
 function buildCanonicalCompanyMatcher_(activeCustomers) {
   var exactMap = {};
+  var byLenBucket = {};
+  var byPrefix6 = {};
   var list = [];
+  var memo = {};
+
   activeCustomers.forEach(function(c) {
     var cid = clean_(c.CUSTOMER_ID);
     var name = clean_(c.COMPANY_NAME || c.CUSTOMER_NAME);
@@ -204,42 +208,70 @@ function buildCanonicalCompanyMatcher_(activeCustomers) {
     if (!exactMap[key]) exactMap[key] = [];
     exactMap[key].push(entry);
     list.push(entry);
+
+    var len = key.length;
+    if (!byLenBucket[len]) byLenBucket[len] = [];
+    byLenBucket[len].push(entry);
+
+    if (len >= 6) {
+      var p6 = key.slice(0, 6);
+      if (!byPrefix6[p6]) byPrefix6[p6] = [];
+      byPrefix6[p6].push(entry);
+    }
   });
 
   function findUniqueCanonical(rawName) {
     var k = normalizeHygieneCompanyCompact_(rawName);
     if (!k || k.length < 5) return null;
+    if (memo.hasOwnProperty(k)) return memo[k];
 
-    // 1. Exact compact match (unique customer)
+    // 1. Exact compact match (unique customer) — O(1)
     if (exactMap[k] && exactMap[k].length === 1) {
-      return { match: exactMap[k][0], matchType: "EXACT_NORMALIZED", score: 100 };
+      memo[k] = { match: exactMap[k][0], matchType: "EXACT_NORMALIZED", score: 100 };
+      return memo[k];
     }
 
-    // 2. Prefix match untuk nama terpotong Excel 31 karakter (minimal 12 karakter cocok persis di awal)
+    // 2. Prefix match untuk nama terpotong Excel 31 karakter (minimal 12 karakter cocok persis di awal) — O(bucket)
     if (k.length >= 12) {
-      var prefHits = list.filter(function(item) {
+      var p6Candidates = byPrefix6[k.slice(0, 6)] || [];
+      var prefHits = p6Candidates.filter(function(item) {
         return item.key.length > k.length && item.key.indexOf(k) === 0;
       });
       if (prefHits.length === 1) {
-        return { match: prefHits[0], matchType: "TRUNCATED_TAB_PREFIX", score: 94 };
+        memo[k] = { match: prefHits[0], matchType: "TRUNCATED_TAB_PREFIX", score: 94 };
+        return memo[k];
       }
     }
 
-    // 3. Typo 1 karakter (Levenshtein === 1) untuk nama panjang >= 10 karakter (misal MEDIS vs MEDIA)
+    // 3. Typo 1 karakter (Levenshtein === 1) untuk nama panjang >= 10 karakter (bucketed by length +/-1 + quick char filter)
     if (k.length >= 10) {
       var fuzzyHits = [];
-      for (var i = 0; i < list.length; i++) {
-        var item = list[i];
-        if (Math.abs(item.key.length - k.length) > 1) continue;
-        if (hygieneLevenshtein_(k, item.key) === 1) {
-          fuzzyHits.push(item);
+      var c0 = k.charAt(0);
+      var c1 = k.charAt(1);
+      var cLast = k.charAt(k.length - 1);
+      var lengths = [k.length - 1, k.length, k.length + 1];
+      for (var li = 0; li < lengths.length; li++) {
+        var bucket = byLenBucket[lengths[li]];
+        if (!bucket) continue;
+        for (var i = 0; i < bucket.length; i++) {
+          var item = bucket[i];
+          var ik = item.key;
+          // At least one of first two chars or last char must align for edit distance 1
+          if (ik.charAt(0) !== c0 && ik.charAt(1) !== c1 && ik.charAt(ik.length - 1) !== cLast) continue;
+          if (hygieneLevenshtein_(k, ik) === 1) {
+            fuzzyHits.push(item);
+            if (fuzzyHits.length > 1) break;
+          }
         }
+        if (fuzzyHits.length > 1) break;
       }
       if (fuzzyHits.length === 1) {
-        return { match: fuzzyHits[0], matchType: "TYPO_1CHAR_FIX", score: 92 };
+        memo[k] = { match: fuzzyHits[0], matchType: "TYPO_1CHAR_FIX", score: 92 };
+        return memo[k];
       }
     }
 
+    memo[k] = null;
     return null;
   }
 
@@ -1066,6 +1098,31 @@ function runDataHygieneFixNoLock_(actor, options) {
 function apiAuditDataHygiene(sessionToken, options) {
   requireAuth_(sessionToken, "customer:view");
   return auditDataHygieneInternal_(options || {});
+}
+
+/**
+ * Endpoint ringan terpadu untuk memuat angka badge seluruh tab Data Quality Center
+ * dalam 1 kali panggilan RPC (mencegah burst 5 RPC paralel berat saat membuka halaman).
+ */
+function apiGetQualityTabBadges(sessionToken) {
+  requireAuth_(sessionToken, "customer:view");
+  var dupSum = typeof auditCustomerDuplicatesInternal_ === "function"
+    ? (auditCustomerDuplicatesInternal_({}).summary || {})
+    : {};
+  var techSum = typeof auditTechnicalIdentityMismatchesInternal_ === "function"
+    ? (auditTechnicalIdentityMismatchesInternal_({}).summary || {})
+    : {};
+  var infraSum = typeof auditNonCustomerInfraRecordsInternal_ === "function"
+    ? (auditNonCustomerInfraRecordsInternal_({}).summary || {})
+    : {};
+  var hygSum = auditDataHygieneInternal_({}).summary || {};
+
+  return {
+    duplicates: (dupSum.duplicateClusters || 0) + (dupSum.misclassifiedSplitPaymentCustomers || 0),
+    techMismatch: techSum.highConfidence || techSum.totalMismatched || 0,
+    infraClassify: infraSum.highConfidence || infraSum.totalNonCustomerInfra || 0,
+    hygiene: (hygSum.totalAutoFixable || 0) + (hygSum.totalOperationalAlerts || 0)
+  };
 }
 
 function apiRunDataHygieneFix(sessionToken, options) {
