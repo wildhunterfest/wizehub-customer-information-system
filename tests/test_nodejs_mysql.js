@@ -779,10 +779,13 @@ async function run() {
           { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-NOC-UDP-01' },
           { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '10GE1/0/1' },
           { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: '100GE1/0/1' },
+          { oid: '1.3.6.1.2.1.2.2.1.2.3', type: 'octet', value: '10GE1/0/3' },
           { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
           { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+          { oid: '1.3.6.1.2.1.2.2.1.3.3', type: 'int', value: 6 },
           { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: nocPort1Oper },
           { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
+          { oid: '1.3.6.1.2.1.2.2.1.8.3', type: 'int', value: 6 }, // RFC 2863 notPresent (empty SFP cage -> must be Down/Kosong!)
           { oid: '1.3.6.1.2.1.2.2.1.9.1', type: 'timeticks', value: 8600000 },
           { oid: '1.3.6.1.2.1.2.2.1.14.1', type: 'counter32', value: nocInErr },
           { oid: '1.3.6.1.2.1.31.1.1.1.6.1', type: 'gauge', value: nocInOctets },
@@ -857,6 +860,8 @@ async function run() {
           const invNoc = await runtime2.callRpc('apiGetInventoryOverview', [token]);
           const p1After = invNoc.ports.find(p => p.SWITCH_ID === nocSwRes.switchId && p.PORT_NAME === '10GE1/0/1');
           const p2After = invNoc.ports.find(p => p.SWITCH_ID === nocSwRes.switchId && p.PORT_NAME === '100GE1/0/1');
+          const p3After = invNoc.ports.find(p => p.SWITCH_ID === nocSwRes.switchId && p.PORT_NAME === '10GE1/0/3');
+          assert.ok(p3After && p3After.OPERATIONAL_STATUS === 'Down', 'UDP ifOperStatus=6 (notPresent empty cage) must be persisted as Down, NEVER Up');
           assert.ok(p1After.SNMP_METRICS.inBps > 0 && p1After.SNMP_METRICS.outBps > 0, 'Traffic bps must be computed across polls');
           assert.strictEqual(p1After.SNMP_METRICS.errDelta, 75, 'Error delta must reflect +75 CRC errors');
           assert.strictEqual(p1After.SNMP_METRICS.rxDbm, -26.8, 'Slow-tier optical Rx dBm must persist across fast-tier poll');
