@@ -1329,27 +1329,43 @@ async function run() {
             assert.strictEqual(d9301.extendedFields.COMPLIMENT, true);
             assert.ok(d9301.issues.some(i => i.FIELD_NAME === 'CONTRACT_EXPIRED' && i.ISSUE_STATUS === 'Open'));
 
-            console.log('15. Testing Non-Customer Infrastructure Classification REST API & Reclassify MySQL CLI...');
+            console.log('15. Testing Non-Customer Infrastructure Classification REST API, Switch Port Catalog & Reclassify MySQL CLI...');
             const { reclassifyInfraWithRuntime } = require('../scripts/reclassify-infra-ports');
             runtime2.sandbox.appendObjectsBatch_(runtime2.sandbox.DB.CUSTOMERS, [
               { CUSTOMER_ID: 'CUS-9401', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'APJII CIFO 100g', COMPANY_NAME: 'APJII CIFO 100g', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' },
               { CUSTOMER_ID: 'CUS-9402', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'Mgmt To Mkt', COMPANY_NAME: 'Mgmt To Mkt', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' },
-              { CUSTOMER_ID: 'CUS-9403', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'Exit', COMPANY_NAME: 'Exit', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' }
+              { CUSTOMER_ID: 'CUS-9403', CUSTOMER_TYPE: 'Local Loop', CUSTOMER_NAME: 'Exit', COMPANY_NAME: 'Exit', CUSTOMER_STATUS: 'Active', CUSTOMER_SOURCE: 'Switch CLI Config', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{}' },
+              { CUSTOMER_ID: 'CUS-9404', CUSTOMER_TYPE: 'Enterprise', CUSTOMER_NAME: 'PT Demo Hospitality Management', COMPANY_NAME: 'PT Demo Hospitality Management', CUSTOMER_STATUS: 'Active', SOURCE_SHEET: 'CIFO', ID_PELANGGAN: 'ID-DEMO-9404', PHONE: '081200009404', MRR_AFTER_TAX: 'Rp 4.500.000', IS_DELETED: false, CREATED_AT: nowT12, EXTENDED_FIELDS_JSON: '{"ID_PELANGGAN":"ID-DEMO-9404"}' }
             ]);
+            // Also seed an un-synced switch port with IXP description directly on MASTER_PORT
+            const anySw = (runtime2.sandbox.readObjects_(runtime2.sandbox.DB.SWITCH) || [])[0];
+            assert.ok(anySw && anySw.SWITCH_ID, 'At least one switch must exist for Stage 15 port catalog test');
+            await runtime2.callRpc('apiSavePort', [token, {
+              switchId: anySw.SWITCH_ID, portName: '100GE0/0/99', portType: '100G QSFP28',
+              operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client',
+              notes: 'APJII-DEMO-PEERING-100G'
+            }]);
+
             const ncApiBefore = await httpRequest(`${baseUrl}/api/v1/data-quality/non-customers`, 'GET', null, fullKeyHdr);
             assert.strictEqual(ncApiBefore.status, 200);
             const ncJson = JSON.parse(ncApiBefore.body).result;
             assert.ok(ncJson.items.some(x => x.customerId === 'CUS-9401' && x.category === 'IXP_PEERING'));
             assert.ok(ncJson.items.some(x => x.customerId === 'CUS-9402' && x.category === 'MANAGEMENT_OOB'));
             assert.ok(ncJson.items.some(x => x.customerId === 'CUS-9403' && x.category === 'CLI_ARTIFACT'));
+            assert.ok(!ncJson.items.some(x => x.customerId === 'CUS-9404'), 'Commercial ERP customer "Hospitality Management" must NEVER trigger Management/OOB false positive');
+            assert.ok(ncJson.summary.switchPorts && ncJson.summary.switchPorts.needsRoleSyncCount >= 1, 'Switch port catalog must detect un-synced APJII port');
+            assert.ok(ncJson.switchInfraPorts.some(p => p.portName === '100GE0/0/99' && p.category === 'IXP_PEERING' && p.needsRoleSync === true));
 
             const cliInfraRes = await reclassifyInfraWithRuntime(runtime2, { apply: true });
             assert.ok(cliInfraRes.reclassifyResult && cliInfraRes.reclassifyResult.reclassifiedCount >= 3);
             assert.strictEqual(cliInfraRes.reclassifyResult.remainingHighConfidence, 0);
+            assert.ok(cliInfraRes.portSyncResult && cliInfraRes.portSyncResult.portsUpdated >= 1, 'CLI --apply must sync un-synced switch infrastructure ports');
 
             const ncApiAfter = await httpRequest(`${baseUrl}/api/v1/data-quality/non-customers?confidence=HIGH`, 'GET', null, fullKeyHdr);
             assert.strictEqual(ncApiAfter.status, 200);
-            assert.strictEqual(JSON.parse(ncApiAfter.body).result.items.length, 0);
+            const ncAfterJson = JSON.parse(ncApiAfter.body).result;
+            assert.strictEqual(ncAfterJson.items.length, 0);
+            assert.strictEqual(ncAfterJson.summary.switchPorts.needsRoleSyncCount, 0, 'Zero switch ports should need sync after CLI --apply');
 
             // Verify HTTP 502 prevention timeouts & unified lightweight quality badge RPC
             const { configureServerTimeouts } = require('../server');

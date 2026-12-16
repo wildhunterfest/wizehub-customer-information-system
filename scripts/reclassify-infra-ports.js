@@ -52,18 +52,24 @@ async function reclassifyInfraWithRuntime(runtime, opts = {}) {
   try {
     const auditBefore = await runtime.callRpc('apiAuditNonCustomerInfra', [token, {}]);
     let reclassifyResult = null;
-    const hasWork = (auditBefore.summary.highConfidence > 0) ||
+    let portSyncResult = null;
+    const hasCustWork = (auditBefore.summary.highConfidence > 0) ||
       (opts.includeMedium && auditBefore.summary.mediumConfidence > 0);
-    if (opts.apply && hasWork) {
+    if (opts.apply && hasCustWork) {
       reclassifyResult = await runtime.callRpc('apiReclassifyNonCustomerInfra', [token, {
         includeMedium: !!opts.includeMedium,
         skipValidation: false
       }]);
     }
+    const needsPortSync = (auditBefore.summary.switchPorts && auditBefore.summary.switchPorts.needsRoleSyncCount > 0) || !!reclassifyResult;
+    if (opts.apply && needsPortSync) {
+      portSyncResult = await runtime.callRpc('apiSyncAllSwitchPortClassifications', [token]);
+    }
     return {
       actor: sb.clean_(adminUser.EMAIL || adminUser.NAME),
       auditBefore,
-      reclassifyResult
+      reclassifyResult,
+      portSyncResult
     };
   } finally {
     try {
@@ -100,14 +106,19 @@ async function main() {
 
     const sum = out.auditBefore.summary || {};
     const byCat = sum.byCategory || {};
+    const swSum = sum.switchPorts || { totalPorts: 0, infraPortsTotal: 0, clientPortsTotal: 0, unclassifiedLabeledTotal: 0, needsRoleSyncCount: 0, byCategory: {} };
+    const swCat = swSum.byCategory || {};
     const items = out.auditBefore.items || [];
+    const switchInfraPorts = out.auditBefore.switchInfraPorts || [];
 
-    console.log(`[cis:infra-classify] Audit selesai: ${sum.totalActiveCustomers} pelanggan aktif | Non-pelanggan terdeteksi=${sum.totalNonCustomerInfra} (HIGH=${sum.highConfidence}, MEDIUM=${sum.mediumConfidence})`);
-    console.log(`                     Rincian kategori: IXP/Peering=${byCat.IXP_PEERING || 0}, Upstream/Transit=${byCat.UPSTREAM_TRANSIT || 0}, Content/CDN=${byCat.CONTENT_CDN || 0}, Uplink/Downlink/Backbone=${byCat.UPLINK_DOWNLINK_BACKBONE || 0}, Management/OOB=${byCat.MANAGEMENT_OOB || 0}, Artefak CLI=${byCat.CLI_ARTIFACT || 0}`);
+    console.log(`[cis:infra-classify] Audit MASTER_PELANGGAN: ${sum.totalActiveCustomers} pelanggan aktif | Non-pelanggan terdeteksi=${sum.totalNonCustomerInfra} (HIGH=${sum.highConfidence}, MEDIUM=${sum.mediumConfidence})`);
+    console.log(`                     Kategori non-pelanggan: IXP/Peering=${byCat.IXP_PEERING || 0}, Upstream/Transit=${byCat.UPSTREAM_TRANSIT || 0}, Content/CDN=${byCat.CONTENT_CDN || 0}, Uplink/Backbone=${byCat.UPLINK_DOWNLINK_BACKBONE || 0}, Management/OOB=${byCat.MANAGEMENT_OOB || 0}, Artefak CLI=${byCat.CLI_ARTIFACT || 0}`);
+    console.log(`[cis:infra-classify] Audit Switch Inventory (${swSum.totalPorts} port): Infrastruktur=${swSum.infraPortsTotal} | Port Pelanggan=${swSum.clientPortsTotal} | Berlabel Lainnya=${swSum.unclassifiedLabeledTotal || 0} | Perlu Sinkron Role=${swSum.needsRoleSyncCount}`);
+    console.log(`                     Rincian Port Switch: IXP/Peering=${swCat.IXP_PEERING || 0}, Upstream/Transit=${swCat.UPSTREAM_TRANSIT || 0}, Content/CDN=${swCat.CONTENT_CDN || 0}, Uplink/Backbone=${swCat.UPLINK_DOWNLINK_BACKBONE || 0}, Management/OOB=${swCat.MANAGEMENT_OOB || 0}`);
 
     if (items.length > 0) {
       const preview = items.slice(0, opts.limit);
-      console.log(`\nDaftar klasifikasi entitas non-pelanggan (menampilkan ${preview.length} dari ${items.length}):`);
+      console.log(`\nDaftar kandidat non-pelanggan di MASTER_PELANGGAN (menampilkan ${preview.length} dari ${items.length}):`);
       preview.forEach((it, idx) => {
         const ports = (it.linkedPorts || []).map(p => `${p.switchHostname}:${p.portName}`).join(', ');
         console.log(`  ${idx + 1}. [${it.confidence}] [${it.categoryLabel}] ${it.customerId} · ${it.customerName} (Sumber: ${it.customerSource}${ports ? ' | Port: ' + ports : ''})`);
@@ -115,17 +126,31 @@ async function main() {
       });
     }
 
+    if (switchInfraPorts.length > 0) {
+      const swPrev = switchInfraPorts.slice(0, Math.min(opts.limit, 40));
+      console.log(`\nKatalog Port Infrastruktur pada Switch Inventory (menampilkan ${swPrev.length} dari ${switchInfraPorts.length}):`);
+      swPrev.forEach((p, idx) => {
+        const syncTag = p.needsRoleSync ? 'PERLU_SINKRON' : 'TERSINKRON';
+        console.log(`  ${idx + 1}. [${p.categoryLabel}] [${syncTag}] ${p.dcCode || '-'} / ${p.switchHostname}:${p.portName} -> ${p.uplinkTarget || p.notes || p.lldpNeighbor || '-'}`);
+      });
+    }
+
     if (opts.dryRun) {
       console.log('\n[cis:infra-classify] Mode DRY-RUN (tidak ada perubahan ditulis ke database).');
-      if (sum.highConfidence > 0) {
-        console.log('                     Jalankan "node scripts/reclassify-infra-ports.js --apply" untuk mengeluarkan entitas HIGH confidence dari MASTER_PELANGGAN & mengubah port switch ke peran Infrastruktur.');
+      if (sum.highConfidence > 0 || swSum.needsRoleSyncCount > 0) {
+        console.log('                     Jalankan "node scripts/reclassify-infra-ports.js --apply" untuk menyinkronkan klasifikasi port switch & mengeluarkan entitas non-pelanggan HIGH confidence.');
       }
-    } else if (out.reclassifyResult) {
-      console.log(`\n[cis:infra-classify] ${out.reclassifyResult.message}`);
-      console.log(`                     Sisa HIGH confidence: ${out.reclassifyResult.remainingHighConfidence}`);
-      console.log('                     Jalankan "supervisorctl restart customer-app" agar cache server live langsung memuat pembaruan.');
     } else {
-      console.log('\n[cis:infra-classify] MASTER_PELANGGAN sudah bersih dari entitas infrastruktur HIGH confidence.');
+      if (out.reclassifyResult) {
+        console.log(`\n[cis:infra-classify] ${out.reclassifyResult.message}`);
+        console.log(`                     Sisa HIGH confidence: ${out.reclassifyResult.remainingHighConfidence}`);
+      } else {
+        console.log('\n[cis:infra-classify] MASTER_PELANGGAN sudah bersih dari entitas infrastruktur HIGH confidence.');
+      }
+      if (out.portSyncResult) {
+        console.log(`[cis:infra-classify] ${out.portSyncResult.message}`);
+      }
+      console.log('                     Jalankan "supervisorctl restart customer-app" agar cache server live langsung memuat pembaruan.');
     }
   } finally {
     await pool.end();
