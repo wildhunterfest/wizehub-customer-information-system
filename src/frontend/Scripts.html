@@ -3556,39 +3556,115 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
     ? `<span class="sw-slot-num">${numText}</span>${jackSvg}`
     : `${jackSvg}<span class="sw-slot-num">${numText}</span>`;
 
-  const statusText = isDown
-    ? (isDownAlert ? `Status: Down (${p.OPERATIONAL_STATUS})` : 'Status: Down (Tidak Terhubung / Kosong)')
-    : (p.IS_OCCUPIED ? `Status: Up / Terisi (${p.CONNECTED_SUMMARY || p.ASSIGNMENT_STATUS})` : (isSnmpLive ? 'Status: Up (Link Aktif)' : 'Status: Up / Kosong (Available)'));
-  const portVlans = extractPortVlanDisplay(p);
-  const tooltipParts = [
-    `${p.PORT_NAME} · Rate: ${p.PORT_TYPE || '-'}`,
-    statusText
-  ];
-  if (portVlans.length) tooltipParts.push(`Data VLAN: ${portVlans.join(', ')}`);
-  tooltipParts.push(`${p.PORT_ROLE_LABEL || (isUplink ? 'Port Uplink' : 'Port Arah Client')} · ${p.ASSIGNMENT_POLICY || 'Dedicated'}`);
-  if (lagMeta) tooltipParts.push(`Bonding / LAG: ${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}`);
-  const pm = p.SNMP_METRICS || null;
-  if (pm) {
-    const fmtTipBps = v => {
-      const n = Number(v || 0);
-      if (n >= 1e9) return (n / 1e9).toFixed(2) + ' Gbps';
-      if (n >= 1e6) return (n / 1e6).toFixed(1) + ' Mbps';
-      if (n >= 1e3) return Math.round(n / 1e3) + ' Kbps';
-      return n ? Math.round(n) + ' bps' : '0 bps';
-    };
-    if (pm.inBps || pm.outBps) tooltipParts.push(`Traffic: ↓ ${fmtTipBps(pm.inBps)} · ↑ ${fmtTipBps(pm.outBps)}`);
-    if (pm.rxDbm !== undefined && pm.rxDbm !== null && !isNaN(Number(pm.rxDbm))) {
-      const txPart = (pm.txDbm !== undefined && pm.txDbm !== null && !isNaN(Number(pm.txDbm))) ? ` · Tx ${Number(pm.txDbm).toFixed(1)} dBm` : '';
-      tooltipParts.push(`Optik SFP: Rx ${Number(pm.rxDbm).toFixed(1)} dBm${txPart}${pm.opticStatus === 'crit' ? ' [KRITIS]' : (pm.opticStatus === 'warn' ? ' [LEMAH]' : '')}`);
-    }
-    if ((Number(pm.inErr) || 0) + (Number(pm.outErr) || 0) > 0) {
-      tooltipParts.push(`CRC / Errors: In ${pm.inErr || 0} / Out ${pm.outErr || 0}${Number(pm.errDelta) > 0 ? ' (+' + pm.errDelta + ')' : ''}`);
-    }
-    if (pm.lldpNeighbor) tooltipParts.push(`LLDP/CDP Neighbor: ${pm.lldpNeighbor}`);
-    if (Number(pm.macCount) > 0) tooltipParts.push(`MAC Aktif: ${pm.macCount}`);
-  }
+  // Ekstraksi field terstruktur agar Deskripsi Port, Pelanggan/Target, Peran, Telemetri & VLAN terpisah rapi (tanpa duplikasi)
   const cleanedPortNotes = String(p.NOTES || '').replace(/\s*·?\s*\[INFRA:\s*[A-Z_]+\]/gi, '').trim();
-  if (cleanedPortNotes) tooltipParts.push(cleanedPortNotes);
+  const noteSegs = cleanedPortNotes ? cleanedPortNotes.split(/\s*·\s*/).map(s => s.trim()).filter(Boolean) : [];
+  const descParts = [];
+  let parsedVlanMode = '';
+  const parsedVlanSpecs = [];
+
+  noteSegs.forEach(seg => {
+    if (/^(?:connected|notconnect|down|up|disabled|err-disabled|shutdown|inactive|available)$/i.test(seg)) return;
+    const vm = seg.match(/^(Trunk|Access|QinQ|Hybrid)\s+(?:VLANs?\s+)?(.+)$/i);
+    if (vm) {
+      if (!parsedVlanMode) parsedVlanMode = vm[1].charAt(0).toUpperCase() + vm[1].slice(1).toLowerCase();
+      if (vm[1].toLowerCase() === 'qinq') parsedVlanMode = 'QinQ';
+      const cleanedV = vm[2].trim();
+      if (cleanedV && !parsedVlanSpecs.includes(cleanedV)) parsedVlanSpecs.push(cleanedV);
+      return;
+    }
+    const vm2 = seg.match(/^(?:VLANs?|PVID)\s*[:=]?\s*([0-9,\-\s]+)$/i);
+    if (vm2) {
+      const cleanedV = vm2[1].trim();
+      if (cleanedV && !parsedVlanSpecs.includes(cleanedV)) parsedVlanSpecs.push(cleanedV);
+      return;
+    }
+    if (!descParts.includes(seg)) descParts.push(seg);
+  });
+
+  const allocs = Array.isArray(p.ACTIVE_ALLOCATIONS) ? p.ACTIVE_ALLOCATIONS : [];
+  const clientNameList = [];
+  const allocVlanSpecs = [];
+  allocs.forEach(a => {
+    const cn = String((a && a.customerName) || '').trim();
+    if (cn && !clientNameList.includes(cn)) clientNameList.push(cn);
+    if (!parsedVlanMode && a && a.vlanMode) parsedVlanMode = String(a.vlanMode).trim();
+    const vs = String((a && a.vlanSummary) || '').replace(/^VLANs?\s+/i, '').trim();
+    if (vs && !allocVlanSpecs.includes(vs)) allocVlanSpecs.push(vs);
+  });
+
+  const rawUplinkTarget = String(p.UPLINK_TARGET || '').trim();
+  let cleanUplinkTarget = rawUplinkTarget
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .replace(/^Uplink\s*→\s*/i, '')
+    .trim();
+  const upVlanMatch = cleanUplinkTarget.match(/^(Trunk|Access|QinQ|Hybrid)\s+(?:VLANs?\s+)?([0-9,\-\s]+)$/i);
+  if (upVlanMatch) {
+    if (!parsedVlanMode) parsedVlanMode = upVlanMatch[1].toLowerCase() === 'qinq' ? 'QinQ' : (upVlanMatch[1].charAt(0).toUpperCase() + upVlanMatch[1].slice(1).toLowerCase());
+    if (!parsedVlanSpecs.includes(upVlanMatch[2].trim())) parsedVlanSpecs.push(upVlanMatch[2].trim());
+    cleanUplinkTarget = '';
+  }
+
+  // Satukan VLAN tanpa duplikasi dan beri spasi rapi setelah koma
+  const portVlans = extractPortVlanDisplay(p);
+  const vlanCombined = [];
+  const vlanSeenNorm = new Set();
+  const pushVlanNorm = raw => {
+    const cleaned = String(raw || '').replace(/^(?:Trunk|Access|QinQ|Hybrid)\s+/i, '').replace(/^(?:VLANs?|PVID)\s*[:=]?\s*/i, '').trim();
+    if (!cleaned) return;
+    const normKey = cleaned.replace(/\s+/g, '');
+    if (vlanSeenNorm.has(normKey)) return;
+    vlanSeenNorm.add(normKey);
+    vlanCombined.push(cleaned.replace(/,\s*/g, ', '));
+  };
+  allocVlanSpecs.forEach(pushVlanNorm);
+  parsedVlanSpecs.forEach(pushVlanNorm);
+  if (!vlanCombined.length) portVlans.forEach(pushVlanNorm);
+  const vlanText = vlanCombined.join(', ');
+
+  const portDescription = descParts.join(' · ');
+  const clientSummaryClean = clientNameList.join(', ');
+  const roleLabel = p.PORT_ROLE_LABEL || (isUplink ? 'Port Uplink' : 'Port Arah Client');
+  const policyLabel = p.ASSIGNMENT_POLICY || 'Dedicated';
+  const statusBadgeText = isDown
+    ? (isDownAlert ? 'DOWN' : 'DOWN · KOSONG')
+    : (p.IS_OCCUPIED ? 'UP · TERISI' : (isSnmpLive ? 'UP · AKTIF' : 'KOSONG'));
+  const statusKind = isDown ? 'down' : ((p.IS_OCCUPIED || isSnmpLive) ? 'up' : 'empty');
+
+  const pm = p.SNMP_METRICS || null;
+  const fmtTipBps = v => {
+    const n = Number(v || 0);
+    if (n >= 1e9) return (n / 1e9).toFixed(2) + ' Gbps';
+    if (n >= 1e6) return (n / 1e6).toFixed(1) + ' Mbps';
+    if (n >= 1e3) return Math.round(n / 1e3) + ' Kbps';
+    return n ? Math.round(n) + ' bps' : '0 bps';
+  };
+  const rxDbmVal = (pm && pm.rxDbm !== undefined && pm.rxDbm !== null && !isNaN(Number(pm.rxDbm))) ? Number(pm.rxDbm) : null;
+  const txDbmVal = (pm && pm.txDbm !== undefined && pm.txDbm !== null && !isNaN(Number(pm.txDbm))) ? Number(pm.txDbm) : null;
+  const opticStatus = (pm && pm.opticStatus) || '';
+  const inErrVal = pm ? Number(pm.inErr || 0) : 0;
+  const outErrVal = pm ? Number(pm.outErr || 0) : 0;
+  const errDeltaVal = pm ? Number(pm.errDelta || 0) : 0;
+  const lldpNeighbor = (pm && pm.lldpNeighbor) ? String(pm.lldpNeighbor) : '';
+  const macCountVal = pm ? Number(pm.macCount || 0) : 0;
+  const inBpsVal = (pm && pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null;
+  const outBpsVal = (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null;
+
+  const tooltipParts = [`${p.PORT_NAME} (${p.PORT_TYPE || '-'}) · ${statusBadgeText}`];
+  if (portDescription) tooltipParts.push(`Deskripsi: ${portDescription}`);
+  if (clientSummaryClean) tooltipParts.push(`Pelanggan: ${clientSummaryClean}`);
+  else if (cleanUplinkTarget && cleanUplinkTarget.toLowerCase() !== portDescription.toLowerCase()) tooltipParts.push(`Target: ${cleanUplinkTarget}`);
+  tooltipParts.push(`Peran: ${roleLabel} · ${policyLabel}`);
+  if (lagMeta) tooltipParts.push(`Bonding: ${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}`);
+  if (inBpsVal !== null || outBpsVal !== null) tooltipParts.push(`Traffic: ↓ ${fmtTipBps(inBpsVal)} · ↑ ${fmtTipBps(outBpsVal)}`);
+  if (rxDbmVal !== null) {
+    const txPart = txDbmVal !== null ? ` · Tx ${txDbmVal.toFixed(1)} dBm` : '';
+    tooltipParts.push(`Optik SFP: Rx ${rxDbmVal.toFixed(1)} dBm${txPart}${opticStatus === 'crit' ? ' [KRITIS]' : (opticStatus === 'warn' ? ' [LEMAH]' : '')}`);
+  }
+  if (inErrVal + outErrVal > 0) tooltipParts.push(`CRC / Errors: In ${inErrVal} / Out ${outErrVal}${errDeltaVal > 0 ? ' (+' + errDeltaVal + ')' : ''}`);
+  if (lldpNeighbor) tooltipParts.push(`LLDP/CDP: ${lldpNeighbor}`);
+  if (macCountVal > 0) tooltipParts.push(`MAC Aktif: ${macCountVal}`);
+  if (vlanText) tooltipParts.push(`VLAN${parsedVlanMode ? ' (' + parsedVlanMode + ')' : ''}: ${vlanText}`);
 
   const canManage = !!state.permissions['master:manage'];
   const canConnect = !!state.permissions['interconnection:manage'] && !isDown && !isUplink;
@@ -3598,10 +3674,30 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
       portId: p.PORT_ID,
       switchId: p.SWITCH_ID,
       portName: p.PORT_NAME,
+      portType: p.PORT_TYPE || '-',
+      statusBadgeText,
+      statusKind,
+      isUplink,
       isSnmpLive,
+      portDescription,
+      clientSummaryClean,
+      cleanUplinkTarget,
+      roleLabel,
+      policyLabel,
+      lagText: lagMeta ? `${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}` : '',
+      vlanMode: parsedVlanMode,
+      vlanText,
+      inBps: inBpsVal,
+      outBps: outBpsVal,
+      rxDbm: rxDbmVal,
+      txDbm: txDbmVal,
+      opticStatus,
+      inErr: inErrVal,
+      outErr: outErrVal,
+      errDelta: errDeltaVal,
+      lldpNeighbor,
+      macCount: macCountVal,
       lines: tooltipParts.slice(),
-      inBps: pm && pm.inBps !== undefined && pm.inBps !== null ? Number(pm.inBps) : null,
-      outBps: pm && pm.outBps !== undefined && pm.outBps !== null ? Number(pm.outBps) : null,
       canManage,
       canConnect
     };
@@ -3690,7 +3786,7 @@ function stopPortPreviewLivePolling() {
 }
 
 function renderPortPreviewTrafficInnerHtml(inBps, outBps) {
-  return `<span>Traffic:</span> <span class="port-preview-rx">↓ ${escapeHtml(formatLivePortBps(inBps))}</span> <span>·</span> <span class="port-preview-tx">↑ ${escapeHtml(formatLivePortBps(outBps))}</span>`;
+  return `<span class="port-preview-rx">↓ ${escapeHtml(formatLivePortBps(inBps))}</span><span class="text-slate-500">·</span><span class="port-preview-tx">↑ ${escapeHtml(formatLivePortBps(outBps))}</span>`;
 }
 
 function startPortPreviewLivePolling(switchId, portId) {
@@ -3733,16 +3829,7 @@ function startPortPreviewLivePolling(switchId, portId) {
       const hasRates = res.inBps !== null && res.inBps !== undefined && res.outBps !== null && res.outBps !== undefined;
       if (hasRates) {
         const trafficTextLine = `Traffic: ↓ ${formatLivePortBps(res.inBps)} · ↑ ${formatLivePortBps(res.outBps)}`;
-        let tRow = pop.querySelector('[data-live-traffic="1"]');
-        if (!tRow) {
-          const linesWrap = pop.querySelector('.port-preview-lines');
-          if (linesWrap) {
-            tRow = document.createElement('div');
-            tRow.className = 'port-preview-traffic';
-            tRow.setAttribute('data-live-traffic', '1');
-            linesWrap.appendChild(tRow);
-          }
-        }
+        const tRow = pop.querySelector('[data-live-traffic="1"]');
         if (tRow) tRow.innerHTML = renderPortPreviewTrafficInnerHtml(res.inBps, res.outBps);
 
         const cached = state.portPreviewCache && state.portPreviewCache[portId];
@@ -3759,7 +3846,7 @@ function startPortPreviewLivePolling(switchId, portId) {
         const totalErr = Number(res.inErr || 0) + Number(res.outErr || 0);
         const errRow = pop.querySelector('[data-live-err="1"]');
         if (errRow && totalErr > 0) {
-          errRow.textContent = `CRC / Errors: In ${res.inErr} / Out ${res.outErr}`;
+          errRow.textContent = `In ${res.inErr} · Out ${res.outErr}`;
         }
       }
 
@@ -3817,11 +3904,7 @@ function openPortPreviewPopover(ev, portId) {
   closePortPreviewPopover();
 
   const cached = state.portPreviewCache && state.portPreviewCache[portId];
-  const fallbackTitle = anchorEl.getAttribute('title') || anchorEl.dataset.savedTitle || '';
-  const lines = (cached && Array.isArray(cached.lines) && cached.lines.length)
-    ? cached.lines
-    : fallbackTitle.split('\n').filter(Boolean);
-  if (!lines.length) return;
+  if (!cached) return;
 
   const pop = document.getElementById('portPreviewPopover');
   if (!pop) return;
@@ -3835,49 +3918,86 @@ function openPortPreviewPopover(ev, portId) {
   state.portPreviewAnchorEl = anchorEl;
   state.portPreviewPopoverPortId = portId;
 
-  const headLine = lines[0] || '';
-  const bodyLines = lines.slice(1);
-  const canManage = cached ? !!cached.canManage : !!(state.permissions && state.permissions['master:manage']);
-  const canConnect = cached ? !!cached.canConnect : false;
-  const switchId = cached ? cached.switchId : '';
-  const isSnmpLive = cached ? !!cached.isSnmpLive : false;
+  const stCls = cached.statusKind === 'down' ? 'st-down' : (cached.statusKind === 'up' ? 'st-up' : 'st-empty');
+  const roleCls = cached.isUplink ? 'role-uplink' : 'role-client';
 
-  let renderedTrafficRow = false;
-  const bodyHtml = bodyLines.map(line => {
-    if (/^Traffic:/i.test(line)) {
-      renderedTrafficRow = true;
-      const rxVal = cached && cached.inBps !== null && cached.inBps !== undefined ? cached.inBps : null;
-      const txVal = cached && cached.outBps !== null && cached.outBps !== undefined ? cached.outBps : null;
-      if (rxVal !== null && txVal !== null) {
-        return `<div class="port-preview-traffic" data-live-traffic="1">${renderPortPreviewTrafficInnerHtml(rxVal, txVal)}</div>`;
-      }
-      return `<div class="port-preview-traffic" data-live-traffic="1">${escapeHtml(line)}</div>`;
+  // Bagian 1: Identitas Port (Deskripsi, Pelanggan/Target, Peran, Bonding) — dipisah jelas per label
+  const metaRows = [];
+  if (cached.portDescription) {
+    metaRows.push(`<div class="port-preview-lbl">Deskripsi</div><div class="port-preview-val strong">${escapeHtml(cached.portDescription)}</div>`);
+  }
+  if (cached.clientSummaryClean) {
+    if (!cached.portDescription || cached.clientSummaryClean.toLowerCase() !== cached.portDescription.toLowerCase()) {
+      metaRows.push(`<div class="port-preview-lbl">Pelanggan</div><div class="port-preview-val">${escapeHtml(cached.clientSummaryClean)}</div>`);
     }
-    if (/^CRC \/ Errors:/i.test(line)) {
-      return `<div class="port-preview-line-warn" data-live-err="1">${escapeHtml(line)}</div>`;
+  } else if (cached.cleanUplinkTarget) {
+    if (!cached.portDescription || cached.cleanUplinkTarget.toLowerCase() !== cached.portDescription.toLowerCase()) {
+      metaRows.push(`<div class="port-preview-lbl">Target</div><div class="port-preview-val">${escapeHtml(cached.cleanUplinkTarget)}</div>`);
     }
-    let cls = '';
-    if (line.includes('[KRITIS]') || /Status:\s*Down\b/i.test(line)) cls = ' port-preview-line-crit';
-    else if (line.includes('[LEMAH]')) cls = ' port-preview-line-warn';
-    return `<div class="${cls}">${escapeHtml(line)}</div>`;
-  }).join('');
+  }
+  const roleChips = [
+    `<span class="port-preview-chip ${roleCls}">${escapeHtml(cached.roleLabel)}</span>`,
+    cached.policyLabel ? `<span class="port-preview-chip rate">${escapeHtml(cached.policyLabel)}</span>` : ''
+  ].filter(Boolean).join(' ');
+  metaRows.push(`<div class="port-preview-lbl">Peran</div><div class="port-preview-val flex flex-wrap items-center gap-1">${roleChips}</div>`);
+  if (cached.lagText) {
+    metaRows.push(`<div class="port-preview-lbl">Bonding</div><div class="port-preview-val font-mono text-[11px]">${escapeHtml(cached.lagText)}</div>`);
+  }
 
-  const extraTrafficRow = (!renderedTrafficRow && isSnmpLive)
-    ? `<div class="port-preview-traffic" data-live-traffic="1">${renderPortPreviewTrafficInnerHtml(0, 0)}</div>`
+  // Bagian 2: Telemetri Live (Traffic, Optik SFP, CRC Error, LLDP, MAC)
+  const telRows = [];
+  const hasInitialTraffic = cached.inBps !== null && cached.outBps !== null;
+  if (hasInitialTraffic || cached.isSnmpLive) {
+    telRows.push(`<div class="port-preview-lbl">Traffic</div><div class="port-preview-traffic" data-live-traffic="1">${renderPortPreviewTrafficInnerHtml(cached.inBps || 0, cached.outBps || 0)}</div>`);
+  }
+  if (cached.rxDbm !== null) {
+    const txPart = cached.txDbm !== null ? ` · Tx ${cached.txDbm.toFixed(1)} dBm` : '';
+    const optBadge = cached.opticStatus === 'crit'
+      ? ' <span class="port-preview-chip crit">KRITIS</span>'
+      : (cached.opticStatus === 'warn' ? ' <span class="port-preview-chip warn">LEMAH</span>' : '');
+    const optCls = cached.opticStatus === 'crit' ? 'port-preview-line-crit' : (cached.opticStatus === 'warn' ? 'port-preview-line-warn' : '');
+    telRows.push(`<div class="port-preview-lbl">Optik SFP</div><div class="port-preview-val ${optCls}">Rx ${cached.rxDbm.toFixed(1)} dBm${escapeHtml(txPart)}${optBadge}</div>`);
+  }
+  if ((cached.inErr || 0) + (cached.outErr || 0) > 0) {
+    telRows.push(`<div class="port-preview-lbl">CRC / Err</div><div class="port-preview-val port-preview-line-warn" data-live-err="1">In ${cached.inErr} · Out ${cached.outErr}${cached.errDelta > 0 ? ' (+' + cached.errDelta + ')' : ''}</div>`);
+  }
+  if (cached.lldpNeighbor) {
+    telRows.push(`<div class="port-preview-lbl">LLDP</div><div class="port-preview-val font-mono text-[10.5px] text-indigo-300">${escapeHtml(cached.lldpNeighbor)}</div>`);
+  }
+  if ((cached.macCount || 0) > 0) {
+    telRows.push(`<div class="port-preview-lbl">MAC Aktif</div><div class="port-preview-val">${cached.macCount}</div>`);
+  }
+  const telHtml = telRows.length ? `<div class="port-preview-telemetry">${telRows.join('')}</div>` : '';
+
+  // Bagian 3: VLAN (kotak monospace terpisah, tampil 1x tanpa duplikasi)
+  const vlanHtml = cached.vlanText
+    ? `<div class="port-preview-vlan-box">
+        <div class="port-preview-vlan-head">
+          <span class="port-preview-lbl">VLAN</span>
+          ${cached.vlanMode ? `<span class="port-preview-chip mode">${escapeHtml(cached.vlanMode)}</span>` : ''}
+        </div>
+        <div class="port-preview-vlan-list">${escapeHtml(cached.vlanText)}</div>
+      </div>`
     : '';
 
   pop.innerHTML = `
     <div class="port-preview-head">
-      <div class="port-preview-title">${escapeHtml(headLine)}</div>
+      <div class="port-preview-head-left">
+        <span class="port-preview-title">${escapeHtml(cached.portName)}</span>
+        <span class="port-preview-chip rate">${escapeHtml(cached.portType)}</span>
+        <span class="port-preview-chip ${stCls}">${escapeHtml(cached.statusBadgeText)}</span>
+      </div>
       <button type="button" class="port-preview-close" title="Tutup (Esc)" aria-label="Tutup preview" onclick="closePortPreviewPopover()">×</button>
     </div>
-    <div class="port-preview-lines">${bodyHtml}${extraTrafficRow}</div>
+    <div class="port-preview-grid">${metaRows.join('')}</div>
+    ${telHtml}
+    ${vlanHtml}
     <div class="port-preview-foot">
       <span data-live-badge="1"></span>
       <div class="port-preview-actions">
         <button type="button" class="port-preview-act" onclick="copyPortPreviewPopoverText()">Salin</button>
-        ${canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
-        ${canManage ? `<button type="button" class="port-preview-act act-brand" onclick="editPortFromPreviewPopover('${escapeHtml(portId)}')">Edit Port</button>` : ''}
+        ${cached.canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
+        ${cached.canManage ? `<button type="button" class="port-preview-act act-brand" onclick="editPortFromPreviewPopover('${escapeHtml(portId)}')">Edit Port</button>` : ''}
       </div>
     </div>`;
 
@@ -3885,8 +4005,8 @@ function openPortPreviewPopover(ev, portId) {
   positionPortPreviewPopover();
   bindPortPreviewPopoverGlobalListeners();
 
-  if (switchId && isSnmpLive) {
-    startPortPreviewLivePolling(switchId, portId);
+  if (cached.switchId && cached.isSnmpLive) {
+    startPortPreviewLivePolling(cached.switchId, portId);
   }
 }
 
