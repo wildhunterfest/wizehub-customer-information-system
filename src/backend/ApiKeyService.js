@@ -1007,12 +1007,24 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
       var highCnt = openIssues.filter(function(i) { return clean_(i.SEVERITY).toLowerCase() === "high"; }).length;
       var medCnt = openIssues.filter(function(i) { return clean_(i.SEVERITY).toLowerCase() === "medium"; }).length;
       var lowCnt = openIssues.length - highCnt - medCnt;
+      var techAuditQ = typeof auditTechnicalIdentityMismatchesInternal_ === "function"
+        ? auditTechnicalIdentityMismatchesInternal_({})
+        : { summary: { highConfidence: 0, mediumConfidence: 0, totalMismatched: 0, mismatchedSiteRows: 0 }, items: [] };
+      var techSum = techAuditQ.summary || {};
       metrics = {
         openTotal: openIssues.length,
         highSeverity: highCnt,
         mediumSeverity: medCnt,
-        lowSeverity: lowCnt
+        lowSeverity: lowCnt,
+        technicalMismatchHigh: techSum.highConfidence || 0,
+        technicalMismatchMedium: techSum.mediumConfidence || 0,
+        technicalMismatchTotal: techSum.totalMismatched || 0,
+        technicalMismatchSites: techSum.mismatchedSiteRows || 0
       };
+      if ((techSum.highConfidence || 0) > 0) {
+        status = "WARN";
+        alerts.push(techSum.highConfidence + " pelanggan memiliki field Layanan & Teknis tidak sesuai Identitas ERP (High Confidence) — audit & kosongkan via Data Quality.");
+      }
       if (highCnt > 0) {
         status = "WARN";
         alerts.push(highCnt + " isu kualitas data berprioritas High masih terbuka.");
@@ -1020,7 +1032,12 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
         status = "WARN";
         alerts.push(openIssues.length + " isu kualitas data terbuka.");
       }
-      if (includeData) data = { openIssues: openIssues.slice(0, limit) };
+      if (includeData) {
+        data = {
+          openIssues: openIssues.slice(0, limit),
+          technicalMismatches: (techAuditQ.items || []).slice(0, limit)
+        };
+      }
 
     } else if (key === "notifications") {
       var notifRes = apiGetExternalNotifications_(sessionToken, { limit: limit });

@@ -898,7 +898,18 @@ function syncEditedSourceRows_(sheetName, startRow, endRow, actor) {
       match = byExtIdEdit[pNormExt];
     }
     if (!match) {
-      match = bySheetAndRow[upperSheet + "|" + rowNum];
+      var rowCand = bySheetAndRow[upperSheet + "|" + rowNum];
+      if (rowCand) {
+        var rowOldKey = clean_(rowCand.SOURCE_KEY);
+        var rowOldExtId = typeof normalizeExternalCustomerId_ === "function"
+          ? normalizeExternalCustomerId_(rowCand.ID_PELANGGAN, parseExtendedFieldsSafe_(rowCand))
+          : clean_(rowCand.ID_PELANGGAN).toUpperCase();
+        var keySafe = (!rowOldKey || rowOldKey.match(/^ROW_\d+$/) || rowOldKey === parsed.SOURCE_KEY);
+        var extSafe = (!pNormExt || !rowOldExtId || pNormExt === rowOldExtId);
+        if (keySafe && extSafe) {
+          match = rowCand;
+        }
+      }
     }
 
     if (match) {
