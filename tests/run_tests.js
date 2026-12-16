@@ -4810,6 +4810,181 @@ function runTests() {
   assert.strictEqual(parsedBndRows[0].ipAddress, '203.0.113.10');
   assert.strictEqual(parsedBndRows[0].additionalIp, '203.0.113.11');
 
+  // =========================================================================
+  // 32. Non-Customer Infrastructure Classification (IXP, Transit, Content, Mgmt, Uplink/Downlink, CLI Artifacts)
+  // =========================================================================
+  console.log('Stage 32: Non-Customer Infrastructure Classification, Reclassification & Switch Import Guard...');
+  const infraBox = createGasSandbox();
+  const infraAuth = bootstrapSuperAdminForTest(infraBox);
+  const infraTok = infraAuth.sessionToken;
+
+  // Setup 1 DC, 1 Rack, 1 Switch
+  const iDc = infraBox.apiSaveDataCenter(infraTok, { dcCode: 'DC-INFRA', dcName: 'DC Infra Test', location: 'Jakarta', status: 'Active' });
+  const iRk = infraBox.apiSaveRack(infraTok, { dcId: iDc.dcId, rackName: 'RACK-INFRA-01', location: 'Row A', status: 'Active' });
+  const iSw = infraBox.apiSaveSwitch(infraTok, { rackId: iRk.rackId, hostname: 'SW-DEMO-CORE-01', vendor: 'Arista', model: 'DCS-7060CX-32S', managementIp: '198.51.100.250', status: 'Active' });
+
+  // 32a) Test Switch CLI Import Guard: infra ports & CLI artifact "Exit" must NEVER create customers in MASTER_PELANGGAN!
+  const infraCli = [
+    'hostname SW-DEMO-CORE-01',
+    'vlan 100',
+    '   name VLAN-IXP',
+    'vlan 200',
+    '   name VLAN-CONTENT',
+    'vlan 300',
+    '   name VLAN-TRANSIT',
+    'vlan 400',
+    '   name VLAN-MGMT',
+    'vlan 500',
+    '   name VLAN-CLIENT-REAL',
+    'interface Ethernet1',
+    '   description APJII-CIFO-100G',
+    '   switchport access vlan 100',
+    'interface Ethernet2',
+    '   description IIX-CONTENT-CACHE',
+    '   switchport access vlan 200',
+    'interface Ethernet3',
+    '   description TO-DEMO-IP-TRANSIT',
+    '   switchport access vlan 300',
+    'interface Ethernet4',
+    '   description MGMT-TO-ROUTER',
+    '   switchport access vlan 400',
+    'interface Ethernet5',
+    '   description DOWNLINK-MX204-ET0/0/0',
+    '   switchport mode trunk',
+    '   switchport trunk allowed vlan 100,200',
+    'interface Ethernet6',
+    '   description EXIT',
+    '   switchport access vlan 500',
+    'interface Ethernet7',
+    '   description PT-PELANGGAN-NYATA',
+    '   switchport access vlan 500',
+    'Port       Name                      Status       Vlan       Duplex  Speed Type',
+    'Et1        APJII-CIFO-100G           connected    100        full    100G  100GBASE-LR4',
+    'Et2        IIX-CONTENT-CACHE         connected    200        full    100G  100GBASE-LR4',
+    'Et3        TO-DEMO-IP-TRANSIT        connected    300        full    10G   10GBASE-LR',
+    'Et4        MGMT-TO-ROUTER            connected    400        full    1G    1000BASE-T',
+    'Et5        DOWNLINK-MX204-ET0/0/0    connected    trunk      full    100G  100GBASE-LR4',
+    'Et6        EXIT                      connected    500        full    10G   10GBASE-LR',
+    'Et7        PT-PELANGGAN-NYATA        connected    500        full    10G   10GBASE-LR'
+  ].join('\n');
+
+  const cliGuardRes = infraBox.apiImportSwitchCliConfig(infraTok, { mode: 'text', switchId: iSw.switchId, cliText: infraCli });
+  assert.strictEqual(cliGuardRes.success, true);
+  assert.strictEqual(cliGuardRes.customersCreated, 1, 'ONLY genuine client PT-PELANGGAN-NYATA must be created as customer (0 infra/Exit customers!)');
+
+  const iPorts = infraBox.apiGetPortsBySwitch(infraTok, iSw.switchId, true);
+  const pEt1 = iPorts.find(p => p.PORT_NAME === 'Ethernet1');
+  const pEt2 = iPorts.find(p => p.PORT_NAME === 'Ethernet2');
+  const pEt3 = iPorts.find(p => p.PORT_NAME === 'Ethernet3');
+  const pEt4 = iPorts.find(p => p.PORT_NAME === 'Ethernet4');
+  const pEt5 = iPorts.find(p => p.PORT_NAME === 'Ethernet5');
+  assert.strictEqual(pEt1.PORT_ROLE, 'Uplink');
+  assert.strictEqual(pEt1.INFRA_CATEGORY, 'IXP_PEERING');
+  assert.ok(pEt1.UPLINK_TARGET.includes('[IXP / Peering]'));
+  assert.strictEqual(pEt2.PORT_ROLE, 'Uplink');
+  assert.strictEqual(pEt2.INFRA_CATEGORY, 'CONTENT_CDN');
+  assert.strictEqual(pEt3.PORT_ROLE, 'Uplink');
+  assert.strictEqual(pEt3.INFRA_CATEGORY, 'UPSTREAM_TRANSIT');
+  assert.strictEqual(pEt4.PORT_ROLE, 'Uplink');
+  assert.strictEqual(pEt4.INFRA_CATEGORY, 'MANAGEMENT_OOB');
+  assert.strictEqual(pEt5.PORT_ROLE, 'Uplink');
+  assert.strictEqual(pEt5.INFRA_CATEGORY, 'UPLINK_DOWNLINK_BACKBONE');
+
+  // 32b) Seed legacy mistakenly-imported non-customer infra rows into MASTER_PELANGGAN + INTERKONEKSI + DATA_ISSUES
+  const legacyInfraSeeds = [
+    { id: 'CUS-8501', name: 'IIX Content Demo', expCat: 'CONTENT_CDN' },
+    { id: 'CUS-8502', name: 'Mgmt To Mkt', expCat: 'MANAGEMENT_OOB' },
+    { id: 'CUS-8503', name: 'Exit', expCat: 'CLI_ARTIFACT' },
+    { id: 'CUS-8504', name: 'DC-Beta CIFO', expCat: 'UPLINK_DOWNLINK_BACKBONE' },
+    { id: 'CUS-8505', name: 'NTT JKT IX', expCat: 'IXP_PEERING' },
+    { id: 'CUS-8506', name: 'Downlink Mx204 Et0/0/0', expCat: 'UPLINK_DOWNLINK_BACKBONE' },
+    { id: 'CUS-8507', name: 'APJII CIFO 100g', expCat: 'IXP_PEERING' },
+    { id: 'CUS-8508', name: 'To Demo Ip Transit', expCat: 'UPSTREAM_TRANSIT' },
+    { id: 'CUS-8509', name: 'Simaya APJII 100g', expCat: 'IXP_PEERING' }
+  ];
+  legacyInfraSeeds.forEach((row, idx) => {
+    infraBox.appendObject_('MASTER_PELANGGAN', {
+      CUSTOMER_ID: row.id,
+      CUSTOMER_TYPE: 'Local Loop',
+      CUSTOMER_NAME: row.name,
+      COMPANY_NAME: row.name,
+      CUSTOMER_STATUS: 'Active',
+      CUSTOMER_SOURCE: 'Switch CLI Config',
+      COMPLETENESS_STATUS: 'Incomplete',
+      EXTENDED_FIELDS_JSON: JSON.stringify({ PERUSAHAAN: row.name, LOCALLOOP: true }),
+      CREATED_AT: new Date(),
+      CREATED_BY: 'SEED',
+      IS_DELETED: false
+    });
+    const pSave = infraBox.apiSavePort(infraTok, {
+      switchId: iSw.switchId, portName: 'Ethernet2' + idx, portType: '100G QSFP28',
+      operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client'
+    });
+    infraBox.appendObject_('INTERKONEKSI', {
+      INTERCONNECTION_ID: 'CON-850' + idx,
+      CUSTOMER_ID: row.id,
+      DATA_CENTER_ID: iDc.dcId,
+      RACK_ID: iRk.rackId,
+      SWITCH_ID: iSw.switchId,
+      PORT_ID: pSave.portId,
+      VLAN_MODE: 'Access',
+      VLAN_ID: String(1000 + idx),
+      CONNECTION_STATUS: 'Active',
+      CREATED_AT: new Date(),
+      CREATED_BY: 'SEED',
+      IS_DELETED: false
+    });
+  });
+
+  // Also seed 1 genuine commercial paying ERP customer whose name contains "Content" -> MUST be MEDIUM review, NEVER auto-archived!
+  infraBox.appendObject_('MASTER_PELANGGAN', {
+    CUSTOMER_ID: 'CUS-8599',
+    CUSTOMER_TYPE: 'Enterprise',
+    CUSTOMER_NAME: 'PT Media Content Nusantara',
+    COMPANY_NAME: 'PT Media Content Nusantara',
+    CUSTOMER_STATUS: 'Active',
+    SOURCE_SHEET: 'CIFO',
+    ID_PELANGGAN: 'ID-DEMO-8599',
+    PHONE: '081200008599',
+    EMAIL: 'billing@contentdemo.test',
+    MRR_AFTER_TAX: 'Rp 5.500.000',
+    COMPLETENESS_STATUS: 'Complete',
+    EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-DEMO-8599', PERUSAHAAN: 'PT Media Content Nusantara', HARGA_SETELAH_PPN: 'Rp 5.500.000' }),
+    CREATED_AT: new Date(),
+    CREATED_BY: 'SEED',
+    IS_DELETED: false
+  });
+  infraBox.apiValidateAllCustomers(infraTok);
+
+  const infraAudit = infraBox.apiAuditNonCustomerInfra(infraTok, {});
+  assert.strictEqual(infraAudit.summary.highConfidence, 9, 'All 9 switch-origin infra/artifact records must be HIGH confidence');
+  assert.strictEqual(infraAudit.summary.mediumConfidence, 1, 'Commercial ERP customer with "Content" in name must be MEDIUM review only');
+  legacyInfraSeeds.forEach(row => {
+    const hit = infraAudit.items.find(x => x.customerId === row.id);
+    assert.ok(hit && hit.category === row.expCat && hit.confidence === 'HIGH', `${row.name} must classify as ${row.expCat} (got ${hit && hit.category})`);
+  });
+
+  // Reclassify HIGH confidence only
+  const reclassRes = infraBox.apiReclassifyNonCustomerInfra(infraTok, { includeMedium: false });
+  assert.strictEqual(reclassRes.success, true);
+  assert.strictEqual(reclassRes.reclassifiedCount, 9, 'Exactly 9 HIGH-confidence non-customers must be reclassified');
+  assert.strictEqual(reclassRes.remainingHighConfidence, 0);
+  assert.ok(reclassRes.issuesResolved >= 9, 'Fake PHONE_OR_EMAIL issues must be resolved automatically');
+
+  // Verify commercial customer CUS-8599 and genuine switch client PT Pelanggan Nyata remain 100% Active!
+  const activeAfter = infraBox.apiGetCustomers(infraTok, { pageSize: 100 }).items;
+  assert.ok(activeAfter.some(c => c.CUSTOMER_ID === 'CUS-8599'), 'Paying ERP customer CUS-8599 must NOT be archived');
+  assert.ok(activeAfter.some(c => /Pelanggan Nyata/i.test(c.CUSTOMER_NAME)), 'Genuine client PT Pelanggan Nyata must remain Active');
+  assert.ok(!activeAfter.some(c => legacyInfraSeeds.some(s => s.id === c.CUSTOMER_ID)), 'All 9 infra/artifact records must be gone from active MASTER_PELANGGAN');
+
+  // Verify reclassified ports on SW-DEMO-CORE-01 are now Uplink with categorized UPLINK_TARGET (and Exit is Available!)
+  const portsAfterReclass = infraBox.apiGetPortsBySwitch(infraTok, iSw.switchId, true);
+  const pApjii = portsAfterReclass.find(p => p.PORT_NAME === 'Ethernet26');
+  const pExit = portsAfterReclass.find(p => p.PORT_NAME === 'Ethernet22');
+  assert.strictEqual(pApjii.PORT_ROLE, 'Uplink');
+  assert.ok(pApjii.UPLINK_TARGET.includes('[IXP / Peering]'), 'APJII port must be labeled [IXP / Peering]');
+  assert.strictEqual(pExit.ASSIGNMENT_STATUS, 'Available', 'CLI artifact Exit port must return to Available');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

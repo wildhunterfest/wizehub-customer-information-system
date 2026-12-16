@@ -1115,6 +1115,14 @@ function apiRunComprehensiveDataFix(sessionToken, options) {
       });
     }
 
+    var infraReclassSummary = null;
+    if (options.runInfraReclassify !== false && typeof reclassifyInfraCustomersNoLock_ === "function") {
+      infraReclassSummary = reclassifyInfraCustomersNoLock_(auth.actor, {
+        includeMedium: false,
+        skipValidation: true
+      });
+    }
+
     var hygieneSummary = runDataHygieneFixNoLock_(auth.actor, Object.assign({}, options, { skipValidation: true }));
     var valRes = runBatchValidationNoLock_(auth.actor, { skipNotifications: true });
 
@@ -1122,17 +1130,20 @@ function apiRunComprehensiveDataFix(sessionToken, options) {
       "Paket Perbaikan Menyeluruh: dedup=" + (dedupSummary ? dedupSummary.recordsMerged : 0) +
       ", splitMigrated=" + (dedupSummary ? dedupSummary.splitSitesMigrated : 0) +
       ", techCleared=" + (techClearSummary ? techClearSummary.customersCleared : 0) +
+      ", infraReclassified=" + (infraReclassSummary ? infraReclassSummary.reclassifiedCount : 0) +
       ", hygieneFixed=" + (hygieneSummary ? hygieneSummary.totalFixed : 0));
 
     return {
       success: true,
       dedup: dedupSummary,
       technicalMismatchClear: techClearSummary,
+      infraReclassify: infraReclassSummary,
       hygiene: hygieneSummary,
       validation: valRes,
       message: "Paket perbaikan menyeluruh selesai: " +
         (dedupSummary ? (dedupSummary.recordsMerged + " duplikat digabung, " + dedupSummary.splitSitesMigrated + " split payment dipisah, ") : "") +
         (techClearSummary ? (techClearSummary.customersCleared + " datek salah dikosongkan, ") : "") +
+        (infraReclassSummary ? (infraReclassSummary.reclassifiedCount + " non-pelanggan infra direklasifikasi, ") : "") +
         (hygieneSummary ? (hygieneSummary.totalFixed + " normalisasi hygiene diterapkan.") : "")
     };
   });

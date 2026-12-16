@@ -2740,10 +2740,12 @@ function shortPortLabel(portName) {
     .replace(/^sfp-sfpplus/i, 'sfp+');
 }
 
-function portRoleBadgeHtml(role) {
-  return String(role || '').toLowerCase() === 'uplink'
-    ? '<span class="port-role-pill uplink">↑ Port Uplink</span>'
-    : '<span class="port-role-pill client">Port Arah Client</span>';
+function portRoleBadgeHtml(role, infraLabel) {
+  if (String(role || '').toLowerCase() === 'uplink') {
+    const lbl = (infraLabel && infraLabel !== 'Port Arah Client') ? infraLabel : 'Port Uplink';
+    return `<span class="port-role-pill uplink">↑ ${escapeHtml(lbl)}</span>`;
+  }
+  return '<span class="port-role-pill client">Port Arah Client</span>';
 }
 
 function portOccupancyBadgeHtml(p) {
@@ -2964,7 +2966,7 @@ function renderPortsDetailTableHtml(ports, swMap = null, includeSwitchCol = fals
                 </div>
                 <div class="text-[10px] text-slate-400 max-w-[200px] whitespace-normal break-words">${escapeHtml(p.PORT_TYPE || '—')}${p.NOTES ? ' · ' + renderExpandableTextHtml(p.NOTES, 42) : ''}</div>
               </td>
-              <td>${portRoleBadgeHtml(p.PORT_ROLE)}</td>
+              <td>${portRoleBadgeHtml(p.PORT_ROLE, p.INFRA_CATEGORY_LABEL)}</td>
               <td>${portOccupancyBadgeHtml(p)}</td>
               <td class="text-[11.5px]">${renderPortConnectedCellHtml(p, false)}</td>
               <td class="text-[11px]">${escapeHtml(p.ASSIGNMENT_POLICY || '—')}</td>
@@ -4712,24 +4714,183 @@ async function archiveConnection(connectionId) {
 
 function setQualityTab(tab) {
   state.qualityTab = tab;
-  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'duplicates', 'tech_mismatch', 'hygiene', 'snmp_audit'].forEach(t => {
+  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'duplicates', 'tech_mismatch', 'infra_classify', 'hygiene', 'snmp_audit'].forEach(t => {
     const el = document.getElementById('dqTab-' + t);
     if (el) el.classList.toggle('active', t === tab);
   });
   const isSnmpAudit = tab === 'snmp_audit';
   const isDupAudit = tab === 'duplicates';
   const isTechMismatch = tab === 'tech_mismatch';
+  const isInfraClassify = tab === 'infra_classify';
   const isHygiene = tab === 'hygiene';
-  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit || isDupAudit || isTechMismatch || isHygiene);
+  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit || isDupAudit || isTechMismatch || isInfraClassify || isHygiene);
   document.getElementById('dqSnmpAuditSection')?.classList.toggle('hidden', !isSnmpAudit);
   document.getElementById('dqDuplicatesSection')?.classList.toggle('hidden', !isDupAudit);
   document.getElementById('dqTechMismatchSection')?.classList.toggle('hidden', !isTechMismatch);
+  document.getElementById('dqInfraClassifySection')?.classList.toggle('hidden', !isInfraClassify);
   document.getElementById('dqHygieneSection')?.classList.toggle('hidden', !isHygiene);
   if (isSnmpAudit) loadSnmpAuditPanel();
   else if (isDupAudit) loadCustomerDuplicatesPanel();
   else if (isTechMismatch) loadTechnicalMismatchPanel();
+  else if (isInfraClassify) loadInfraClassifyPanel();
   else if (isHygiene) loadDataHygienePanel();
   else loadQualityIssues();
+}
+
+async function loadInfraClassifyPanel() {
+  const container = document.getElementById('infraClassifyContainer');
+  if (!container) return;
+  const prevCat = valueOf('dqInfraCatFilter') || 'ALL';
+  const prevSearch = valueOf('dqInfraSearch') || '';
+  container.innerHTML = '<div class="card p-6 space-y-3"><div class="skeleton h-8 w-72"></div><div class="skeleton h-20"></div></div>';
+  try {
+    const audit = await apiCall('apiAuditNonCustomerInfra', { category: prevCat, search: prevSearch });
+    const sum = audit.summary || {};
+    const byCat = sum.byCategory || {};
+    const items = audit.items || [];
+    const badge = document.getElementById('dqInfraClassifyBadge');
+    const badgeCnt = sum.highConfidence || sum.totalNonCustomerInfra || 0;
+    if (badge) {
+      badge.textContent = String(badgeCnt);
+      badge.classList.toggle('hidden', !(badgeCnt > 0));
+    }
+    const canEdit = !!(state.permissions && state.permissions['customer:edit']);
+
+    const rowsHtml = items.length
+      ? `<div class="card overflow-hidden">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID &amp; Nama Tercatat</th>
+                  <th>Klasifikasi Infrastruktur</th>
+                  <th>Keyakinan</th>
+                  <th>Sumber &amp; Port Switch</th>
+                  <th>Target Peran Port</th>
+                  <th class="text-right">Aksi</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${items.map(it => {
+                  const portsText = (it.linkedPorts || []).map(lp => `${lp.switchHostname}:${lp.portName}${lp.vlanDisplay ? ' (VLAN ' + lp.vlanDisplay + ')' : ''}`).join(', ');
+                  return `<tr>
+                    <td>
+                      <button type="button" class="font-mono font-bold text-[11.5px] text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(it.customerId)}')">${escapeHtml(it.customerId)}</button>
+                      <div class="font-bold text-ink text-[12px]">${escapeHtml(it.customerName)}</div>
+                      <div class="text-[10.5px] text-slate-500">${escapeHtml(it.reason)}</div>
+                    </td>
+                    <td class="whitespace-nowrap"><span class="badge ${escapeHtml(it.badgeClass || 'badge-gray')}">${escapeHtml(it.categoryLabel)}</span></td>
+                    <td class="whitespace-nowrap">${it.confidence === 'HIGH' ? '<span class="badge badge-red !text-[9.5px]">HIGH CONFIDENCE</span>' : '<span class="badge badge-yellow !text-[9.5px]">TINJAUAN MANUAL</span>'}</td>
+                    <td class="text-[11px]">
+                      <div class="font-semibold text-slate-700">${escapeHtml(it.customerSource)}</div>
+                      <div class="font-mono text-[10px] text-slate-500">${escapeHtml(portsText || 'Belum tertaut port')}</div>
+                    </td>
+                    <td class="text-[11px] font-mono text-slate-700">${it.targetUplinkLabel ? escapeHtml(it.targetUplinkLabel) : '<span class="text-slate-400">Hapus artefak / Available</span>'}</td>
+                    <td class="text-right whitespace-nowrap">
+                      ${canEdit ? `<button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="reclassifySingleInfraAction('${escapeHtml(it.customerId)}','${escapeHtml(it.customerName)}','${escapeHtml(it.categoryLabel)}')">Reklasifikasi</button>` : '—'}
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>`
+      : `<div class="card p-8 text-center space-y-2">
+          <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 grid place-items-center mx-auto">${uiIcon('shield-check', 'ui-ico-lg')}</div>
+          <div class="font-display font-bold text-[15px] text-ink">MASTER_PELANGGAN Bersih dari Entitas Infrastruktur</div>
+          <div class="text-[12px] text-slate-500">Tidak ditemukan port IXP/Peering, Upstream/Transit, Content/CDN, Management/OOB, Uplink/Downlink, maupun artefak CLI yang tercatat sebagai pelanggan.</div>
+        </div>`;
+
+    container.innerHTML = `
+      <div class="card p-5 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="eyebrow mb-1">Network Infrastructure vs Customer Separation</div>
+            <h2 class="font-display font-extrabold text-[17px] text-ink">Klasifikasi Port Infrastruktur &amp; Non-Pelanggan</h2>
+            <p class="text-[11.5px] text-slate-500 mt-0.5">Memisahkan interkoneksi <b>IXP / Peering</b> (APJII, IIX, IX), <b>Upstream / IP Transit</b>, <b>Content / CDN</b>, <b>Uplink / Downlink / Backbone Router-Switch</b>, <b>Management / OOB</b>, dan <b>Artefak CLI</b> (seperti <code>Exit</code>) keluar dari <code>MASTER_PELANGGAN</code> dan memetakannya sebagai peran port infrastruktur pada Switch Inventory.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadInfraClassifyPanel()">
+              ${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Audit Ulang</span>
+            </button>
+            ${(canEdit && (sum.highConfidence || 0) > 0) ? `<button type="button" id="btnReclassifyAllInfra" class="btn-primary !py-1.5 !text-[11.5px]" onclick="reclassifyAllHighInfraAction(${sum.highConfidence || 0})">
+              ${uiIcon('share-2', 'ui-ico-xs')}<span>Reklasifikasi Semua High Confidence (${sum.highConfidence || 0})</span>
+            </button>` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">IXP / Peering</div><div class="font-display text-xl font-extrabold ${byCat.IXP_PEERING ? 'text-purple-700' : 'text-emerald-700'} mt-1">${byCat.IXP_PEERING || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Upstream / Transit</div><div class="font-display text-xl font-extrabold ${byCat.UPSTREAM_TRANSIT ? 'text-blue-700' : 'text-emerald-700'} mt-1">${byCat.UPSTREAM_TRANSIT || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Content / CDN</div><div class="font-display text-xl font-extrabold ${byCat.CONTENT_CDN ? 'text-sky-700' : 'text-emerald-700'} mt-1">${byCat.CONTENT_CDN || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Uplink / Backbone</div><div class="font-display text-xl font-extrabold ${byCat.UPLINK_DOWNLINK_BACKBONE ? 'text-amber-600' : 'text-emerald-700'} mt-1">${byCat.UPLINK_DOWNLINK_BACKBONE || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Management / OOB</div><div class="font-display text-xl font-extrabold ${byCat.MANAGEMENT_OOB ? 'text-slate-700' : 'text-emerald-700'} mt-1">${byCat.MANAGEMENT_OOB || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Artefak CLI</div><div class="font-display text-xl font-extrabold ${byCat.CLI_ARTIFACT ? 'text-rose-600' : 'text-emerald-700'} mt-1">${byCat.CLI_ARTIFACT || 0}</div></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+          <div>
+            <label class="field-label">Filter Kategori Infrastruktur</label>
+            <select id="dqInfraCatFilter" class="field" onchange="loadInfraClassifyPanel()">
+              <option value="ALL" ${prevCat === 'ALL' ? 'selected' : ''}>Semua Kategori (${sum.totalNonCustomerInfra || 0})</option>
+              <option value="IXP_PEERING" ${prevCat === 'IXP_PEERING' ? 'selected' : ''}>IXP / Peering (${byCat.IXP_PEERING || 0})</option>
+              <option value="UPSTREAM_TRANSIT" ${prevCat === 'UPSTREAM_TRANSIT' ? 'selected' : ''}>Upstream / IP Transit (${byCat.UPSTREAM_TRANSIT || 0})</option>
+              <option value="CONTENT_CDN" ${prevCat === 'CONTENT_CDN' ? 'selected' : ''}>Content / CDN (${byCat.CONTENT_CDN || 0})</option>
+              <option value="UPLINK_DOWNLINK_BACKBONE" ${prevCat === 'UPLINK_DOWNLINK_BACKBONE' ? 'selected' : ''}>Uplink / Downlink / Backbone (${byCat.UPLINK_DOWNLINK_BACKBONE || 0})</option>
+              <option value="MANAGEMENT_OOB" ${prevCat === 'MANAGEMENT_OOB' ? 'selected' : ''}>Management / OOB (${byCat.MANAGEMENT_OOB || 0})</option>
+              <option value="CLI_ARTIFACT" ${prevCat === 'CLI_ARTIFACT' ? 'selected' : ''}>Artefak CLI (${byCat.CLI_ARTIFACT || 0})</option>
+            </select>
+          </div>
+          <div class="sm:col-span-2">
+            <label class="field-label">Cari Nama / ID / Alasan</label>
+            <input id="dqInfraSearch" class="field" value="${escapeHtml(prevSearch)}" placeholder="Cari APJII, IIX, Mgmt, Downlink, Transit, Exit lalu tekan Enter..." onkeydown="if(event.key==='Enter')loadInfraClassifyPanel()">
+          </div>
+        </div>
+      </div>
+      ${rowsHtml}`;
+  } catch (err) {
+    container.innerHTML = `<div class="card p-5 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function reclassifySingleInfraAction(customerId, name, catLabel) {
+  const ok = await showConfirm({
+    title: `Reklasifikasi "${name}" (${customerId})?`,
+    message: `Entitas ini akan dikeluarkan dari MASTER_PELANGGAN (status Reclassified), seluruh issue kontak palsu akan diselesaikan otomatis, dan port switch terkait akan diubah menjadi peran Infrastruktur (${catLabel}).`,
+    confirmText: 'Reklasifikasi Sekarang'
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiReclassifyNonCustomerInfra', { customerId });
+    showToast(res.message);
+    await loadInfraClassifyPanel();
+    loadQuality();
+    loadCustomers();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function reclassifyAllHighInfraAction(highCount) {
+  const ok = await showConfirm({
+    title: `Reklasifikasi ${highCount} Entitas Infrastruktur (High Confidence)?`,
+    message: `Seluruh ${highCount} entitas non-pelanggan (IXP/Peering, Upstream/Transit, Content/CDN, Management/OOB, Uplink/Downlink, dan Artefak CLI) akan dikeluarkan dari MASTER_PELANGGAN, port switch terkait diperbarui ke peran Infrastruktur/Uplink, dan seluruh issue kontak palsu diselesaikan.`,
+    confirmText: 'Eksekusi Reklasifikasi'
+  });
+  if (!ok) return;
+  const btn = document.querySelector('#btnReclassifyAllInfra');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiCall('apiReclassifyNonCustomerInfra', { includeMedium: false });
+    showToast(res.message);
+    await loadInfraClassifyPanel();
+    loadQuality();
+    loadCustomers();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function loadDataHygienePanel() {
@@ -5782,9 +5943,11 @@ async function loadQuality() {
         ? loadCustomerDuplicatesPanel()
         : tab === 'tech_mismatch'
           ? loadTechnicalMismatchPanel()
-          : tab === 'hygiene'
-            ? loadDataHygienePanel()
-            : loadQualityIssues();
+          : tab === 'infra_classify'
+            ? loadInfraClassifyPanel()
+            : tab === 'hygiene'
+              ? loadDataHygienePanel()
+              : loadQualityIssues();
     const [dash] = await Promise.all([apiCall('apiGetDashboardData'), tabLoader]);
     const s = dash.summary || {};
     document.getElementById('dqComplete').textContent = s.complete ?? 0;
@@ -5796,6 +5959,16 @@ async function loadQuality() {
       apiCall('apiAuditTechnicalMismatches', {}).then(res => {
         const badge = document.getElementById('dqTechMismatchBadge');
         const cnt = (res && res.summary) ? (res.summary.highConfidence || res.summary.totalMismatched || 0) : 0;
+        if (badge) {
+          badge.textContent = String(cnt);
+          badge.classList.toggle('hidden', !(cnt > 0));
+        }
+      }).catch(() => {});
+    }
+    if (tab !== 'infra_classify') {
+      apiCall('apiAuditNonCustomerInfra', {}).then(res => {
+        const badge = document.getElementById('dqInfraClassifyBadge');
+        const cnt = (res && res.summary) ? (res.summary.highConfidence || res.summary.totalNonCustomerInfra || 0) : 0;
         if (badge) {
           badge.textContent = String(cnt);
           badge.classList.toggle('hidden', !(cnt > 0));

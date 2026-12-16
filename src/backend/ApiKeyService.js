@@ -1015,6 +1015,10 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
         ? auditDataHygieneInternal_({})
         : { summary: { totalAutoFixable: 0, totalOperationalAlerts: 0, expiredActiveContracts: 0, bandwidthDiscrepancies: 0, zeroPriceActiveRecords: 0 } };
       var hSum = hygieneQ.summary || {};
+      var infraNonCustQ = typeof auditNonCustomerInfraRecordsInternal_ === "function"
+        ? auditNonCustomerInfraRecordsInternal_({})
+        : { summary: { highConfidence: 0, totalNonCustomerInfra: 0 }, items: [] };
+      var incSum = infraNonCustQ.summary || {};
       metrics = {
         openTotal: openIssues.length,
         highSeverity: highCnt,
@@ -1024,11 +1028,17 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
         technicalMismatchMedium: techSum.mediumConfidence || 0,
         technicalMismatchTotal: techSum.totalMismatched || 0,
         technicalMismatchSites: techSum.mismatchedSiteRows || 0,
+        nonCustomerInfraHigh: incSum.highConfidence || 0,
+        nonCustomerInfraTotal: incSum.totalNonCustomerInfra || 0,
         hygieneAutoFixable: hSum.totalAutoFixable || 0,
         expiredActiveContracts: hSum.expiredActiveContracts || 0,
         bandwidthDiscrepancies: hSum.bandwidthDiscrepancies || 0,
         zeroPriceActiveRecords: hSum.zeroPriceActiveRecords || 0
       };
+      if ((incSum.highConfidence || 0) > 0) {
+        status = "WARN";
+        alerts.push(incSum.highConfidence + " entitas infrastruktur non-pelanggan (IXP/Upstream/Content/Mgmt/Uplink/Artefak CLI) masih tercatat di MASTER_PELANGGAN — reklasifikasi via Data Quality.");
+      }
       if ((techSum.highConfidence || 0) > 0) {
         status = "WARN";
         alerts.push(techSum.highConfidence + " pelanggan memiliki field Layanan & Teknis tidak sesuai Identitas ERP (High Confidence) — audit & kosongkan via Data Quality.");
