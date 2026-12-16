@@ -1818,3 +1818,29 @@
 
 <!-- PINNED PORT PREVIEW POPOVER (SCREENSHOT-READY) -->
 <div id="portPreviewPopover" class="port-preview-popover hidden" role="dialog" aria-label="Preview Detail Port Switch"></div>
+
+<!-- GLOBAL COMMAND SEARCH PALETTE (CTRL+K) -->
+<div id="globalSearchModal" class="cmdk-backdrop hidden" role="dialog" aria-modal="true" aria-label="Pencarian Global CIS" onclick="if(event.target===this)closeGlobalSearchPalette()">
+  <div class="cmdk-panel">
+    <div class="cmdk-input-bar">
+      <span class="ui-ico ui-ico-md text-brand shrink-0" data-ui-icon="search"></span>
+      <input id="globalSearchInput" type="search" class="cmdk-input" placeholder="Ketik nama pelanggan, ID, IP, MAC address, VLAN, SN ONU, atau hostname switch..." autocomplete="off" oninput="onGlobalSearchInput()" onkeydown="onGlobalSearchKeyDown(event)">
+      <button type="button" class="cmdk-esc-btn" onclick="closeGlobalSearchPalette()">ESC</button>
+    </div>
+    <div id="globalSearchTabs" class="cmdk-tabs">
+      <button type="button" class="sw-filter-pill active" data-gs-cat="all" onclick="setGlobalSearchCategory('all')">Semua</button>
+      <button type="button" class="sw-filter-pill" data-gs-cat="customers" onclick="setGlobalSearchCategory('customers')">Pelanggan &amp; Site</button>
+      <button type="button" class="sw-filter-pill" data-gs-cat="ports" onclick="setGlobalSearchCategory('ports')">Port &amp; MAC</button>
+      <button type="button" class="sw-filter-pill" data-gs-cat="switches" onclick="setGlobalSearchCategory('switches')">Switch &amp; DC</button>
+      <button type="button" class="sw-filter-pill" data-gs-cat="ipam" onclick="setGlobalSearchCategory('ipam')">IPAM</button>
+      <button type="button" class="sw-filter-pill" data-gs-cat="connections" onclick="setGlobalSearchCategory('connections')">Interkoneksi</button>
+    </div>
+    <div id="globalSearchResults" class="cmdk-results">
+      <div class="p-6 text-center text-[11.5px] text-slate-400">Mulai ketik minimal 2 karakter untuk menelusuri seluruh modul WizeHub CIS secara instan.</div>
+    </div>
+    <div class="cmdk-foot">
+      <span id="globalSearchSummary">Lintas Pelanggan · Port &amp; MAC Aktif · Switch · IPAM</span>
+      <span class="hidden sm:inline font-mono text-[10px]">↑↓ Pilih · Enter Buka · Esc Tutup</span>
+    </div>
+  </div>
+</div>

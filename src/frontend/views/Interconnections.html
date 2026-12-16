@@ -12,10 +12,11 @@
     </div>
   </div>
 
-  <!-- SUB-TABS: CONNECTIONS vs DATA CENTER INVENTORY -->
+  <!-- SUB-TABS: CONNECTIONS vs DATA CENTER INVENTORY vs TOPOLOGY MAP -->
   <div class="flex flex-wrap items-center gap-2 mb-4">
     <button class="tab-pill active" id="connTab-list" onclick="switchConnectionTab('list')">Connections</button>
     <button class="tab-pill" id="connTab-inventory" onclick="switchConnectionTab('inventory')">Data Center Inventory</button>
+    <button class="tab-pill" id="connTab-topology" onclick="switchConnectionTab('topology')">Network Topology Map</button>
   </div>
 
   <!-- TAB 1: CONNECTIONS -->
@@ -99,6 +100,83 @@
       </div>
     </div>
     <div id="dcInventoryContainer" class="space-y-4"></div>
+  </div>
+
+  <!-- TAB 3: AUTOMATIC NETWORK TOPOLOGY MAP (LLDP + LAG + IXP/TRANSIT/BACKBONE) -->
+  <div id="connPanel-topology" class="hidden space-y-4">
+    <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="font-display font-bold text-[14px] text-ink">Peta Topologi Otomatis Antar-Switch &amp; Antar-DC</div>
+        <div class="text-[11px] text-slate-500">Dipetakan otomatis dari LLDP/CDP neighbor, Bonding/LAG, klasifikasi IXP / IP Transit / Content, serta telemetri traffic SNMP live.</div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn-secondary !py-1.5 !text-[11px]" onclick="openSnmpAuditCenter()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="activity"></span><span>Log SNMP</span>
+        </button>
+        <button type="button" class="btn-secondary !py-1.5 !text-[11px]" onclick="loadNetworkTopologyView()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Refresh Topologi</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="topoSummaryStrip" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3"></div>
+
+    <div class="card p-4">
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+        <div class="sm:col-span-4">
+          <label class="field-label">Filter Data Center / POP</label>
+          <select id="topoDcFilter" class="field" onchange="loadNetworkTopologyView()">
+            <option value="">Semua Data Center / POP</option>
+          </select>
+        </div>
+        <div class="sm:col-span-4">
+          <label class="field-label">Kategori Link Infrastruktur</label>
+          <select id="topoCatFilter" class="field" onchange="loadNetworkTopologyView()">
+            <option value="ALL">Semua Link (Backbone, IXP, Transit, CDN)</option>
+            <option value="INTER_SWITCH">Inter-Switch &amp; Inter-DC Backbone</option>
+            <option value="IXP_PEERING">IXP / Peering (APJII, IIX, OpenIXP)</option>
+            <option value="UPSTREAM_TRANSIT">Upstream / IP Transit</option>
+            <option value="CONTENT_CDN">Content / CDN / Cache</option>
+            <option value="MANAGEMENT_OOB">Management / OOB</option>
+            <option value="ALERTS">Hanya Link Bermasalah / Alert</option>
+          </select>
+        </div>
+        <div class="sm:col-span-4">
+          <label class="field-label">Cari Switch / Neighbor / Port</label>
+          <input id="topoSearchInput" type="search" class="field" placeholder="Ketik hostname, APJII, Transit, Po1..." oninput="onTopoSearchInput()">
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+      <div class="xl:col-span-8 card p-4 overflow-hidden">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div class="text-[11px] font-bold text-slate-600">Diagram Interkoneksi Multi-DC &amp; Upstream (Klik node atau garis link untuk detail)</div>
+          <div class="flex flex-wrap items-center gap-3 text-[10px] text-slate-500">
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>Up / Sehat</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span>Warning / ≥65%</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>Down / Kritis</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-purple-500 inline-block"></span>IXP / Peering</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span>Transit / CDN</span>
+          </div>
+        </div>
+        <div id="topoMapContainer" class="topo-stage"></div>
+      </div>
+
+      <div id="topoInspectorCard" class="xl:col-span-4 card p-4">
+        <div class="empty-state !py-10 text-xs">Klik salah satu node switch, cloud IXP/Transit, atau garis link pada peta topologi untuk melihat rincian port &amp; traffic live.</div>
+      </div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
+        <div>
+          <div class="font-display font-bold text-[13px]">Tabel Kesehatan &amp; Utilisasi Link Topologi</div>
+          <div id="topoLinksCount" class="text-[10.5px] text-slate-400 mt-0.5">—</div>
+        </div>
+      </div>
+      <div id="topoLinksTableWrap" class="table-wrap"></div>
+    </div>
   </div>
 </section>
 
