@@ -40,7 +40,7 @@
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         <div>
           <label class="field-label">Search issue / customer</label>
-          <input id="dqSearch" class="field" placeholder="Nama pelanggan, deskripsi, field..." oninput="loadQualityIssues()">
+          <input id="dqSearch" class="field" placeholder="Nama pelanggan, deskripsi, field..." oninput="debouncedLoadQualityIssues()">
         </div>
         <div>
           <label class="field-label">Data Center</label>
@@ -59,7 +59,7 @@
         </div>
         <div>
           <label class="field-label">Penanggung Jawab</label>
-          <input id="dqFilterAssignee" class="field" placeholder="ADMIN atau email staff..." oninput="loadQualityIssues()">
+          <input id="dqFilterAssignee" class="field" placeholder="ADMIN atau email staff..." oninput="debouncedLoadQualityIssues()">
         </div>
       </div>
     </div>
@@ -70,7 +70,7 @@
           <div class="font-display font-bold text-[13px]">Data Issues Queue</div>
           <div id="dqResultCount" class="text-[10.5px] text-slate-400 mt-0.5">Loading...</div>
         </div>
-        <button class="btn-secondary !py-1.5" onclick="loadQuality()">↻ Refresh</button>
+        <button class="btn-secondary !py-1.5" onclick="loadQuality(true)">↻ Refresh</button>
       </div>
       <div id="qualityTable" class="table-wrap">
         <div class="p-5"><div class="skeleton h-10"></div></div>
