@@ -284,10 +284,27 @@ function parseBundlingRowsFromCsvText_(csvText, sourceTab, sourceSheet) {
     var company = getCell(r, idxComp);
     var siteVal = getCell(r, idxSite);
     var svcVal = getCell(r, idxSvc);
-    var oltVal = getCell(r, idxOlt);
+    var cleanTechField = function(v) {
+      return (typeof isHygienePlaceholder_ === "function" && isHygienePlaceholder_(v)) ? "" : v;
+    };
+    var oltVal = cleanTechField(getCell(r, idxOlt));
+    var techClientVal = cleanTechField(getCell(r, idxTechClient));
+    var snOnuVal = cleanTechField(getCell(r, idxOnu));
+    var techSvcVal = cleanTechField(getCell(r, idxTechSvc));
+    var rawIpVal = cleanTechField(getCell(r, idxIp));
+    var addIpVal = cleanTechField(getCell(r, idxIpAdd));
+    if (rawIpVal && typeof parseMixedIpVlanValue_ === "function") {
+      var parsedBIp = parseMixedIpVlanValue_(rawIpVal);
+      if (parsedBIp.needsFix) {
+        rawIpVal = parsedBIp.primaryIp;
+        if (parsedBIp.extraIps.length > 0 && typeof mergeCsvTokenStrings_ === "function") {
+          addIpVal = mergeCsvTokenStrings_(addIpVal, parsedBIp.extraIps);
+        }
+      }
+    }
     var fbVal = getCell(r, idxFb);
     var addrVal = getCell(r, idxAddr);
-    var derivedSite = siteVal || oltVal || getCell(r, idxTechClient) || (addrVal.length <= 65 ? addrVal : "") || svcVal.slice(0, 70) || ("Site #" + i);
+    var derivedSite = siteVal || oltVal || techClientVal || (addrVal.length <= 65 ? addrVal : "") || svcVal.slice(0, 70) || ("Site #" + i);
     var rawStatus = getCell(r, idxStatus);
     if (!rawStatus && cleanSheet === "SIMAYA" && /era\s*blu/i.test(company) && /^60\s*site$/i.test(siteVal)) {
       rawStatus = "Bundling Induk";
@@ -302,12 +319,12 @@ function parseBundlingRowsFromCsvText_(csvText, sourceTab, sourceSheet) {
       siteName: derivedSite,
       bandwidth: getCell(r, idxBw),
       serviceName: svcVal,
-      techClientName: getCell(r, idxTechClient),
+      techClientName: techClientVal,
       siteByOlt: oltVal,
-      snOnu: getCell(r, idxOnu),
-      techService: getCell(r, idxTechSvc),
-      ipAddress: getCell(r, idxIp),
-      additionalIp: getCell(r, idxIpAdd),
+      snOnu: snOnuVal,
+      techService: techSvcVal,
+      ipAddress: rawIpVal,
+      additionalIp: addIpVal,
       startDate: formatDateIsoLocal_(r[idxStart]),
       endDate: formatDateIsoLocal_(r[idxEnd]),
       installAddress: addrVal,
