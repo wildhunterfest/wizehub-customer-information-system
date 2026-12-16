@@ -29,6 +29,7 @@
     <button class="tab-pill" id="dqTab-resolved" onclick="setQualityTab('resolved')">Resolved</button>
     <button class="tab-pill" id="dqTab-duplicates" onclick="setQualityTab('duplicates')"><span class="ui-ico ui-ico-sm" data-ui-icon="git-merge"></span><span>Duplikat Pelanggan</span><span id="dqDupTabBadge" class="hidden ml-1 px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 font-mono text-[10px] font-bold">0</span></button>
     <button class="tab-pill" id="dqTab-tech_mismatch" onclick="setQualityTab('tech_mismatch')"><span class="ui-ico ui-ico-sm" data-ui-icon="shield-alert"></span><span>Audit Teknis vs ERP</span><span id="dqTechMismatchBadge" class="hidden ml-1 px-1.5 py-0.2 rounded-full bg-rose-100 text-rose-700 font-mono text-[10px] font-bold">0</span></button>
+    <button class="tab-pill" id="dqTab-hygiene" onclick="setQualityTab('hygiene')"><span class="ui-ico ui-ico-sm" data-ui-icon="sparkles"></span><span>Hygiene &amp; Normalisasi</span><span id="dqHygieneBadge" class="hidden ml-1 px-1.5 py-0.2 rounded-full bg-amber-100 text-amber-800 font-mono text-[10px] font-bold">0</span></button>
     <button class="tab-pill" id="dqTab-snmp_audit" onclick="setQualityTab('snmp_audit')"><span class="ui-ico ui-ico-sm" data-ui-icon="activity"></span><span>Audit &amp; Log SNMP</span></button>
   </div>
 
@@ -86,6 +87,13 @@
   <!-- ERP VS TECHNICAL IDENTITY MISMATCH AUDIT & SAFE CLEARING PANEL -->
   <div id="dqTechMismatchSection" class="hidden space-y-4">
     <div id="techMismatchContainer">
+      <div class="card p-6"><div class="skeleton h-12"></div></div>
+    </div>
+  </div>
+
+  <!-- MASTER DATA HYGIENE & AUTO-NORMALIZER PANEL -->
+  <div id="dqHygieneSection" class="hidden space-y-4">
+    <div id="dataHygieneContainer">
       <div class="card p-6"><div class="skeleton h-12"></div></div>
     </div>
   </div>

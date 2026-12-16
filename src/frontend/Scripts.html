@@ -4712,21 +4712,243 @@ async function archiveConnection(connectionId) {
 
 function setQualityTab(tab) {
   state.qualityTab = tab;
-  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'duplicates', 'tech_mismatch', 'snmp_audit'].forEach(t => {
+  ['all', 'incomplete', 'invalid', 'needs_review', 'resolved', 'duplicates', 'tech_mismatch', 'hygiene', 'snmp_audit'].forEach(t => {
     const el = document.getElementById('dqTab-' + t);
     if (el) el.classList.toggle('active', t === tab);
   });
   const isSnmpAudit = tab === 'snmp_audit';
   const isDupAudit = tab === 'duplicates';
   const isTechMismatch = tab === 'tech_mismatch';
-  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit || isDupAudit || isTechMismatch);
+  const isHygiene = tab === 'hygiene';
+  document.getElementById('dqIssuesSection')?.classList.toggle('hidden', isSnmpAudit || isDupAudit || isTechMismatch || isHygiene);
   document.getElementById('dqSnmpAuditSection')?.classList.toggle('hidden', !isSnmpAudit);
   document.getElementById('dqDuplicatesSection')?.classList.toggle('hidden', !isDupAudit);
   document.getElementById('dqTechMismatchSection')?.classList.toggle('hidden', !isTechMismatch);
+  document.getElementById('dqHygieneSection')?.classList.toggle('hidden', !isHygiene);
   if (isSnmpAudit) loadSnmpAuditPanel();
   else if (isDupAudit) loadCustomerDuplicatesPanel();
   else if (isTechMismatch) loadTechnicalMismatchPanel();
+  else if (isHygiene) loadDataHygienePanel();
   else loadQualityIssues();
+}
+
+async function loadDataHygienePanel() {
+  const container = document.getElementById('dataHygieneContainer');
+  if (!container) return;
+  container.innerHTML = '<div class="card p-6 space-y-3"><div class="skeleton h-8 w-72"></div><div class="skeleton h-20"></div></div>';
+  try {
+    const audit = await apiCall('apiAuditDataHygiene', {});
+    const sum = audit.summary || {};
+    const cat = audit.categories || {};
+    const badge = document.getElementById('dqHygieneBadge');
+    const totalBadge = (sum.totalAutoFixable || 0) + (sum.totalOperationalAlerts || 0);
+    if (badge) {
+      badge.textContent = String(totalBadge);
+      badge.classList.toggle('hidden', !(totalBadge > 0));
+    }
+    const canEdit = !!(state.permissions && state.permissions['customer:edit']);
+
+    const renderMiniList = (title, subtitle, badgeCls, rows, rowRenderer) => {
+      if (!rows || !rows.length) return '';
+      const preview = rows.slice(0, 30);
+      return `<div class="card overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2 bg-slate-50/50">
+          <div>
+            <div class="font-display font-bold text-[13px] text-ink">${escapeHtml(title)} <span class="badge ${badgeCls} ml-1.5 font-mono !text-[10px]">${rows.length}</span></div>
+            <div class="text-[10.5px] text-slate-500 mt-0.5">${escapeHtml(subtitle)}</div>
+          </div>
+        </div>
+        <div class="divide-y divide-slate-100 text-[11.5px]">
+          ${preview.map(rowRenderer).join('')}
+          ${rows.length > preview.length ? `<div class="px-5 py-2.5 text-[11px] text-slate-400">Menampilkan ${preview.length} dari ${rows.length} record.</div>` : ''}
+        </div>
+      </div>`;
+    };
+
+    const autoFixSections = [
+      renderMiniList(
+        'Format IP Address & VLAN Campuran',
+        'Otomatis memecah pola seperti "vid 960, <IP>" menjadi alamat IP bersih di IP_ADDRESS dan menyimpan VLAN ke VLAN_ID_TEKNIS.',
+        'badge-blue',
+        cat.mixedIpVlan,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.recordId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span></div>
+          <div class="font-mono text-[11px]"><span class="text-rose-600 line-through">${escapeHtml(r.rawValue)}</span> &rarr; <span class="text-emerald-700 font-bold">${escapeHtml(r.cleanIp || '(kosong)')}</span>${(r.extractedVlans || []).length ? ` <span class="badge badge-blue !text-[9.5px]">VLAN ${escapeHtml(r.extractedVlans.join(','))}</span>` : ''}</div>
+        </div>`
+      ),
+      renderMiniList(
+        'Nilai Placeholder Non-Standar ("none", "-", "N/A")',
+        'Otomatis dikosongkan menjadi "" agar skor kelengkapan data tidak menipu.',
+        'badge-yellow',
+        cat.placeholders,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.recordId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span></div>
+          <div class="flex flex-wrap gap-1">${(r.fields || []).map(f => `<code class="px-1.5 py-0.5 rounded bg-amber-50 border border-amber-200 font-mono text-[10px] text-amber-800">${escapeHtml(f)}</code>`).join('')}</div>
+        </div>`
+      ),
+      renderMiniList(
+        'Status Penyesuaian "Done" pada Datek Kosong',
+        'Direset agar tim provisioning mengetahui penyesuaian teknis belum selesai.',
+        'badge-yellow',
+        cat.staleAdjustmentDone,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.customerId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span></div>
+          <span class="text-[11px] text-slate-600">${escapeHtml(r.reason)}</span>
+        </div>`
+      ),
+      renderMiniList(
+        'Label Non-ID pada Kolom SITE ID',
+        'Membersihkan nilai kategori/flag yang masuk ke kolom SITE ID (mis. "Compliment" dialihkan ke flag COMPLIMENT).',
+        'badge-yellow',
+        cat.misplacedSiteId,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.customerId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span></div>
+          <span class="badge badge-red font-mono !text-[10px]">SITE_ID: ${escapeHtml(r.currentValue)}</span>
+        </div>`
+      ),
+      renderMiniList(
+        'Pelanggan 1-Site pada Tabel Multi-Site Bundling',
+        'Multi-Site Bundling hanya untuk pelanggan dengan >1 titik instalasi fisik. Baris 1-site dikonsolidasikan ke Master Pelanggan secara lossless.',
+        'badge-blue',
+        cat.singleSiteBundling,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.customerId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span> <span class="text-slate-400 font-mono text-[10.5px]">(${escapeHtml(r.siteRecordId)})</span></div>
+          <span class="text-[11px] text-slate-600">${escapeHtml(r.siteName || '—')}</span>
+        </div>`
+      ),
+      renderMiniList(
+        'Standarisasi Ejaan & Tautan Klien IPAM + Pengayaan VLAN/DC',
+        'Menyelaraskan typo 1 huruf / nama terpotong pada IPAM ke Master Pelanggan kanonik dan mengisi VLAN/DC faktual dari Interkoneksi.',
+        'badge-green',
+        (cat.ipamNameMatches || []).concat(cat.ipamEnrichment || []),
+        r => r.rawClientName
+          ? `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div class="font-mono text-[11px] font-bold text-ink">${escapeHtml(r.ipOrCidr)} <span class="text-slate-400 font-normal">(${escapeHtml(r.recordId)})</span></div>
+              <div class="text-[11px]"><span class="text-slate-500">${escapeHtml(r.rawClientName)}</span> &rarr; <span class="font-bold text-emerald-700">${escapeHtml(r.matchedCompanyName)}</span> <span class="badge badge-gray !text-[9.5px]">${escapeHtml(r.matchType)}</span></div>
+            </div>`
+          : `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div class="font-mono text-[11px] font-bold text-ink">${escapeHtml(r.ipAddress)} <span class="text-slate-400 font-normal">(${escapeHtml(r.recordId)})</span></div>
+              <div class="flex gap-1.5">${r.enrichVlan ? `<span class="badge badge-blue !text-[9.5px]">+VLAN ${escapeHtml(r.enrichVlan)}</span>` : ''}${r.enrichDc ? `<span class="badge badge-green !text-[9.5px]">+DC ${escapeHtml(r.enrichDc)}</span>` : ''}</div>
+            </div>`
+      )
+    ].filter(Boolean).join('');
+
+    const opSections = [
+      renderMiniList(
+        'Kontrak Aktif Melewati Tanggal Keluar (Verifikasi Operasional)',
+        'Status masih Active padahal tanggal berakhir sudah lewat — disinkronkan ke antrean Data Issues (CONTRACT_EXPIRED) untuk konfirmasi perpanjangan atau churn.',
+        'badge-red',
+        cat.expiredContracts,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.recordId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span>${r.siteName ? ` <span class="text-slate-500">&middot; ${escapeHtml(r.siteName)}</span>` : ''}</div>
+          <span class="badge badge-red font-mono !text-[10px]">Berakhir ${escapeHtml(r.endDate)} (lewat ${r.daysExpired} hari)</span>
+        </div>`
+      ),
+      renderMiniList(
+        'Selisih Kapasitas Bandwidth ERP vs Teknis',
+        'Disinkronkan ke Data Issues (BANDWIDTH_MISMATCH) untuk verifikasi upgrade/downgrade.',
+        'badge-yellow',
+        cat.bandwidthMismatches,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.recordId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span></div>
+          <div class="font-mono text-[11px]">ERP: <b>${escapeHtml(r.erpBandwidth)}</b> vs Teknis: <b class="text-amber-700">${escapeHtml(r.techService)}</b></div>
+        </div>`
+      ),
+      renderMiniList(
+        'Layanan Aktif Tanpa Harga / Rp 0 (Non-Compliment)',
+        'Disinkronkan ke Data Issues (ZERO_PRICE_ACTIVE) untuk melengkapi billing atau menandai Compliment.',
+        'badge-yellow',
+        cat.zeroPriceActive,
+        r => `<div class="px-5 py-2.5 flex flex-wrap items-center justify-between gap-2">
+          <div><button type="button" class="font-mono font-bold text-brand hover:underline" onclick="viewCustomerDetail('${escapeHtml(r.customerId)}')">${escapeHtml(r.recordId)}</button> <span class="font-semibold text-ink">${escapeHtml(r.companyName)}</span></div>
+          <span class="text-[11px] text-slate-600">${escapeHtml(r.service || r.siteName || '—')}</span>
+        </div>`
+      )
+    ].filter(Boolean).join('');
+
+    container.innerHTML = `
+      <div class="card p-5 space-y-4">
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <div class="eyebrow mb-1">Master Data Hygiene &middot; Format Normalizer &middot; Operational Watchdog</div>
+            <h2 class="font-display font-extrabold text-[17px] text-ink">Hygiene &amp; Normalisasi Database Menyeluruh</h2>
+            <p class="text-[11.5px] text-slate-500 mt-0.5">Membersihkan placeholder non-standar, memecah format IP+VLAN campuran, menormalisasi bundling 1-site &amp; ejaan IPAM, serta menandai kontrak kedaluwarsa, selisih bandwidth, dan billing Rp 0 ke Data Quality Queue.</p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2 shrink-0">
+            <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadDataHygienePanel()">
+              ${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Audit Ulang</span>
+            </button>
+            ${canEdit ? `<button type="button" id="btnRunHygieneFix" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="runDataHygieneFixAction(${sum.totalAutoFixable || 0})">
+              ${uiIcon('sparkles', 'ui-ico-xs')}<span>Jalankan Normalisasi Hygiene (${sum.totalAutoFixable || 0})</span>
+            </button>
+            <button type="button" id="btnRunComprehensiveFix" class="btn-primary !py-1.5 !text-[11.5px]" onclick="runComprehensiveDataFixAction()">
+              ${uiIcon('shield-check', 'ui-ico-xs')}<span>Perbaikan Menyeluruh (3 Tahap)</span>
+            </button>` : ''}
+          </div>
+        </div>
+        <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Auto-Fix Siap</div><div class="font-display text-xl font-extrabold ${sum.totalAutoFixable ? 'text-brand' : 'text-emerald-700'} mt-1">${sum.totalAutoFixable || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">IP+VLAN Campur</div><div class="font-display text-xl font-extrabold ${sum.mixedIpVlanRecords ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.mixedIpVlanRecords || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Placeholder</div><div class="font-display text-xl font-extrabold ${sum.placeholderRecords ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.placeholderRecords || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Kontrak Lewat</div><div class="font-display text-xl font-extrabold ${sum.expiredActiveContracts ? 'text-rose-600' : 'text-emerald-700'} mt-1">${sum.expiredActiveContracts || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Selisih BW</div><div class="font-display text-xl font-extrabold ${sum.bandwidthDiscrepancies ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.bandwidthDiscrepancies || 0}</div></div>
+          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Aktif Rp 0</div><div class="font-display text-xl font-extrabold ${sum.zeroPriceActiveRecords ? 'text-amber-600' : 'text-emerald-700'} mt-1">${sum.zeroPriceActiveRecords || 0}</div></div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[11px] text-slate-600 bg-slate-50/70 rounded-xl p-3 border border-slate-200/70">
+          <div>Pelanggan tanpa Datek inti: <b class="font-mono text-ink">${(sum.customersWithoutCoreTech || 0).toLocaleString('id-ID')}</b></div>
+          <div>IPAM belum memiliki VLAN: <b class="font-mono text-ink">${(sum.ipamMissingVlanCount || 0).toLocaleString('id-ID')}</b></div>
+          <div>Subnet IPAM tanpa Gateway: <b class="font-mono text-ink">${(sum.ipamMissingGatewaySubnets || 0).toLocaleString('id-ID')}</b></div>
+        </div>
+      </div>
+      ${autoFixSections || `<div class="card p-6 text-center text-[12px] text-emerald-700 flex items-center justify-center gap-2">${uiIcon('shield-check', 'ui-ico-md')}<span>Seluruh item auto-hygiene (placeholder, IP/VLAN campuran, bundling 1-site, ejaan IPAM) sudah bersih.</span></div>`}
+      ${opSections}`;
+  } catch (err) {
+    container.innerHTML = `<div class="card p-5 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function runDataHygieneFixAction(autoCount) {
+  const ok = await showConfirm({
+    title: `Jalankan Normalisasi Hygiene (${autoCount} item otomatis)?`,
+    message: 'Sistem akan membersihkan placeholder non-standar, memecah format IP+VLAN campuran, mereset status Done semu, mengkonsolidasikan bundling 1-site, menstandarisasi ejaan/VLAN IPAM, dan menyinkronkan antrean isu operasional ke Data Quality.',
+    confirmText: 'Eksekusi Normalisasi'
+  });
+  if (!ok) return;
+  const btn = document.querySelector('#btnRunHygieneFix');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiCall('apiRunDataHygieneFix', {});
+    showToast(res.message);
+    await loadDataHygienePanel();
+    loadQuality();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function runComprehensiveDataFixAction() {
+  const ok = await showConfirm({
+    title: 'Jalankan Paket Perbaikan Menyeluruh (3 Tahap)?',
+    message: 'Tahap 1: Konsolidasi duplikat CUSTOMER_ID & pisahkan Split Payment dari Multi-Site Bundling. Tahap 2: Kosongkan field teknis High Confidence yang tidak sesuai identitas ERP. Tahap 3: Jalankan seluruh normalisasi Hygiene, standarisasi IPAM, sinkronisasi Data Issues & validasi ulang.',
+    confirmText: 'Jalankan 3 Tahap'
+  });
+  if (!ok) return;
+  const btn = document.querySelector('#btnRunComprehensiveFix');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiCall('apiRunComprehensiveDataFix', {});
+    showToast(res.message);
+    await loadDataHygienePanel();
+    loadCustomers();
+    loadDashboard();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function openTechnicalMismatchAudit() {
@@ -5560,7 +5782,9 @@ async function loadQuality() {
         ? loadCustomerDuplicatesPanel()
         : tab === 'tech_mismatch'
           ? loadTechnicalMismatchPanel()
-          : loadQualityIssues();
+          : tab === 'hygiene'
+            ? loadDataHygienePanel()
+            : loadQualityIssues();
     const [dash] = await Promise.all([apiCall('apiGetDashboardData'), tabLoader]);
     const s = dash.summary || {};
     document.getElementById('dqComplete').textContent = s.complete ?? 0;
@@ -5572,6 +5796,16 @@ async function loadQuality() {
       apiCall('apiAuditTechnicalMismatches', {}).then(res => {
         const badge = document.getElementById('dqTechMismatchBadge');
         const cnt = (res && res.summary) ? (res.summary.highConfidence || res.summary.totalMismatched || 0) : 0;
+        if (badge) {
+          badge.textContent = String(cnt);
+          badge.classList.toggle('hidden', !(cnt > 0));
+        }
+      }).catch(() => {});
+    }
+    if (tab !== 'hygiene') {
+      apiCall('apiAuditDataHygiene', {}).then(res => {
+        const badge = document.getElementById('dqHygieneBadge');
+        const cnt = (res && res.summary) ? ((res.summary.totalAutoFixable || 0) + (res.summary.totalOperationalAlerts || 0)) : 0;
         if (badge) {
           badge.textContent = String(cnt);
           badge.classList.toggle('hidden', !(cnt > 0));

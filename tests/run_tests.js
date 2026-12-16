@@ -4641,6 +4641,175 @@ function runTests() {
   assert.strictEqual(guardedMaster.extendedFields.NAMA_BY_TEKNIS || '', '', 'Dedup merge guard must block copying foreign NAMA_BY_TEKNIS');
   assert.strictEqual(guardedMaster.customer.SN_ONU || '', '', 'Dedup merge guard must block copying foreign SN_ONU');
 
+  // =========================================================================
+  // 31. Master Data Hygiene, Auto-Normalizer & 3-Stage Comprehensive Fix
+  // =========================================================================
+  console.log('Stage 31: Master Data Hygiene, Format Normalizer, IPAM Enrichment & 3-Stage Comprehensive Fix...');
+  const hygBox = createGasSandbox();
+  const hygAuth = bootstrapSuperAdminForTest(hygBox);
+  const hygTok = hygAuth.sessionToken;
+
+  // Customer A: has placeholder "none"/"-", mixed "vid 960, 198.51.100.133, 198.51.100.134", expired contract, bandwidth mismatch, misplaced SITE_ID="Compliment"
+  hygBox.appendObject_('MASTER_PELANGGAN', {
+    CUSTOMER_ID: 'CUS-8101',
+    CUSTOMER_TYPE: 'Enterprise',
+    CUSTOMER_NAME: 'PT Contoh Jaringan Nusantara',
+    COMPANY_NAME: 'PT Contoh Jaringan Nusantara',
+    CUSTOMER_STATUS: 'Active',
+    CONTACT_PERSON: 'PIC Hygiene',
+    PHONE: '081200008101',
+    EMAIL: 'hyg@example.test',
+    ADDRESS: 'Jl Contoh No 1 Bandung',
+    CITY: 'Bandung',
+    BRANCH: 'Bandung',
+    SERVICE_TYPE: 'Enterprise',
+    BANDWIDTH: '50 Mbps',
+    ID_PELANGGAN: 'ID-DEMO-8101',
+    IP_ADDRESS: 'vid 960, 198.51.100.133, 198.51.100.134',
+    SN_ONU: 'DEMOONU8101AA',
+    MRR_AFTER_TAX: 'Rp 2.000.000',
+    SOURCE_SHEET: 'CIFO',
+    COMPLETENESS_STATUS: 'Complete',
+    EXTENDED_FIELDS_JSON: JSON.stringify({
+      ID_PELANGGAN: 'ID-DEMO-8101',
+      PERUSAHAAN: 'PT Contoh Jaringan Nusantara',
+      CABANG: 'Bandung',
+      SITE_ID: 'Compliment',
+      BANDWIDTH: '50 Mbps',
+      LAYANAN_BY_TEKNIS: 'UP-100M',
+      IP_ADDRESS: 'vid 960, 198.51.100.133, 198.51.100.134',
+      IP_ADDRESS_TAMBAHAN: 'none',
+      SN_ONU: 'DEMOONU8101AA',
+      DETAIL_PERANGKAT: '-',
+      TANGGAL_KELUAR: '2025-01-15'
+    }),
+    CREATED_AT: new Date(),
+    CREATED_BY: 'SEED',
+    IS_DELETED: false
+  });
+
+  // Customer B: stale PENYESUAIAN_JARINGAN_BILLING="Done" with NO tech data + zero price active + single-site bundling row
+  hygBox.appendObject_('MASTER_PELANGGAN', {
+    CUSTOMER_ID: 'CUS-8102',
+    CUSTOMER_TYPE: 'Corporate',
+    CUSTOMER_NAME: 'PT Satu Lokasi Sentosa',
+    COMPANY_NAME: 'PT Satu Lokasi Sentosa',
+    CUSTOMER_STATUS: 'Active',
+    CONTACT_PERSON: 'PIC Satu',
+    PHONE: '081200008102',
+    ADDRESS: '',
+    CITY: 'Bandung',
+    BRANCH: 'Bandung',
+    SERVICE_TYPE: 'Corporate',
+    BANDWIDTH: '30 Mbps',
+    ID_PELANGGAN: 'ID-DEMO-8102',
+    MRR_AFTER_TAX: '',
+    SOURCE_SHEET: 'CIFO',
+    COMPLETENESS_STATUS: 'Incomplete',
+    EXTENDED_FIELDS_JSON: JSON.stringify({
+      ID_PELANGGAN: 'ID-DEMO-8102',
+      PERUSAHAAN: 'PT Satu Lokasi Sentosa',
+      CABANG: 'Bandung',
+      PENYESUAIAN_JARINGAN_BILLING: 'Done',
+      SN_ONU: 'N/A'
+    }),
+    CREATED_AT: new Date(),
+    CREATED_BY: 'SEED',
+    IS_DELETED: false
+  });
+  hygBox.apiSaveCustomerSite(hygTok, {
+    customerId: 'CUS-8102', siteName: 'Kantor Tunggal', noFb: 'FB/8102', bandwidth: '30 Mbps',
+    serviceName: 'Corporate 30 Mbps', installAddress: 'Jl Tunggal No 8 Bandung', siteStatus: 'Active', priceExcPpn: ''
+  });
+
+  // Customer C: genuine Multi-Site Bundling (2 sites) -> MUST NOT be touched by single-site consolidation!
+  hygBox.appendObject_('MASTER_PELANGGAN', {
+    CUSTOMER_ID: 'CUS-8103',
+    CUSTOMER_TYPE: 'Enterprise',
+    CUSTOMER_NAME: 'PT Dua Cabang Mandiri',
+    COMPANY_NAME: 'PT Dua Cabang Mandiri',
+    CUSTOMER_STATUS: 'Active',
+    PHONE: '081200008103',
+    CITY: 'Bandung',
+    ID_PELANGGAN: 'ID-DEMO-8103',
+    MRR_AFTER_TAX: 'Rp 4.000.000',
+    SOURCE_SHEET: 'CIFO',
+    EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-DEMO-8103', PERUSAHAAN: 'PT Dua Cabang Mandiri' }),
+    CREATED_AT: new Date(),
+    CREATED_BY: 'SEED',
+    IS_DELETED: false
+  });
+  hygBox.apiSaveCustomerSite(hygTok, { customerId: 'CUS-8103', siteName: 'Cabang Utara', siteStatus: 'Active', priceExcPpn: 'Rp 2.000.000' });
+  hygBox.apiSaveCustomerSite(hygTok, { customerId: 'CUS-8103', siteName: 'Cabang Selatan', siteStatus: 'Active', priceExcPpn: 'Rp 2.000.000' });
+
+  // IPAM entry with 1-char typo client name ("PT Contih Jaringan Nusantara") & missing VLAN for 198.51.100.133
+  hygBox.apiSaveIpamSubnet(hygTok, { cidr: '198.51.100.0/24', ownerEntity: 'CIFO', regionCode: 'BDG', role: 'Customer', status: 'Active' });
+  const ipSaveHyg = hygBox.apiSaveIpamAddress(hygTok, {
+    ipAddress: '198.51.100.133',
+    rawClientName: 'PT Contih Jaringan Nusantara',
+    status: 'Active',
+    assignmentType: 'Customer Static'
+  });
+  assert.strictEqual(ipSaveHyg.success, true);
+
+  // Audit before fix
+  const hygAuditBefore = hygBox.apiAuditDataHygiene(hygTok, {});
+  assert.ok(hygAuditBefore.summary.placeholderRecords >= 2, 'Must detect placeholder records');
+  assert.strictEqual(hygAuditBefore.summary.mixedIpVlanRecords, 1, 'Must detect mixed vid + IP record');
+  assert.strictEqual(hygAuditBefore.summary.staleAdjustmentDone, 1, 'Must detect stale Done adjustment with blank datek');
+  assert.strictEqual(hygAuditBefore.summary.misplacedSiteIdLabels, 1, 'Must detect SITE_ID="Compliment"');
+  assert.strictEqual(hygAuditBefore.summary.singleSiteBundlingRecords, 1, 'Must detect 1-site bundling record (CUS-8102 only, NOT CUS-8103)');
+  assert.strictEqual(hygAuditBefore.summary.ipamNameAutoMatchCandidates, 1, 'Must detect 1-char typo match in IPAM');
+  assert.strictEqual(hygAuditBefore.summary.ipamVlanDcEnrichCandidates, 1, 'Must detect VLAN 960 enrichment for IPAM address');
+  assert.strictEqual(hygAuditBefore.summary.expiredActiveContracts, 1, 'Must detect expired active contract on CUS-8101');
+  assert.strictEqual(hygAuditBefore.summary.bandwidthDiscrepancies, 1, 'Must detect bandwidth mismatch 50 Mbps vs UP-100M');
+  assert.ok(hygAuditBefore.summary.zeroPriceActiveRecords >= 1, 'Must detect active customer with zero price (CUS-8102)');
+
+  // Execute 3-Stage Comprehensive Fix
+  const compFixRes = hygBox.apiRunComprehensiveDataFix(hygTok, {});
+  assert.strictEqual(compFixRes.success, true);
+  assert.strictEqual(compFixRes.hygiene.remainingAutoFixable, 0, 'All auto-fixable hygiene anomalies must drop to 0');
+
+  // Verify CUS-8101 fixes
+  const det8101 = hygBox.apiGetCustomerDetail(hygTok, 'CUS-8101');
+  assert.strictEqual(det8101.customer.IP_ADDRESS, '198.51.100.133', 'Primary IP must be cleanly extracted');
+  assert.strictEqual(det8101.extendedFields.IP_ADDRESS, '198.51.100.133');
+  assert.strictEqual(det8101.extendedFields.IP_ADDRESS_TAMBAHAN, '198.51.100.134', 'Secondary IP moved & "none" cleared');
+  assert.strictEqual(det8101.extendedFields.VLAN_ID_TEKNIS, '960', 'VLAN 960 extracted cleanly');
+  assert.strictEqual(det8101.extendedFields.DETAIL_PERANGKAT || '', '', 'Placeholder "-" must be cleared');
+  assert.strictEqual(det8101.extendedFields.SITE_ID || '', '', 'Misplaced SITE_ID="Compliment" must be cleared');
+  assert.strictEqual(det8101.extendedFields.COMPLIMENT, true, 'COMPLIMENT flag preserved as true');
+  assert.ok(det8101.issues.some(i => i.FIELD_NAME === 'CONTRACT_EXPIRED' && i.ISSUE_STATUS === 'Open'), 'Expired active contract must open DATA_ISSUES');
+  assert.ok(det8101.issues.some(i => i.FIELD_NAME === 'BANDWIDTH_MISMATCH' && i.ISSUE_STATUS === 'Open'), 'Bandwidth mismatch must open DATA_ISSUES');
+
+  // Verify CUS-8102 fixes (stale Done reset, N/A cleared, 1-site consolidated to Master, zero-price issue opened)
+  const det8102 = hygBox.apiGetCustomerDetail(hygTok, 'CUS-8102');
+  assert.strictEqual(det8102.extendedFields.PENYESUAIAN_JARINGAN_BILLING || '', '', 'Stale Done must be reset');
+  assert.strictEqual(det8102.extendedFields.SN_ONU || '', '', 'Placeholder N/A must be cleared');
+  assert.strictEqual(det8102.sites.length, 0, 'Single-site row must be consolidated out of Multi-Site Bundling');
+  assert.strictEqual(det8102.customer.ADDRESS, 'Jl Tunggal No 8 Bandung', 'Address backfilled from consolidated 1-site row');
+  assert.ok(det8102.issues.some(i => i.FIELD_NAME === 'ZERO_PRICE_ACTIVE' && i.ISSUE_STATUS === 'Open'), 'Zero price active must open DATA_ISSUES');
+
+  // Verify CUS-8103 genuine multi-site bundling untouched!
+  const det8103 = hygBox.apiGetCustomerDetail(hygTok, 'CUS-8103');
+  assert.strictEqual(det8103.sites.length, 2, 'Genuine 2-site customer must stay intact in Multi-Site Bundling');
+
+  // Verify IPAM typo auto-matched to CUS-8101 AND enriched with VLAN 960!
+  const ipamAfter = hygBox.apiGetIpamOverview(hygTok, {});
+  const addr133 = (ipamAfter.addresses || []).find(a => a.IP_ADDRESS === '198.51.100.133');
+  assert.ok(addr133, 'IPAM address 198.51.100.133 must exist');
+  assert.strictEqual(addr133.CUSTOMER_ID, 'CUS-8101', '1-char typo must auto-match to CUS-8101');
+  assert.strictEqual(String(addr133.VLAN_ID), '960', 'VLAN 960 extracted from CIS must enrich IPAM');
+
+  // Verify Bundling CSV parser auto-normalizes mixed IP & placeholders on ingest
+  const parsedBndRows = hygBox.parseBundlingRowsFromCsvText_(
+    'PERUSAHAAN,SITE,SN ONU,IP ADDRESS,IP ADDRESS TAMBAHAN\nPT Parser Demo,Site A,none,"vid 3010, 203.0.113.10, 203.0.113.11",-',
+    'TAB-DEMO', 'CIFO'
+  );
+  assert.strictEqual(parsedBndRows[0].snOnu, '');
+  assert.strictEqual(parsedBndRows[0].ipAddress, '203.0.113.10');
+  assert.strictEqual(parsedBndRows[0].additionalIp, '203.0.113.11');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

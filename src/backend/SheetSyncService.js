@@ -179,7 +179,9 @@ function formatCellValueForSync_(val, type) {
   if (typeof val === "number") {
     return String(val);
   }
-  return clean_(val);
+  var txtVal = clean_(val);
+  if (typeof isHygienePlaceholder_ === "function" && isHygienePlaceholder_(txtVal)) return "";
+  return txtVal;
 }
 
 function isMeaningfulSourceRow_(extMap, mapInfo) {
@@ -316,6 +318,30 @@ function parseSourceRowToMasterData_(sheetName, mapInfo, rowVals, rowNum) {
   });
 
   if (!isMeaningfulSourceRow_(extMap, mapInfo)) return null;
+
+  // Normalisasi higienis otomatis saat impor dari sheet sumber:
+  // - Pecah format campuran "vid XXX, <IP>" -> IP bersih + VLAN_ID_TEKNIS
+  // - Bersihkan label non-ID pada SITE_ID (mis. "Compliment")
+  if (typeof parseMixedIpVlanValue_ === "function" && clean_(extMap.IP_ADDRESS)) {
+    var parsedIpSync = parseMixedIpVlanValue_(extMap.IP_ADDRESS);
+    if (parsedIpSync.needsFix) {
+      if (parsedIpSync.primaryIp) extMap.IP_ADDRESS = parsedIpSync.primaryIp;
+      else delete extMap.IP_ADDRESS;
+      if (parsedIpSync.extraIps.length > 0 && typeof mergeCsvTokenStrings_ === "function") {
+        extMap.IP_ADDRESS_TAMBAHAN = mergeCsvTokenStrings_(extMap.IP_ADDRESS_TAMBAHAN, parsedIpSync.extraIps);
+      }
+      if (parsedIpSync.vlans.length > 0 && typeof mergeCsvTokenStrings_ === "function") {
+        extMap.VLAN_ID_TEKNIS = mergeCsvTokenStrings_(extMap.VLAN_ID_TEKNIS, parsedIpSync.vlans);
+      }
+    }
+  }
+  if (typeof HYGIENE_MISPLACED_SITE_ID_LABELS !== "undefined" && clean_(extMap.SITE_ID)) {
+    var sKind = HYGIENE_MISPLACED_SITE_ID_LABELS[clean_(extMap.SITE_ID).toUpperCase()];
+    if (sKind) {
+      if (sKind === "COMPLIMENT") extMap.COMPLIMENT = true;
+      delete extMap.SITE_ID;
+    }
+  }
 
   var sourceKey = buildSourceKeyFromExt_(extMap, rowNum);
   var base = {

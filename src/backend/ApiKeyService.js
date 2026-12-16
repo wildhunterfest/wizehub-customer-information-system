@@ -1011,6 +1011,10 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
         ? auditTechnicalIdentityMismatchesInternal_({})
         : { summary: { highConfidence: 0, mediumConfidence: 0, totalMismatched: 0, mismatchedSiteRows: 0 }, items: [] };
       var techSum = techAuditQ.summary || {};
+      var hygieneQ = typeof auditDataHygieneInternal_ === "function"
+        ? auditDataHygieneInternal_({})
+        : { summary: { totalAutoFixable: 0, totalOperationalAlerts: 0, expiredActiveContracts: 0, bandwidthDiscrepancies: 0, zeroPriceActiveRecords: 0 } };
+      var hSum = hygieneQ.summary || {};
       metrics = {
         openTotal: openIssues.length,
         highSeverity: highCnt,
@@ -1019,11 +1023,23 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
         technicalMismatchHigh: techSum.highConfidence || 0,
         technicalMismatchMedium: techSum.mediumConfidence || 0,
         technicalMismatchTotal: techSum.totalMismatched || 0,
-        technicalMismatchSites: techSum.mismatchedSiteRows || 0
+        technicalMismatchSites: techSum.mismatchedSiteRows || 0,
+        hygieneAutoFixable: hSum.totalAutoFixable || 0,
+        expiredActiveContracts: hSum.expiredActiveContracts || 0,
+        bandwidthDiscrepancies: hSum.bandwidthDiscrepancies || 0,
+        zeroPriceActiveRecords: hSum.zeroPriceActiveRecords || 0
       };
       if ((techSum.highConfidence || 0) > 0) {
         status = "WARN";
         alerts.push(techSum.highConfidence + " pelanggan memiliki field Layanan & Teknis tidak sesuai Identitas ERP (High Confidence) — audit & kosongkan via Data Quality.");
+      }
+      if ((hSum.totalAutoFixable || 0) > 0) {
+        status = "WARN";
+        alerts.push(hSum.totalAutoFixable + " anomali format/hygiene dapat dinormalisasi otomatis di Data Quality -> Hygiene & Normalisasi.");
+      }
+      if ((hSum.expiredActiveContracts || 0) > 0) {
+        status = "WARN";
+        alerts.push(hSum.expiredActiveContracts + " kontrak aktif telah melewati Tanggal Keluar — verifikasi perpanjangan atau churn.");
       }
       if (highCnt > 0) {
         status = "WARN";
@@ -1035,7 +1051,8 @@ function runSectionCheckItem_(sessionToken, sectionDef, opts) {
       if (includeData) {
         data = {
           openIssues: openIssues.slice(0, limit),
-          technicalMismatches: (techAuditQ.items || []).slice(0, limit)
+          technicalMismatches: (techAuditQ.items || []).slice(0, limit),
+          hygieneSummary: hSum
         };
       }
 
