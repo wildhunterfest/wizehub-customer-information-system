@@ -1423,6 +1423,59 @@ async function run() {
             assert.strictEqual(badgeRpc.status, 200);
             const badgeObj = JSON.parse(badgeRpc.body).result;
             assert.ok(typeof badgeObj.duplicates === 'number' && typeof badgeObj.techMismatch === 'number' && typeof badgeObj.infraClassify === 'number' && typeof badgeObj.hygiene === 'number');
+
+            console.log('16. Testing Global Search, Network Topology Map & Capacity Planning REST API v1 (RBAC & Sanitization)...');
+            // 1) Unauthenticated guard (401)
+            const unauthSearch = await httpRequest(`${baseUrl}/api/v1/search?q=Hospitality`, 'GET');
+            assert.strictEqual(unauthSearch.status, 401);
+
+            // 2) Global search with fullKeyHdr (allowMgmtIp = false -> must mask Mgmt IP)
+            const searchCustRes = await httpRequest(`${baseUrl}/api/v1/search?q=Hospitality`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(searchCustRes.status, 200);
+            const searchCustJson = JSON.parse(searchCustRes.body).result;
+            assert.ok(searchCustJson.items.some(it => it.type === 'customer' && it.id === 'CUS-9404'), 'Global search REST must match customer');
+
+            const searchPortRes = await httpRequest(`${baseUrl}/api/v1/search?q=100GE0/0/99`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(searchPortRes.status, 200);
+            const searchPortJson = JSON.parse(searchPortRes.body).result;
+            assert.ok(searchPortJson.items.some(it => it.type === 'port' && it.title.includes('100GE0/0/99')), 'Global search REST must match switch port');
+
+            // Search Mgmt IP of SW-UDP-REAL-01 with non-mgmt key must NOT leak IP or return match solely via hidden Mgmt IP
+            const swUdpObj = (runtime2.sandbox.readObjects_(runtime2.sandbox.DB.SWITCH) || []).find(s => s.HOSTNAME === 'SW-UDP-REAL-01');
+            if (swUdpObj && swUdpObj.MANAGEMENT_IP) {
+              const searchHiddenMgmt = await httpRequest(`${baseUrl}/api/v1/search?q=${encodeURIComponent(swUdpObj.MANAGEMENT_IP)}`, 'GET', null, fullKeyHdr);
+              assert.strictEqual(searchHiddenMgmt.status, 200);
+              const hiddenItems = JSON.parse(searchHiddenMgmt.body).result.items || [];
+              assert.ok(!hiddenItems.some(it => it.type === 'switch' && it.id === swUdpObj.SWITCH_ID), 'Search by switch Mgmt IP without allowMgmtIp must not reveal switch');
+            }
+            const searchSwByName = await httpRequest(`${baseUrl}/api/v1/search?q=SW-UDP-REAL-01`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(searchSwByName.status, 200);
+            const swNameItem = (JSON.parse(searchSwByName.body).result.items || []).find(it => it.type === 'switch');
+            assert.ok(swNameItem && !swNameItem.subtitle.includes('198.51.100.'), 'Switch subtitle must redact raw Mgmt IP when allowMgmtIp=false');
+
+            // Limited key (customers:read only) gets customer results only, never ports/switches/ipam, and 403 on topology/capacity
+            const limSearchRes = await httpRequest(`${baseUrl}/api/v1/search?q=100GE0/0/99`, 'GET', null, limHdr);
+            assert.strictEqual(limSearchRes.status, 200);
+            assert.strictEqual(JSON.parse(limSearchRes.body).result.items.filter(it => it.category === 'ports' || it.category === 'switches').length, 0);
+
+            const limTopo403 = await httpRequest(`${baseUrl}/api/v1/topology`, 'GET', null, limHdr);
+            assert.strictEqual(limTopo403.status, 403, '/api/v1/topology without interconnections:read must return 403');
+            const limCap403 = await httpRequest(`${baseUrl}/api/v1/capacity`, 'GET', null, limHdr);
+            assert.strictEqual(limCap403.status, 403, '/api/v1/capacity without reports:read must return 403');
+
+            // 3) Network Topology Map REST API + Mgmt IP redaction
+            const topoApiRes = await httpRequest(`${baseUrl}/api/v1/topology`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(topoApiRes.status, 200);
+            const topoJson = JSON.parse(topoApiRes.body).result;
+            assert.ok(topoJson.summary && topoJson.summary.totalSwitches >= 1 && Array.isArray(topoJson.nodes) && Array.isArray(topoJson.links));
+            assert.ok(topoJson.nodes.every(n => !n.managementIp || n.managementIp === 'Restricted'), 'Topology REST must mask switch managementIp when allowMgmtIp=false');
+            assert.ok(topoJson.links.some(l => l.category === 'IXP_PEERING'), 'Topology REST must auto-detect seeded APJII IXP peering port');
+
+            // 4) Capacity Planning REST API
+            const capApiRes = await httpRequest(`${baseUrl}/api/v1/capacity`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(capApiRes.status, 200);
+            const capJson = JSON.parse(capApiRes.body).result;
+            assert.ok(capJson.summary && Array.isArray(capJson.alerts) && Array.isArray(capJson.switchCapacity) && Array.isArray(capJson.linkCapacity) && Array.isArray(capJson.ipamCapacity) && Array.isArray(capJson.ipamEntitySummary));
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
