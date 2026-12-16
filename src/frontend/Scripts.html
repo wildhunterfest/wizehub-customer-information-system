@@ -3542,7 +3542,8 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
     if (pm.lldpNeighbor) tooltipParts.push(`LLDP/CDP Neighbor: ${pm.lldpNeighbor}`);
     if (Number(pm.macCount) > 0) tooltipParts.push(`MAC Aktif: ${pm.macCount}`);
   }
-  if (p.NOTES) tooltipParts.push(p.NOTES);
+  const cleanedPortNotes = String(p.NOTES || '').replace(/\s*·?\s*\[INFRA:\s*[A-Z_]+\]/gi, '').trim();
+  if (cleanedPortNotes) tooltipParts.push(cleanedPortNotes);
 
   const canManage = !!state.permissions['master:manage'];
   const canConnect = !!state.permissions['interconnection:manage'] && !isDown && !isUplink;
@@ -3552,7 +3553,10 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
       portId: p.PORT_ID,
       switchId: p.SWITCH_ID,
       portName: p.PORT_NAME,
+      isSnmpLive,
       lines: tooltipParts.slice(),
+      inBps: pm && pm.inBps !== undefined && pm.inBps !== null ? Number(pm.inBps) : null,
+      outBps: pm && pm.outBps !== undefined && pm.outBps !== null ? Number(pm.outBps) : null,
       canManage,
       canConnect
     };
@@ -3623,7 +3627,121 @@ function positionPortPreviewPopover() {
   pop.style.top = Math.round(top) + 'px';
 }
 
+function formatLivePortBps(v) {
+  const n = Number(v || 0);
+  if (!isFinite(n) || n <= 0) return '0 bps';
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + ' Gbps';
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + ' Mbps';
+  if (n >= 1e3) return Math.round(n / 1e3) + ' Kbps';
+  return Math.round(n) + ' bps';
+}
+
+function stopPortPreviewLivePolling() {
+  state.portPreviewLiveSeq = (state.portPreviewLiveSeq || 0) + 1;
+  if (state.portPreviewLiveTimer) {
+    clearTimeout(state.portPreviewLiveTimer);
+    state.portPreviewLiveTimer = null;
+  }
+}
+
+function renderPortPreviewTrafficInnerHtml(inBps, outBps) {
+  return `<span>Traffic:</span> <span class="port-preview-rx">↓ ${escapeHtml(formatLivePortBps(inBps))}</span> <span>·</span> <span class="port-preview-tx">↑ ${escapeHtml(formatLivePortBps(outBps))}</span>`;
+}
+
+function startPortPreviewLivePolling(switchId, portId) {
+  stopPortPreviewLivePolling();
+  if (!switchId || !portId) return;
+  const seq = state.portPreviewLiveSeq;
+  let consecutiveErrs = 0;
+
+  const setLiveBadge = (mode, text) => {
+    const pop = document.getElementById('portPreviewPopover');
+    const el = pop ? pop.querySelector('[data-live-badge="1"]') : null;
+    if (!el) return;
+    if (!text) {
+      el.innerHTML = '';
+      return;
+    }
+    const cls = mode === 'live' ? '' : (mode === 'retry' ? ' is-retry' : ' is-connecting');
+    el.innerHTML = `<span class="port-preview-live-pill${cls}"><span class="port-preview-live-dot"></span><span>${escapeHtml(text)}</span></span>`;
+  };
+
+  setLiveBadge('connecting', 'LIVE...');
+
+  const runTick = async () => {
+    if (seq !== state.portPreviewLiveSeq || state.portPreviewPopoverPortId !== portId) return;
+    if (document.hidden) {
+      state.portPreviewLiveTimer = setTimeout(runTick, 2000);
+      return;
+    }
+    try {
+      const res = await apiCall('apiPollPortLiveTraffic', switchId, portId);
+      if (seq !== state.portPreviewLiveSeq || state.portPreviewPopoverPortId !== portId) return;
+      if (!res || res.supported === false) {
+        setLiveBadge('', '');
+        return;
+      }
+      consecutiveErrs = 0;
+      const pop = document.getElementById('portPreviewPopover');
+      if (!pop || pop.classList.contains('hidden')) return;
+
+      const hasRates = res.inBps !== null && res.inBps !== undefined && res.outBps !== null && res.outBps !== undefined;
+      if (hasRates) {
+        const trafficTextLine = `Traffic: ↓ ${formatLivePortBps(res.inBps)} · ↑ ${formatLivePortBps(res.outBps)}`;
+        let tRow = pop.querySelector('[data-live-traffic="1"]');
+        if (!tRow) {
+          const linesWrap = pop.querySelector('.port-preview-lines');
+          if (linesWrap) {
+            tRow = document.createElement('div');
+            tRow.className = 'port-preview-traffic';
+            tRow.setAttribute('data-live-traffic', '1');
+            linesWrap.appendChild(tRow);
+          }
+        }
+        if (tRow) tRow.innerHTML = renderPortPreviewTrafficInnerHtml(res.inBps, res.outBps);
+
+        const cached = state.portPreviewCache && state.portPreviewCache[portId];
+        if (cached && Array.isArray(cached.lines)) {
+          const idx = cached.lines.findIndex(l => /^Traffic:/i.test(l));
+          if (idx >= 0) cached.lines[idx] = trafficTextLine;
+          else cached.lines.push(trafficTextLine);
+          cached.inBps = res.inBps;
+          cached.outBps = res.outBps;
+        }
+      }
+
+      if (res.inErr !== null && res.inErr !== undefined && res.outErr !== null && res.outErr !== undefined) {
+        const totalErr = Number(res.inErr || 0) + Number(res.outErr || 0);
+        const errRow = pop.querySelector('[data-live-err="1"]');
+        if (errRow && totalErr > 0) {
+          errRow.textContent = `CRC / Errors: In ${res.inErr} / Out ${res.outErr}`;
+        }
+      }
+
+      const nowTime = new Date().toLocaleTimeString('id-ID', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      setLiveBadge('live', res.waitingDelta ? `LIVE · mengukur...` : `LIVE · ${nowTime}`);
+      positionPortPreviewPopover();
+
+      if (seq === state.portPreviewLiveSeq && state.portPreviewPopoverPortId === portId) {
+        state.portPreviewLiveTimer = setTimeout(runTick, 2000);
+      }
+    } catch (_err) {
+      if (seq !== state.portPreviewLiveSeq || state.portPreviewPopoverPortId !== portId) return;
+      consecutiveErrs++;
+      if (consecutiveErrs >= 3) {
+        setLiveBadge('', '');
+        return;
+      }
+      setLiveBadge('retry', 'SNMP retry...');
+      state.portPreviewLiveTimer = setTimeout(runTick, 3000);
+    }
+  };
+
+  runTick();
+}
+
 function closePortPreviewPopover() {
+  stopPortPreviewLivePolling();
   const pop = document.getElementById('portPreviewPopover');
   if (pop) {
     pop.classList.add('hidden');
@@ -3676,22 +3794,41 @@ function openPortPreviewPopover(ev, portId) {
   const bodyLines = lines.slice(1);
   const canManage = cached ? !!cached.canManage : !!(state.permissions && state.permissions['master:manage']);
   const canConnect = cached ? !!cached.canConnect : false;
+  const switchId = cached ? cached.switchId : '';
+  const isSnmpLive = cached ? !!cached.isSnmpLive : false;
 
+  let renderedTrafficRow = false;
   const bodyHtml = bodyLines.map(line => {
+    if (/^Traffic:/i.test(line)) {
+      renderedTrafficRow = true;
+      const rxVal = cached && cached.inBps !== null && cached.inBps !== undefined ? cached.inBps : null;
+      const txVal = cached && cached.outBps !== null && cached.outBps !== undefined ? cached.outBps : null;
+      if (rxVal !== null && txVal !== null) {
+        return `<div class="port-preview-traffic" data-live-traffic="1">${renderPortPreviewTrafficInnerHtml(rxVal, txVal)}</div>`;
+      }
+      return `<div class="port-preview-traffic" data-live-traffic="1">${escapeHtml(line)}</div>`;
+    }
+    if (/^CRC \/ Errors:/i.test(line)) {
+      return `<div class="port-preview-line-warn" data-live-err="1">${escapeHtml(line)}</div>`;
+    }
     let cls = '';
     if (line.includes('[KRITIS]') || /Status:\s*Down\b/i.test(line)) cls = ' port-preview-line-crit';
-    else if (line.includes('[LEMAH]') || /^CRC \/ Errors:/i.test(line)) cls = ' port-preview-line-warn';
+    else if (line.includes('[LEMAH]')) cls = ' port-preview-line-warn';
     return `<div class="${cls}">${escapeHtml(line)}</div>`;
   }).join('');
+
+  const extraTrafficRow = (!renderedTrafficRow && isSnmpLive)
+    ? `<div class="port-preview-traffic" data-live-traffic="1">${renderPortPreviewTrafficInnerHtml(0, 0)}</div>`
+    : '';
 
   pop.innerHTML = `
     <div class="port-preview-head">
       <div class="port-preview-title">${escapeHtml(headLine)}</div>
       <button type="button" class="port-preview-close" title="Tutup (Esc)" aria-label="Tutup preview" onclick="closePortPreviewPopover()">×</button>
     </div>
-    <div class="port-preview-lines">${bodyHtml}</div>
+    <div class="port-preview-lines">${bodyHtml}${extraTrafficRow}</div>
     <div class="port-preview-foot">
-      <span>Siap tangkapan layar</span>
+      <span data-live-badge="1"></span>
       <div class="port-preview-actions">
         <button type="button" class="port-preview-act" onclick="copyPortPreviewPopoverText()">Salin</button>
         ${canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
@@ -3702,6 +3839,10 @@ function openPortPreviewPopover(ev, portId) {
   pop.classList.remove('hidden');
   positionPortPreviewPopover();
   bindPortPreviewPopoverGlobalListeners();
+
+  if (switchId && isSnmpLive) {
+    startPortPreviewLivePolling(switchId, portId);
+  }
 }
 
 function copyPortPreviewPopoverText() {

@@ -833,6 +833,40 @@
   }
   .port-preview-line-warn { color: #FCD34D; }
   .port-preview-line-crit { color: #FDA4AF; font-weight: 600; }
+  .port-preview-traffic {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-variant-numeric: tabular-nums;
+  }
+  .port-preview-rx { color: #34D399; font-weight: 600; }
+  .port-preview-tx { color: #38BDF8; font-weight: 600; }
+  .port-preview-live-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: #34D399;
+    font-variant-numeric: tabular-nums;
+  }
+  .port-preview-live-pill.is-connecting { color: #94A3B8; }
+  .port-preview-live-pill.is-retry { color: #FBBF24; }
+  .port-preview-live-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 99px;
+    background: #10B981;
+    display: inline-block;
+    animation: portLivePulse 1.6s ease-in-out infinite;
+  }
+  .port-preview-live-pill.is-connecting .port-preview-live-dot { background: #64748B; }
+  .port-preview-live-pill.is-retry .port-preview-live-dot { background: #F59E0B; }
+  @keyframes portLivePulse {
+    0%, 100% { opacity: 1; transform: scale(1); }
+    50% { opacity: 0.35; transform: scale(0.82); }
+  }
   .port-preview-foot {
     display: flex;
     align-items: center;

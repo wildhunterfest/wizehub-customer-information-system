@@ -2240,6 +2240,7 @@ function runTests() {
   assert.ok(sw5PanelHtml.includes('40G (4×10G)') && sw5PanelHtml.includes('20G (2×10G)'), 'Demo 52-port switch panel must compute aggregate bandwidth for Po1 & Po2');
   assert.ok(sw5PanelHtml.includes('slot-lag-c0') && sw5PanelHtml.includes('Po1') && sw5PanelHtml.includes('Po2'), 'Physical member slots must carry color-coded lag indicator without stretching layout');
   assert.ok(sw5PanelHtml.includes('openPortPreviewPopover(event,'), 'Inventory chassis port slots must open pinned screenshot-ready preview popover on click');
+  assert.strictEqual(scriptBody.includes('Siap tangkapan layar'), false, 'Port preview popover must not show "Siap tangkapan layar" caption');
   assert.strictEqual(sw5PanelHtml.includes('has-lag') || sw5PanelHtml.includes('sw-slot-lag-spacer') || sw5PanelHtml.includes('Rapikan Port'), false, 'Default compact layout must not add stretched has-lag spacers or Rapikan Port button');
 
   // 17g. Verify Ruijie Te0/ & Fo0/ auto-detection (both specific models and generic XXS+YQXS patterns), CLI parsing & VSU stack
