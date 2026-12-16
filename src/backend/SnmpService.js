@@ -1089,6 +1089,14 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       setNumIfProvided("txDbm", item.txDbm, prevM.txDbm);
       setNumIfProvided("opticTempC", item.opticTempC, prevM.opticTempC);
       setNumIfProvided("macCount", item.macCount, prevM.macCount);
+      if (Array.isArray(item.macList)) {
+        m.macList = item.macList.slice(0, 24).map(function(entry) {
+          if (typeof entry === "string") return { mac: clean_(entry), vlan: "" };
+          return { mac: clean_(entry && entry.mac), vlan: clean_(entry && entry.vlan) };
+        }).filter(function(entry) { return entry.mac !== ""; });
+      } else if (payload.polledTier === "fast" && Array.isArray(prevM.macList)) {
+        m.macList = prevM.macList;
+      }
       if (lldpText) m.lldpNeighbor = lldpText;
       else if (payload.polledTier === "fast" && prevM.lldpNeighbor) m.lldpNeighbor = prevM.lldpNeighbor;
       if (clean_(item.lastChangeAt)) m.lastChangeAt = clean_(item.lastChangeAt);
@@ -1783,5 +1791,29 @@ function apiPollPortLiveTraffic(sessionToken, switchId, portId) {
     inErr: (pm && pm.inErr !== undefined && pm.inErr !== null) ? Number(pm.inErr) : null,
     outErr: (pm && pm.outErr !== undefined && pm.outErr !== null) ? Number(pm.outErr) : null,
     sampledAt: new Date().toISOString()
+  };
+}
+
+/**
+ * Ambil daftar MAC address aktif yang terdeteksi pada port switch tertentu.
+ * Pada server Node.js + MySQL standalone, fungsi ini di-intercept oleh
+ * WizeHubRuntime -> SnmpPoller.getPortActiveMacs() untuk mengambil daftar lengkap
+ * dari tabel FDB RAM atau walk SNMP Q-BRIDGE/BRIDGE on-demand.
+ */
+function apiGetPortActiveMacs(sessionToken, switchId, portId) {
+  requireAuth_(sessionToken, "master:view");
+  var swId = clean_(switchId);
+  var pId = clean_(portId);
+  var sw = swId ? findById_(DB.SWITCH, "SWITCH_ID", swId) : null;
+  var tel = sw ? parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, null) : null;
+  var pm = (tel && tel.ports && pId && tel.ports[pId]) ? tel.ports[pId] : null;
+  var macs = (pm && Array.isArray(pm.macList)) ? pm.macList : [];
+  return {
+    success: true,
+    switchId: swId,
+    portId: pId,
+    totalCount: (pm && pm.macCount !== undefined && pm.macCount !== null) ? Number(pm.macCount) : macs.length,
+    macs: macs,
+    source: "telemetry_cache"
   };
 }
