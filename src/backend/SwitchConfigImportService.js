@@ -120,7 +120,13 @@ function normalizeCliPortNumKey_(portName) {
 function classifyCliPortRole_(iface) {
   if (iface.channelGroup) {
     var poDesc = clean_(iface.portChannel && iface.portChannel.description);
-    if (poDesc && /^(?:BACKHAH?UL-|LL-|XCONN-)/i.test(poDesc)) return "Client";
+    if (poDesc && /^(?:BACKHAH?UL-|LL-|XCONN-)/i.test(poDesc)) {
+      var poTail = poDesc.replace(/^(?:BACKHAH?UL-|LL-|XCONN-)/i, "").trim();
+      var poInfra = typeof classifyNetworkPortDescription_ === "function"
+        ? classifyNetworkPortDescription_(poTail, { isFromSwitch: true })
+        : null;
+      if (!poInfra) return "Client";
+    }
     return "Uplink";
   }
   var desc = clean_(iface.description || iface.statusName);
@@ -131,10 +137,27 @@ function classifyCliPortRole_(iface) {
   }
   var infra = (typeof LOCAL_INFRA_OVERRIDES !== "undefined" && LOCAL_INFRA_OVERRIDES) ? LOCAL_INFRA_OVERRIDES : {};
   var clientRe = infra.CLIENT_DESC_REGEX ? new RegExp(infra.CLIENT_DESC_REGEX, "i") : /^(?:BACKHAH?UL-|LL-|XCONN-)/i;
+  if (clientRe.test(desc)) {
+    var strippedClientDesc = desc.replace(/^(?:BACKHAH?UL-|LL-|XCONN-)/i, "").trim();
+    var subInfra = typeof classifyNetworkPortDescription_ === "function"
+      ? classifyNetworkPortDescription_(strippedClientDesc, { isFromSwitch: true })
+      : null;
+    if (subInfra && subInfra.category !== "CLI_ARTIFACT") {
+      iface.infraClass = subInfra;
+      return subInfra.portRole;
+    }
+    return "Client";
+  }
+  if (typeof classifyNetworkPortDescription_ === "function") {
+    var netCls = classifyNetworkPortDescription_(desc, { isFromSwitch: true });
+    if (netCls) {
+      iface.infraClass = netCls;
+      return netCls.portRole;
+    }
+  }
   var uplinkRe = infra.UPLINK_DESC_REGEX
     ? new RegExp(infra.UPLINK_DESC_REGEX, "i")
-    : /^(?:ARISTA|BB-|BACKBONE|UPLINK|CORE-|SW-|HUAWEI-|TO-CORE|TO-RUIJIE|TO-ARISTA|TO-MX|TO-HUAWEI|TO-QFX|TO-HW-|BONDING-|TRUNK-TO-|PEER-|LINK-TO-|PO\d|AG\d|ETH-TRUNK|RO-|UP-)/i;
-  if (clientRe.test(desc)) return "Client";
+    : /^(?:ARISTA|BB-|BACKBONE|UPLINK|DOWNLINK|CORE-|SW-|HUAWEI-|TO-CORE|TO-RUIJIE|TO-ARISTA|TO-MX|TO-HUAWEI|TO-QFX|TO-HW-|BONDING-|TRUNK-TO-|PEER-|LINK-TO-|PO\d|AG\d|ETH-TRUNK|RO-|UP-)/i;
   if (uplinkRe.test(desc)) {
     return "Uplink";
   }
@@ -1863,7 +1886,10 @@ function syncCliConfigToSwitchInternal_(actor, switchId, rawText, options) {
         var poLabel = iface.channelGroup + (iface.portChannel.description ? (" → " + iface.portChannel.description) : "");
         uplinkTarget = iface.description ? (poLabel + " (" + iface.description + ")") : poLabel;
       } else {
-        uplinkTarget = [clean_(iface.description), (trunkSummary ? ("Trunk " + trunkSummary) : "")].filter(Boolean).join(" · ");
+        var baseDescLbl = (iface.infraClass && typeof buildInfraUplinkLabel_ === "function")
+          ? buildInfraUplinkLabel_(iface.infraClass, iface.description)
+          : clean_(iface.description);
+        uplinkTarget = [baseDescLbl, (trunkSummary ? ("Trunk " + trunkSummary) : "")].filter(Boolean).join(" · ");
       }
     }
 
@@ -2082,8 +2108,28 @@ function syncCliConfigToSwitchInternal_(actor, switchId, rawText, options) {
 
     var primaryVlanLookup = iface.vlanId || (/^\d+$/.test(iface.allowedVlans) ? iface.allowedVlans : "");
     var vlanPol = existingSwVlans[String(primaryVlanLookup)] || null;
-    var derivedName = deriveClientNameFromCliPort_(iface.description, vlanPol ? vlanPol.VLAN_NAME : "");
-    if (!derivedName) derivedName = "Client " + sw.HOSTNAME + " " + portObj.PORT_NAME;
+    var vlanNameStr = vlanPol ? vlanPol.VLAN_NAME : "";
+    var derivedName = deriveClientNameFromCliPort_(iface.description, vlanNameStr);
+
+    // HARD GUARD: JANGAN PERNAH membuat pelanggan di MASTER_PELANGGAN untuk port infrastruktur
+    // (IXP/Peering, Upstream/Transit, Content/CDN, Management/OOB, Uplink/Downlink/Backbone) atau artefak CLI (mis. "Exit")!
+    var postDeriveInfra = iface.infraClass || (typeof classifyNetworkPortDescription_ === "function"
+      ? (classifyNetworkPortDescription_(iface.description, { vlanName: vlanNameStr, isFromSwitch: true }) ||
+         classifyNetworkPortDescription_(derivedName, { vlanName: vlanNameStr, isFromSwitch: true }))
+      : null);
+    if (postDeriveInfra) {
+      if (postDeriveInfra.category !== "CLI_ARTIFACT" && portObj) {
+        portObj.PORT_ROLE = "Uplink";
+        portObj.ASSIGNMENT_POLICY = "Trunk";
+        portObj.UPLINK_TARGET = typeof buildInfraUplinkLabel_ === "function"
+          ? buildInfraUplinkLabel_(postDeriveInfra, iface.description || derivedName)
+          : (iface.description || derivedName);
+        portObj.ASSIGNMENT_STATUS = "Uplink Connected";
+        if (portObj._row) dirtyPortsMap[portObj.PORT_ID] = portObj;
+      }
+      return;
+    }
+    if (!derivedName) return; // Jangan cetak placeholder "Client SW-xxx Port" tanpa nama pelanggan nyata!
 
     var cust = findMatchingCustomerId_(derivedName, custPool);
     if (!cust) {

@@ -966,9 +966,15 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       ? normalizeBondingName_(pName)
       : (clean_(item.bondingGroup) ? normalizeBondingName_(item.bondingGroup) : "");
     var hasClientConn = !!(matched && activeConnsByPort[clean_(matched.PORT_ID)] && activeConnsByPort[clean_(matched.PORT_ID)].length > 0);
-    var isLikelyUplink = (!hasClientConn && !!lldpText) ||
-      /uplink|trunk|core|peer|transit|backbone|metro|ptp|\bix\b|to[\s_-]+(?:sw|rtr|core|pop|dc)/i.test(aliasText);
-    var uplinkLabelCandidate = lldpText || aliasText;
+    var snmpInfraCls = typeof classifyNetworkPortDescription_ === "function"
+      ? classifyNetworkPortDescription_(aliasText, { vlanName: vlanHint, isFromSwitch: true })
+      : null;
+    var isInfraUplink = !!(snmpInfraCls && snmpInfraCls.category !== "CLI_ARTIFACT");
+    var isLikelyUplink = (!hasClientConn && !!lldpText) || isInfraUplink ||
+      /uplink|downlink|trunk|core|peer|transit|backbone|metro|ptp|\bix\b|apjii|iix|mgmt|management|oob|content|cdn|to[\s_-]+(?:sw|rtr|core|pop|dc|mx\d)/i.test(aliasText);
+    var uplinkLabelCandidate = lldpText
+      ? ("[LLDP] " + lldpText)
+      : (isInfraUplink && typeof buildInfraUplinkLabel_ === "function" ? buildInfraUplinkLabel_(snmpInfraCls, aliasText) : aliasText);
 
     var resolvedPortObj = null;
     if (matched) {
@@ -1007,8 +1013,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       }
       if (clean_(matched.PORT_ROLE) === "Uplink" && uplinkLabelCandidate) {
         var curUpTarget = clean_(matched.UPLINK_TARGET);
-        if (!curUpTarget || (lldpText && curUpTarget.indexOf("[LLDP]") === 0)) {
-          var nextUpTarget = lldpText ? ("[LLDP] " + lldpText) : aliasText;
+        if (!curUpTarget || (lldpText && curUpTarget.indexOf("[LLDP]") === 0) || (isInfraUplink && curUpTarget.indexOf("[") !== 0)) {
+          var nextUpTarget = uplinkLabelCandidate;
           if (curUpTarget !== nextUpTarget) {
             matched.UPLINK_TARGET = nextUpTarget;
             changed = true;
@@ -1047,7 +1053,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         PORT_NAME: pName,
         PORT_TYPE: rateLabel,
         PORT_ROLE: isLikelyUplink ? "Uplink" : "Client",
-        UPLINK_TARGET: isLikelyUplink ? (lldpText ? ("[LLDP] " + lldpText) : aliasText) : "",
+        UPLINK_TARGET: isLikelyUplink ? uplinkLabelCandidate : "",
         BONDING_GROUP: bondingGrp,
         STATUS: "Active",
         OPERATIONAL_STATUS: oper || "Up",
@@ -1700,7 +1706,10 @@ function apiGetSnmpInventoryAudit(sessionToken, filters) {
       lastChangeAt: m.lastChangeAt || ""
     };
 
-    if (isConnected && !isDown && !p.IS_OCCUPIED && p.PORT_ROLE !== "Uplink") {
+    var portNotesInfra = typeof classifyNetworkPortDescription_ === "function"
+      ? classifyNetworkPortDescription_(clean_(p.UPLINK_TARGET || p.NOTES), { isFromSwitch: true })
+      : null;
+    if (isConnected && !isDown && !p.IS_OCCUPIED && p.PORT_ROLE !== "Uplink" && !portNotesInfra) {
       unbilledPorts.push(baseItem);
     }
     if (isConnected && isDown && p.ACTIVE_COUNT > 0) {

@@ -227,8 +227,16 @@ function enrichPortRow_(p, allocMap) {
   var allocs = allocMap[clean_(p.PORT_ID)] || [];
   var isOccupied = allocs.length > 0 || (role === "Uplink" && uplinkTarget !== "" && !isInactiveOp);
 
+  var infraCls = (role === "Uplink" && typeof classifyNetworkPortDescription_ === "function")
+    ? classifyNetworkPortDescription_(uplinkTarget || clean_(p.NOTES), { isFromSwitch: true })
+    : null;
+  if (infraCls && infraCls.category === "CLI_ARTIFACT") infraCls = null;
+
   copy.PORT_ROLE = role;
-  copy.PORT_ROLE_LABEL = role === "Uplink" ? "Port Uplink" : "Port Arah Client";
+  copy.INFRA_CATEGORY = infraCls ? infraCls.category : (role === "Uplink" ? "UPLINK_DOWNLINK_BACKBONE" : "");
+  copy.INFRA_CATEGORY_LABEL = infraCls ? infraCls.label : (role === "Uplink" ? "Port Uplink" : "Port Arah Client");
+  copy.INFRA_BADGE_CLASS = infraCls ? infraCls.badgeClass : (role === "Uplink" ? "badge-yellow" : "badge-blue");
+  copy.PORT_ROLE_LABEL = copy.INFRA_CATEGORY_LABEL;
   copy.UPLINK_TARGET = uplinkTarget;
   copy.NOTES = clean_(p.NOTES);
   copy.IS_BONDING = isBondingPortRow_(p);
