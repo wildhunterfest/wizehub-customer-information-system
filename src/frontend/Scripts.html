@@ -3647,6 +3647,7 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   const errDeltaVal = pm ? Number(pm.errDelta || 0) : 0;
   const lldpNeighbor = (pm && pm.lldpNeighbor) ? String(pm.lldpNeighbor) : '';
   const macCountVal = pm ? Number(pm.macCount || 0) : 0;
+  const macListVal = (pm && Array.isArray(pm.macList)) ? pm.macList : [];
   const inBpsVal = (pm && pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null;
   const outBpsVal = (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null;
 
@@ -3691,6 +3692,7 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
       errDelta: errDeltaVal,
       lldpNeighbor,
       macCount: macCountVal,
+      macList: macListVal,
       lines: tooltipParts.slice(),
       canManage,
       canConnect
@@ -3944,8 +3946,10 @@ function openPortPreviewPopover(ev, portId) {
   if (cached.lldpNeighbor) {
     telRows.push(`<div class="port-preview-lbl">LLDP</div><div class="port-preview-val port-preview-lldp font-mono text-[10.5px]">${escapeHtml(cached.lldpNeighbor)}</div>`);
   }
+  state.portPreviewMacExpanded = false;
+  state.portPreviewMacLoaded = null;
   if ((cached.macCount || 0) > 0) {
-    telRows.push(`<div class="port-preview-lbl">MAC Aktif</div><div class="port-preview-val">${cached.macCount}</div>`);
+    telRows.push(`<div class="port-preview-lbl">MAC Aktif</div><div class="port-preview-mac-row"><span class="port-preview-val font-semibold">${cached.macCount}</span><button type="button" class="port-preview-vlan-toggle" data-mac-toggle="1" onclick="togglePortPreviewMacExpand()">Show more</button></div><div class="port-preview-mac-drawer hidden" data-mac-drawer="1"></div>`);
   }
   const telHtml = telRows.length ? `<div class="port-preview-telemetry">${telRows.join('')}</div>` : '';
 
@@ -3986,10 +3990,10 @@ function openPortPreviewPopover(ev, portId) {
   pop.innerHTML = `
     <div class="port-preview-head">
       <div class="port-preview-head-left">
-        <span class="port-preview-dots" aria-hidden="true">
-          <span class="port-preview-dot d1"></span>
-          <span class="port-preview-dot d2"></span>
-          <span class="port-preview-dot d3"></span>
+        <span class="port-preview-dots">
+          <button type="button" class="port-preview-dot d1" title="Tutup" aria-label="Tutup" onclick="closePortPreviewPopover()"></button>
+          <span class="port-preview-dot d2" aria-hidden="true"></span>
+          <span class="port-preview-dot d3" aria-hidden="true"></span>
         </span>
         <span class="port-preview-title">${escapeHtml(cached.portName)}</span>
         <span class="port-preview-chip rate">${escapeHtml(cached.portType)}</span>
@@ -4037,6 +4041,73 @@ function togglePortPreviewVlanExpand() {
       : `Show more${meta.hiddenCount ? ` (+${meta.hiddenCount})` : ''}`;
   }
   positionPortPreviewPopover();
+}
+
+async function togglePortPreviewMacExpand() {
+  const pop = document.getElementById('portPreviewPopover');
+  const portId = state.portPreviewPopoverPortId;
+  const cached = portId && state.portPreviewCache && state.portPreviewCache[portId];
+  if (!pop || !cached) return;
+  const drawer = pop.querySelector('[data-mac-drawer="1"]');
+  const btn = pop.querySelector('[data-mac-toggle="1"]');
+  if (!drawer || !btn) return;
+
+  state.portPreviewMacExpanded = !state.portPreviewMacExpanded;
+  if (!state.portPreviewMacExpanded) {
+    drawer.classList.add('hidden');
+    btn.textContent = 'Show more';
+    positionPortPreviewPopover();
+    return;
+  }
+
+  btn.textContent = 'Show less';
+  drawer.classList.remove('hidden');
+
+  const renderMacItems = (macs, totalCount) => {
+    if (!macs || !macs.length) {
+      drawer.innerHTML = '<div class="text-[10.5px] text-slate-400 py-0.5">Daftar MAC belum tersedia dari switch (coba klik ↻ SNMP pada switch).</div>';
+      positionPortPreviewPopover();
+      return;
+    }
+    const rowsHtml = macs.map(item => {
+      const macStr = typeof item === 'string' ? item : String((item && item.mac) || '');
+      const vlanStr = (item && typeof item === 'object' && item.vlan) ? String(item.vlan) : '';
+      return `<div class="port-preview-mac-item"><span>${escapeHtml(macStr)}</span>${vlanStr ? `<span class="port-preview-mac-vlan">VLAN ${escapeHtml(vlanStr)}</span>` : ''}</div>`;
+    }).join('');
+    const extraNote = (totalCount > macs.length)
+      ? `<div class="text-[9.5px] text-slate-400 pt-1">Menampilkan ${macs.length} dari ${totalCount} MAC aktif.</div>`
+      : '';
+    drawer.innerHTML = rowsHtml + extraNote;
+    positionPortPreviewPopover();
+  };
+
+  if (Array.isArray(state.portPreviewMacLoaded)) {
+    renderMacItems(state.portPreviewMacLoaded, cached.macCount || state.portPreviewMacLoaded.length);
+    return;
+  }
+
+  // Tampilkan cepat dari cache telemetri jika sudah lengkap, atau ambil daftar live via SNMP FDB
+  const preCachedMacs = Array.isArray(cached.macList) ? cached.macList : [];
+  if (preCachedMacs.length > 0 && preCachedMacs.length >= (cached.macCount || 0)) {
+    state.portPreviewMacLoaded = preCachedMacs;
+    renderMacItems(preCachedMacs, cached.macCount || preCachedMacs.length);
+    return;
+  }
+
+  drawer.innerHTML = '<div class="text-[10.5px] text-slate-400 py-0.5">Memuat daftar MAC aktif dari switch...</div>';
+  positionPortPreviewPopover();
+
+  try {
+    const res = await apiCall('apiGetPortActiveMacs', cached.switchId, portId);
+    if (state.portPreviewPopoverPortId !== portId || !state.portPreviewMacExpanded) return;
+    const fetched = (res && Array.isArray(res.macs)) ? res.macs : preCachedMacs;
+    state.portPreviewMacLoaded = fetched;
+    cached.macList = fetched;
+    renderMacItems(fetched, (res && res.totalCount) || cached.macCount || fetched.length);
+  } catch (_err) {
+    if (state.portPreviewPopoverPortId !== portId) return;
+    renderMacItems(preCachedMacs, cached.macCount || preCachedMacs.length);
+  }
 }
 
 function copyPortPreviewPopoverText() {
