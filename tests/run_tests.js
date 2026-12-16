@@ -3563,6 +3563,71 @@ function runTests() {
   assert.strictEqual(snmpBox.normalizeSnmpPortToken_('Ten-GigabitEthernet1/0/1'), snmpBox.normalizeSnmpPortToken_('Te1/0/1'), 'H3C hyphenated Ten-GigabitEthernet1/0/1 must normalize identically to Te1/0/1');
 
   const mtPorts = mvInv3.ports.filter(p => p.SWITCH_ID === mtSw.switchId);
+
+  // 25k. Verify RFC 2863 ifOperStatus 6 (notPresent) / 7 (lowerLayerDown) -> Down (NEVER green Up!) + Ghost Alias Deduplication (Ethernet1/x vs Ethernetx)
+  const npSw = snmpBox.apiSaveSwitch(snmpTok, {
+    dcId: 'DC-ALPHA', rackId: snmpRack.rackId, hostname: 'SW-ARISTA-NOTPRESENT',
+    vendor: 'Arista', model: 'DCS-7050S-52-R', managementIp: '198.51.100.209', snmpCommunity: 'np-ro', status: 'Active'
+  });
+  const npCust = snmpBox.apiAddCustomer(snmpTok, {
+    customerName: 'PT Demo Arista Migrate', customerType: 'Local Loop', phone: '081200002299', skipConnectionCheck: true
+  });
+  // Seed legacy duplicate pair (Ethernet1/1..16 with stale Up + "Not Present", plus Ethernet1..16 already created)
+  let ghostPort5Id = '';
+  for (let i = 1; i <= 16; i++) {
+    const gp = snmpBox.apiSavePort(snmpTok, {
+      switchId: npSw.switchId, portName: 'Ethernet1/' + i, portType: '10G SFP+',
+      operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client',
+      notes: i >= 7 ? 'Not Present' : ''
+    });
+    if (i === 5) ghostPort5Id = gp.portId;
+    snmpBox.apiSavePort(snmpTok, {
+      switchId: npSw.switchId, portName: 'Ethernet' + i, portType: '10G SFP+',
+      operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client'
+    });
+  }
+  snmpBox.apiAddInterconnection(snmpTok, {
+    customerId: npCust.customerId, dataCenterId: 'DC-ALPHA', rackId: snmpRack.rackId,
+    switchId: npSw.switchId, portId: ghostPort5Id, vlanMode: 'Access', vlanId: 3921, connectionStatus: 'Active'
+  });
+  const npSnap = [];
+  for (let i = 1; i <= 16; i++) {
+    const rawCode = i <= 5 ? '1' : (i === 6 ? '2' : (i <= 14 ? '6' : '7')); // 5 Up, 1 Down, 8 notPresent, 2 lowerLayerDown
+    npSnap.push({
+      ifIndex: String(i),
+      portName: 'Ethernet' + i,
+      ifType: 6,
+      operStatus: rawCode,
+      rawOperStatus: rawCode,
+      speedMbps: i <= 5 ? 10000 : 0,
+      ifAlias: i >= 7 ? 'Not Present' : ('LINK-' + i)
+    });
+  }
+  const notifsBeforeNp = snmpBox.apiGetNotifications(snmpTok, false).length;
+  const npPoll = snmpBox.apiIngestSnmpPollSnapshot_({
+    switchId: npSw.switchId, sourceIp: '198.51.100.209', community: 'np-ro',
+    sysName: 'SW-ARISTA-NOTPRESENT', sysDescr: 'Arista Networks EOS DCS-7050S-52-R',
+    ports: npSnap, vlans: []
+  }, 'SecretHook42!');
+  assert.strictEqual(npPoll.upCount, 5, 'Exactly 5 ports are Up');
+  assert.strictEqual(npPoll.downCount, 11, 'All 1 Down + 8 notPresent + 2 lowerLayerDown must count as Down (not ignored!)');
+
+  const npInv = snmpBox.apiGetInventoryOverview(snmpTok);
+  const npPorts = npInv.ports.filter(p => p.SWITCH_ID === npSw.switchId && !p.IS_BONDING);
+  assert.strictEqual(npPorts.length, 16, 'All 16 duplicate ghost Ethernet1/x ports must be pruned (32 -> 16)');
+  assert.strictEqual(npPorts.filter(p => p.OPERATIONAL_STATUS === 'Up').length, 5, 'ONLY 5 live Up ports may remain Up');
+  assert.strictEqual(npPorts.filter(p => p.OPERATIONAL_STATUS === 'Down').length, 11, 'All notPresent (6) & lowerLayerDown (7) ports must be Down (empty gray on chassis)');
+  const npPort5 = npPorts.find(p => p.PORT_NAME === 'Ethernet5');
+  assert.strictEqual(npPort5.IS_OCCUPIED, true, 'Active client connection on ghost Ethernet1/5 must seamlessly migrate to live Ethernet5');
+  const npPort10 = npPorts.find(p => p.PORT_NAME === 'Ethernet10');
+  assert.strictEqual(npPort10.NOTES, '', 'Stale "Not Present" placeholder note must be cleared');
+
+  // Verify frontend renders notPresent Ethernet10 as GRAY slot-empty (NOT green slot-up!)
+  const npSwObj = npInv.switches.find(s => s.SWITCH_ID === npSw.switchId);
+  const npPanelHtml = renderPortsPanelFn(npSwObj, npPorts, { mode: 'inventory' });
+  assert.ok(/data-port-state="empty"[^>]*data-port-search="ethernet10\b[^>]*class="sw-slot slot-empty\b/.test(npPanelHtml), 'notPresent Ethernet10 must render as gray slot-empty, NEVER green slot-up');
+  const notifsAfterNp = snmpBox.apiGetNotifications(snmpTok, false).slice(0, Math.max(0, snmpBox.apiGetNotifications(snmpTok, false).length - notifsBeforeNp));
+  assert.strictEqual(notifsAfterNp.some(n => n.TITLE.includes('Ethernet10')), false, 'Unoccupied notPresent empty cage must NOT trigger Port Mati spam notification');
   assert.strictEqual(mtPorts.length, 12, 'MikroTik must exclude bridge-local and wireguard1');
   assert.strictEqual(mtPorts.find(p => p.PORT_NAME === 'ether1').PORT_TYPE, '1G Copper');
   assert.strictEqual(mtPorts.find(p => p.PORT_NAME === 'sfp-sfpplus2').PORT_TYPE, '10G SFP+');

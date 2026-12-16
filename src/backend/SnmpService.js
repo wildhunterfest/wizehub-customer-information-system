@@ -147,6 +147,22 @@ function matchSwitchForSnmpTrap_(switches, payload) {
   return null;
 }
 
+function canonicalSingleSlotKey_(normToken) {
+  var m = clean_(normToken).toLowerCase().match(/^([a-z]+)(?:(?:0|1)\/(?:0\/)?)?(\d+)$/);
+  return m ? (m[1] + "#" + String(parseInt(m[2], 10))) : "";
+}
+
+function isSnmpEmptyPlaceholderNote_(text) {
+  var s = clean_(text);
+  if (!s) return true;
+  return /^(?:not\s*present|notpresent|notconnect|not\s*connected|sfp\s*absent|disabled|down|unused|free|spare|empty|-+)$/i.test(s);
+}
+
+function isSnmpNotPresentOper_(raw) {
+  var s = clean_(raw).toLowerCase().replace(/[\s_-]+/g, "");
+  return s === "6" || s === "notpresent" || s === "7" || s === "lowerlayerdown" || s === "5" || s === "dormant";
+}
+
 function resolvePortForSnmpTrap_(sw, swPorts, payload) {
   var portId = clean_(payload.portId);
   if (portId) {
@@ -172,6 +188,15 @@ function resolvePortForSnmpTrap_(sw, swPorts, payload) {
     if (normHint) {
       var byNorm = swPorts.find(function(p) { return normalizeSnmpPortToken_(p.PORT_NAME) === normHint; });
       if (byNorm) return byNorm;
+
+      // Single-slot alias equivalence across vendors (e.g., Arista Ethernet27 <-> Ethernet1/27, Gi0/1 <-> Gi1/0/1)
+      var hintSlotKey = canonicalSingleSlotKey_(normHint);
+      if (hintSlotKey) {
+        var singleSlotMatches = swPorts.filter(function(p) {
+          return !isBondingPortRow_(p) && canonicalSingleSlotKey_(normalizeSnmpPortToken_(p.PORT_NAME)) === hintSlotKey;
+        });
+        if (singleSlotMatches.length === 1) return singleSlotMatches[0];
+      }
     }
 
     var slashTail = portHint.match(/(?:^|[^0-9])(\d+\/\d+(?:\/\d+)?)$/);
@@ -808,9 +833,18 @@ function isDefaultAutoVlanName_(vid, vName) {
 }
 
 function normalizeSnmpOperStatus_(raw) {
-  var s = clean_(raw).toLowerCase();
+  var s = clean_(raw).toLowerCase().replace(/[\s_-]+/g, "");
   if (s === "1" || s === "up") return "Up";
-  if (s === "2" || s === "down") return "Down";
+  // RFC 2863 IF-MIB::ifOperStatus: 2=down, 3=testing, 4=unknown, 5=dormant, 6=notPresent (empty SFP cage), 7=lowerLayerDown
+  if (s === "2" || s === "down" ||
+      s === "3" || s === "testing" ||
+      s === "4" || s === "unknown" ||
+      s === "5" || s === "dormant" ||
+      s === "6" || s === "notpresent" ||
+      s === "7" || s === "lowerlayerdown" ||
+      s === "notconnect" || s === "notconnected" || s === "disabled" || s === "shutdown" || s === "inactive") {
+    return "Down";
+  }
   return "";
 }
 
@@ -937,7 +971,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     if (!item || typeof item !== "object") return;
     var pName = clean_(item.portName || item.ifName || item.ifDescr);
     var ifIdx = clean_(item.ifIndex);
-    var oper = normalizeSnmpOperStatus_(item.operStatus);
+    var rawOperIn = item.rawOperStatus !== undefined ? item.rawOperStatus : item.operStatus;
+    var isNotPresentOper = isSnmpNotPresentOper_(rawOperIn);
+    var oper = normalizeSnmpOperStatus_(item.operStatus) || normalizeSnmpOperStatus_(rawOperIn);
 
     var matched = resolvePortForSnmpTrap_(sw, swPorts, {
       portId: item.portId,
@@ -991,7 +1027,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
           portObj: matched,
           ifIndex: ifIdx,
           from: prevOp || "-",
-          to: oper
+          to: oper,
+          isNotPresent: isNotPresentOper,
+          isOccupiedOrUplink: hasClientConn || clean_(matched.PORT_ROLE) === "Uplink"
         });
       }
       if (rateLabel && clean_(matched.PORT_TYPE) !== rateLabel && (speedMbps > 0 || isBond || !clean_(matched.PORT_TYPE) || oper === "Down")) {
@@ -1022,15 +1060,18 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         }
       }
       var curNotes = clean_(matched.NOTES);
-      var desiredNote = aliasText;
+      var desiredNote = isSnmpEmptyPlaceholderNote_(aliasText) ? "" : aliasText;
       if (vlanHint && (!desiredNote || desiredNote.toLowerCase().indexOf("vlan") === -1)) {
         desiredNote = desiredNote ? (desiredNote + " · " + vlanHint) : vlanHint;
       }
-      if (desiredNote && (!curNotes || curNotes.indexOf("[SNMP]") === 0 || curNotes === aliasText)) {
+      if (desiredNote && (!curNotes || curNotes.indexOf("[SNMP]") === 0 || curNotes === aliasText || isSnmpEmptyPlaceholderNote_(curNotes))) {
         if (curNotes !== desiredNote) {
           matched.NOTES = desiredNote;
           changed = true;
         }
+      } else if (!desiredNote && isSnmpEmptyPlaceholderNote_(curNotes) && curNotes !== "") {
+        matched.NOTES = "";
+        changed = true;
       }
       if (changed && matched._row) {
         writeObject_(DB.PORT, matched._row, matched);
@@ -1043,7 +1084,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       if (!allPortsForId) allPortsForId = readObjects_(DB.PORT, true).concat(newPortsBatch);
       var newPortId = generateSequentialId_("PRT", allPortsForId, "PORT_ID", 5);
       seenPortIds[newPortId] = true;
-      var noteVal = aliasText || "";
+      var noteVal = isSnmpEmptyPlaceholderNote_(aliasText) ? "" : aliasText;
       if (vlanHint && (!noteVal || noteVal.toLowerCase().indexOf("vlan") === -1)) {
         noteVal = noteVal ? (noteVal + " · " + vlanHint) : vlanHint;
       }
@@ -1056,7 +1097,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         UPLINK_TARGET: isLikelyUplink ? uplinkLabelCandidate : "",
         BONDING_GROUP: bondingGrp,
         STATUS: "Active",
-        OPERATIONAL_STATUS: oper || "Up",
+        OPERATIONAL_STATUS: oper || "Down",
         NOTES: noteVal
       };
       resolvedPortObj = newPortObj;
@@ -1134,19 +1175,78 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     appendObjectsBatch_(DB.PORT, newPortsBatch);
   }
 
-  // On a full SNMP walk (>= 12 manageable ports), prune un-polled empty placeholder ports (e.g., fake 100GE1/0/49..54 when real hardware has 100GE1/0/1..6)
+  // On a full SNMP walk (>= 12 manageable ports):
+  // 1) Deduplicate ghost alias ports (e.g., stale Ethernet1/27 duplicating live SNMP Ethernet27) while safely migrating active INTERKONEKSI
+  // 2) Prune un-polled empty/placeholder ports (including stale "Not Present" / "notconnect" ports)
   if (manageablePolledCount >= 12) {
+    var allConnsForPrune = readObjects_(DB.CONNECTIONS);
     var activeConnPortIds = {};
-    readObjects_(DB.CONNECTIONS).forEach(function(c) {
-      if (!isTrue_(c.IS_DELETED) && clean_(c.PORT_ID)) activeConnPortIds[clean_(c.PORT_ID)] = true;
+    var activeConnsByPid = {};
+    allConnsForPrune.forEach(function(c) {
+      if (isTrue_(c.IS_DELETED)) return;
+      var cPid = clean_(c.PORT_ID);
+      if (!cPid) return;
+      activeConnPortIds[cPid] = true;
+      if (!activeConnsByPid[cPid]) activeConnsByPid[cPid] = [];
+      activeConnsByPid[cPid].push(c);
     });
-    var staleIds = {};
+
+    // Index uniquely seen physical SNMP ports by canonical single-slot key (e.g., et#27)
+    var seenKeyCount = {};
+    var seenBySlotKey = {};
     swPorts.forEach(function(p) {
       var pid = clean_(p.PORT_ID);
-      if (!pid || seenPortIds[pid] || activeConnPortIds[pid]) return;
-      if (isBondingPortRow_(p) || clean_(p.UPLINK_TARGET) || clean_(p.NOTES)) return;
+      if (!pid || !seenPortIds[pid] || isBondingPortRow_(p)) return;
+      var sk = canonicalSingleSlotKey_(normalizeSnmpPortToken_(p.PORT_NAME));
+      if (!sk) return;
+      seenKeyCount[sk] = (seenKeyCount[sk] || 0) + 1;
+      seenBySlotKey[sk] = p;
+    });
+
+    var staleIds = {};
+    var migratedConns = [];
+    var updatedPeers = {};
+    swPorts.forEach(function(p) {
+      var pid = clean_(p.PORT_ID);
+      if (!pid || seenPortIds[pid] || isBondingPortRow_(p)) return;
+
+      var sk = canonicalSingleSlotKey_(normalizeSnmpPortToken_(p.PORT_NAME));
+      var livePeer = (sk && seenKeyCount[sk] === 1) ? seenBySlotKey[sk] : null;
+      if (livePeer && clean_(livePeer.PORT_ID) !== pid) {
+        // Migrasi relasi interkoneksi aktif dari ghost port ke port SNMP live agar nol kehilangan data
+        var ghostConns = activeConnsByPid[pid] || [];
+        ghostConns.forEach(function(cn) {
+          cn.PORT_ID = clean_(livePeer.PORT_ID);
+          migratedConns.push(cn);
+        });
+        if (clean_(p.UPLINK_TARGET) && !clean_(livePeer.UPLINK_TARGET) && !isSnmpEmptyPlaceholderNote_(p.UPLINK_TARGET)) {
+          livePeer.UPLINK_TARGET = clean_(p.UPLINK_TARGET);
+          if (clean_(p.PORT_ROLE) === "Uplink") livePeer.PORT_ROLE = "Uplink";
+          updatedPeers[clean_(livePeer.PORT_ID)] = livePeer;
+        }
+        if (clean_(p.NOTES) && !clean_(livePeer.NOTES) && !isSnmpEmptyPlaceholderNote_(p.NOTES)) {
+          livePeer.NOTES = clean_(p.NOTES);
+          updatedPeers[clean_(livePeer.PORT_ID)] = livePeer;
+        }
+        staleIds[pid] = true;
+        return;
+      }
+
+      if (activeConnPortIds[pid]) return;
+      if (clean_(p.UPLINK_TARGET) && !isSnmpEmptyPlaceholderNote_(p.UPLINK_TARGET)) return;
+      if (clean_(p.NOTES) && !isSnmpEmptyPlaceholderNote_(p.NOTES)) return;
       staleIds[pid] = true;
     });
+
+    var peerList = Object.keys(updatedPeers).map(function(k) { return updatedPeers[k]; }).filter(function(x) { return x && x._row; });
+    if (peerList.length > 0) {
+      writeObjectsBatch_(DB.PORT, peerList);
+      updatedPorts += peerList.length;
+    }
+    if (migratedConns.length > 0) {
+      writeObjectsBatch_(DB.CONNECTIONS, migratedConns);
+      invalidateSheetCache_(DB.CONNECTIONS);
+    }
     if (Object.keys(staleIds).length > 0) {
       prunedPorts = deleteRowsPermanentByPredicate_(DB.PORT, function(r) {
         return clean_(r.SWITCH_ID) === clean_(sw.SWITCH_ID) && !!staleIds[clean_(r.PORT_ID)];
@@ -1294,10 +1394,14 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   }
 
   if (statusChanges.length > 0) {
+    // Abaikan port kosong (notPresent) yang tidak terhubung klien/uplink agar koreksi status awal tidak memicu spam alarm Port Mati
+    var reportableChanges = statusChanges.filter(function(sc) {
+      return !(sc.to === "Down" && sc.isNotPresent && !sc.isOccupiedOrUplink);
+    });
     var cMap = getCustMap();
-    var massChange = statusChanges.length > 15;
-    var downChanges = statusChanges.filter(function(sc) { return sc.to === "Down"; });
-    statusChanges.forEach(function(sc) {
+    var massChange = reportableChanges.length > 15;
+    var downChanges = reportableChanges.filter(function(sc) { return sc.to === "Down"; });
+    reportableChanges.forEach(function(sc) {
       var impact = buildPortImpactContext_(sc.portObj, activeConnsByPort, cMap);
       var isGoingDown = sc.to === "Down";
       var evSummary = (isGoingDown ? "Port mati (Up → Down)" : "Port pulih (Down → Up)") +
