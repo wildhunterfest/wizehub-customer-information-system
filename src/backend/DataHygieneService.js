@@ -1115,12 +1115,13 @@ function apiGetQualityTabBadges(sessionToken) {
   var infraSum = typeof auditNonCustomerInfraRecordsInternal_ === "function"
     ? (auditNonCustomerInfraRecordsInternal_({}).summary || {})
     : {};
+  var swNeedSync = (infraSum.switchPorts && infraSum.switchPorts.needsRoleSyncCount) || 0;
   var hygSum = auditDataHygieneInternal_({}).summary || {};
 
   return {
     duplicates: (dupSum.duplicateClusters || 0) + (dupSum.misclassifiedSplitPaymentCustomers || 0),
     techMismatch: techSum.highConfidence || techSum.totalMismatched || 0,
-    infraClassify: infraSum.highConfidence || infraSum.totalNonCustomerInfra || 0,
+    infraClassify: (infraSum.highConfidence || infraSum.totalNonCustomerInfra || 0) + swNeedSync,
     hygiene: (hygSum.totalAutoFixable || 0) + (hygSum.totalOperationalAlerts || 0)
   };
 }
@@ -1179,6 +1180,10 @@ function apiRunComprehensiveDataFix(sessionToken, options) {
         skipValidation: true
       });
     }
+    var portClassSyncSummary = null;
+    if (options.runInfraReclassify !== false && typeof syncAllSwitchPortClassificationsNoLock_ === "function") {
+      portClassSyncSummary = syncAllSwitchPortClassificationsNoLock_(auth.actor);
+    }
 
     var hygieneSummary = runDataHygieneFixNoLock_(auth.actor, Object.assign({}, options, { skipValidation: true }));
     var valRes = runBatchValidationNoLock_(auth.actor, { skipNotifications: true });
@@ -1188,6 +1193,7 @@ function apiRunComprehensiveDataFix(sessionToken, options) {
       ", splitMigrated=" + (dedupSummary ? dedupSummary.splitSitesMigrated : 0) +
       ", techCleared=" + (techClearSummary ? techClearSummary.customersCleared : 0) +
       ", infraReclassified=" + (infraReclassSummary ? infraReclassSummary.reclassifiedCount : 0) +
+      ", portsClassified=" + (portClassSyncSummary ? portClassSyncSummary.portsUpdated : 0) +
       ", hygieneFixed=" + (hygieneSummary ? hygieneSummary.totalFixed : 0));
 
     return {
@@ -1195,12 +1201,14 @@ function apiRunComprehensiveDataFix(sessionToken, options) {
       dedup: dedupSummary,
       technicalMismatchClear: techClearSummary,
       infraReclassify: infraReclassSummary,
+      portClassSync: portClassSyncSummary,
       hygiene: hygieneSummary,
       validation: valRes,
       message: "Paket perbaikan menyeluruh selesai: " +
         (dedupSummary ? (dedupSummary.recordsMerged + " duplikat digabung, " + dedupSummary.splitSitesMigrated + " split payment dipisah, ") : "") +
         (techClearSummary ? (techClearSummary.customersCleared + " datek salah dikosongkan, ") : "") +
         (infraReclassSummary ? (infraReclassSummary.reclassifiedCount + " non-pelanggan infra direklasifikasi, ") : "") +
+        (portClassSyncSummary && portClassSyncSummary.portsUpdated ? (portClassSyncSummary.portsUpdated + " port switch diklasifikasikan, ") : "") +
         (hygieneSummary ? (hygieneSummary.totalFixed + " normalisasi hygiene diterapkan.") : "")
     };
   });

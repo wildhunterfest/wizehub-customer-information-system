@@ -227,9 +227,14 @@ function enrichPortRow_(p, allocMap) {
   var allocs = allocMap[clean_(p.PORT_ID)] || [];
   var isOccupied = allocs.length > 0 || (role === "Uplink" && uplinkTarget !== "" && !isInactiveOp);
 
-  var infraCls = (role === "Uplink" && typeof classifyNetworkPortDescription_ === "function")
-    ? classifyNetworkPortDescription_(uplinkTarget || clean_(p.NOTES), { isFromSwitch: true })
+  var explicitInfraTag = typeof parseExplicitInfraTag_ === "function"
+    ? (parseExplicitInfraTag_(p.NOTES) || parseExplicitInfraTag_(uplinkTarget))
     : null;
+  var infraCls = explicitInfraTag
+    ? (explicitInfraTag.explicitClient ? null : explicitInfraTag)
+    : ((role === "Uplink" && typeof classifyNetworkPortDescription_ === "function")
+        ? classifyNetworkPortDescription_(uplinkTarget || clean_(p.NOTES), { isFromSwitch: true })
+        : null);
   if (infraCls && infraCls.category === "CLI_ARTIFACT") infraCls = null;
 
   copy.PORT_ROLE = role;

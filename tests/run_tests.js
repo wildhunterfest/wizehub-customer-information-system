@@ -4936,29 +4936,79 @@ function runTests() {
     });
   });
 
-  // Also seed 1 genuine commercial paying ERP customer whose name contains "Content" -> MUST be MEDIUM review, NEVER auto-archived!
+  // Also seed commercial paying ERP customers whose business names contain "Content", "Hospitality Management", or "Matrix"
+  // -> MUST NOT trigger false positives!
+  [
+    { id: 'CUS-8599', name: 'PT Media Content Nusantara', extId: 'ID-DEMO-8599', phone: '081200008599', email: 'billing@contentdemo.test' },
+    { id: 'CUS-8598', name: 'PT Demo Hospitality Management', extId: 'ID-DEMO-8598', phone: '081200008598', email: 'ops@hospitalitydemo.test' },
+    { id: 'CUS-8597', name: 'PT Demo Matrix Solutions', extId: 'ID-DEMO-8597', phone: '081200008597', email: 'noc@matrixdemo.test' }
+  ].forEach(c => {
+    infraBox.appendObject_('MASTER_PELANGGAN', {
+      CUSTOMER_ID: c.id,
+      CUSTOMER_TYPE: 'Enterprise',
+      CUSTOMER_NAME: c.name,
+      COMPANY_NAME: c.name,
+      CUSTOMER_STATUS: 'Active',
+      SOURCE_SHEET: 'CIFO',
+      ID_PELANGGAN: c.extId,
+      PHONE: c.phone,
+      EMAIL: c.email,
+      MRR_AFTER_TAX: 'Rp 5.500.000',
+      COMPLETENESS_STATUS: 'Complete',
+      EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: c.extId, PERUSAHAAN: c.name, HARGA_SETELAH_PPN: 'Rp 5.500.000' }),
+      CREATED_AT: new Date(),
+      CREATED_BY: 'SEED',
+      IS_DELETED: false
+    });
+  });
+
+  // And seed 1 paying ERP customer with a strong network keyword ("Transit") -> MUST be MEDIUM manual review, NEVER auto-archived,
+  // and operator can whitelist via apiMarkCustomerAsValidClient!
   infraBox.appendObject_('MASTER_PELANGGAN', {
-    CUSTOMER_ID: 'CUS-8599',
+    CUSTOMER_ID: 'CUS-8596',
     CUSTOMER_TYPE: 'Enterprise',
-    CUSTOMER_NAME: 'PT Media Content Nusantara',
-    COMPANY_NAME: 'PT Media Content Nusantara',
+    CUSTOMER_NAME: 'PT Demo Transit Nusantara',
+    COMPANY_NAME: 'PT Demo Transit Nusantara',
     CUSTOMER_STATUS: 'Active',
     SOURCE_SHEET: 'CIFO',
-    ID_PELANGGAN: 'ID-DEMO-8599',
-    PHONE: '081200008599',
-    EMAIL: 'billing@contentdemo.test',
-    MRR_AFTER_TAX: 'Rp 5.500.000',
+    ID_PELANGGAN: 'ID-DEMO-8596',
+    PHONE: '081200008596',
+    EMAIL: 'billing@transitdemo.test',
+    MRR_AFTER_TAX: 'Rp 6.000.000',
     COMPLETENESS_STATUS: 'Complete',
-    EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-DEMO-8599', PERUSAHAAN: 'PT Media Content Nusantara', HARGA_SETELAH_PPN: 'Rp 5.500.000' }),
+    EXTENDED_FIELDS_JSON: JSON.stringify({ ID_PELANGGAN: 'ID-DEMO-8596', PERUSAHAAN: 'PT Demo Transit Nusantara', HARGA_SETELAH_PPN: 'Rp 6.000.000' }),
     CREATED_AT: new Date(),
     CREATED_BY: 'SEED',
     IS_DELETED: false
   });
+
+  // 32c) Seed 3 un-synced switch ports directly on MASTER_PORT (SNMP-like raw descriptions, no client interconnections)
+  const pRawApjii = infraBox.apiSavePort(infraTok, {
+    switchId: iSw.switchId, portName: 'Ethernet31', portType: '100G QSFP28',
+    operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client',
+    notes: 'APJII-PEERING-100G'
+  });
+  const pRawMgmt = infraBox.apiSavePort(infraTok, {
+    switchId: iSw.switchId, portName: 'Ethernet32', portType: '1G RJ45',
+    operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client',
+    notes: 'MGMT-TO-MKT-1G'
+  });
+  const pRawUnclass = infraBox.apiSavePort(infraTok, {
+    switchId: iSw.switchId, portName: 'Ethernet33', portType: '10G SFP+',
+    operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client',
+    notes: 'Custom Partner Link Alpha'
+  });
+
   infraBox.apiValidateAllCustomers(infraTok);
 
   const infraAudit = infraBox.apiAuditNonCustomerInfra(infraTok, {});
   assert.strictEqual(infraAudit.summary.highConfidence, 9, 'All 9 switch-origin infra/artifact records must be HIGH confidence');
-  assert.strictEqual(infraAudit.summary.mediumConfidence, 1, 'Commercial ERP customer with "Content" in name must be MEDIUM review only');
+  assert.strictEqual(infraAudit.summary.mediumConfidence, 1, 'Only CUS-8596 (strong "Transit" keyword on ERP customer) must be MEDIUM review; Hospitality Management / Media Content / Matrix must have 0 false positives');
+  assert.ok(!infraAudit.items.some(x => ['CUS-8599', 'CUS-8598', 'CUS-8597'].includes(x.customerId)), 'Business names (Media Content, Hospitality Management, Matrix) must NEVER be flagged as infra');
+  assert.ok(infraAudit.items.some(x => x.customerId === 'CUS-8596' && x.confidence === 'MEDIUM'), 'CUS-8596 must appear as MEDIUM review');
+  assert.ok(infraAudit.summary.switchPorts && infraAudit.summary.switchPorts.needsRoleSyncCount >= 2, 'Switch-wide port audit must detect >=2 un-synced infra ports');
+  assert.ok(infraAudit.summary.switchPorts.clientPortsTotal >= 1, 'Switch-wide port audit must count genuine client ports');
+  assert.ok(infraAudit.switchUnclassifiedPorts.some(p => p.portId === pRawUnclass.portId), 'Unclassified labeled port Ethernet33 must appear in switchUnclassifiedPorts');
   legacyInfraSeeds.forEach(row => {
     const hit = infraAudit.items.find(x => x.customerId === row.id);
     assert.ok(hit && hit.category === row.expCat && hit.confidence === 'HIGH', `${row.name} must classify as ${row.expCat} (got ${hit && hit.category})`);
@@ -4971,9 +5021,48 @@ function runTests() {
   assert.strictEqual(reclassRes.remainingHighConfidence, 0);
   assert.ok(reclassRes.issuesResolved >= 9, 'Fake PHONE_OR_EMAIL issues must be resolved automatically');
 
-  // Verify commercial customer CUS-8599 and genuine switch client PT Pelanggan Nyata remain 100% Active!
+  // Whitelist CUS-8596 as genuine commercial client -> must disappear from infra audit
+  const wlRes = infraBox.apiMarkCustomerAsValidClient(infraTok, 'CUS-8596');
+  assert.strictEqual(wlRes.success, true);
+  const auditAfterWl = infraBox.apiAuditNonCustomerInfra(infraTok, {});
+  assert.strictEqual(auditAfterWl.summary.totalNonCustomerInfra, 0, 'After reclassifying HIGH + whitelisting CUS-8596, 0 non-customers remain in MASTER_PELANGGAN');
+
+  // Sync all un-synced switch ports across MASTER_PORT
+  const syncPortsRes = infraBox.apiSyncAllSwitchPortClassifications(infraTok);
+  assert.strictEqual(syncPortsRes.success, true);
+  assert.ok(syncPortsRes.portsUpdated >= 2, 'Must sync Ethernet31 (IXP) and Ethernet32 (Management)');
+  const auditAfterPortSync = infraBox.apiAuditNonCustomerInfra(infraTok, {});
+  assert.strictEqual(auditAfterPortSync.summary.switchPorts.needsRoleSyncCount, 0, 'Zero switch ports should need role sync after syncAll');
+  const syncedPorts = infraBox.apiGetPortsBySwitch(infraTok, iSw.switchId, true);
+  const syncedEth31 = syncedPorts.find(p => p.PORT_ID === pRawApjii.portId);
+  const syncedEth32 = syncedPorts.find(p => p.PORT_ID === pRawMgmt.portId);
+  assert.strictEqual(syncedEth31.PORT_ROLE, 'Uplink');
+  assert.strictEqual(syncedEth31.INFRA_CATEGORY, 'IXP_PEERING');
+  assert.ok(syncedEth31.UPLINK_TARGET.includes('[IXP / Peering]'));
+  assert.strictEqual(syncedEth32.PORT_ROLE, 'Uplink');
+  assert.strictEqual(syncedEth32.INFRA_CATEGORY, 'MANAGEMENT_OOB');
+  assert.ok(syncedEth32.UPLINK_TARGET.includes('[Management / OOB]'));
+
+  // Manual per-port override: classify Ethernet33 as CONTENT_CDN, then switch to CLIENT_SERVICE
+  const ovCdn = infraBox.apiSetPortInfraCategory(infraTok, pRawUnclass.portId, 'CONTENT_CDN');
+  assert.strictEqual(ovCdn.success, true);
+  const p33Cdn = infraBox.apiGetPortsBySwitch(infraTok, iSw.switchId, true).find(p => p.PORT_ID === pRawUnclass.portId);
+  assert.strictEqual(p33Cdn.PORT_ROLE, 'Uplink');
+  assert.strictEqual(p33Cdn.INFRA_CATEGORY, 'CONTENT_CDN');
+  assert.ok(p33Cdn.UPLINK_TARGET.includes('[Content / CDN]'));
+
+  const ovClient = infraBox.apiSetPortInfraCategory(infraTok, pRawUnclass.portId, 'CLIENT_SERVICE');
+  assert.strictEqual(ovClient.success, true);
+  const p33Client = infraBox.apiGetPortsBySwitch(infraTok, iSw.switchId, true).find(p => p.PORT_ID === pRawUnclass.portId);
+  assert.strictEqual(p33Client.PORT_ROLE, 'Client');
+  const auditClientPort = infraBox.apiAuditNonCustomerInfra(infraTok, { category: 'CLIENT_SERVICE' });
+  assert.ok(auditClientPort.switchClientPorts.some(p => p.portId === pRawUnclass.portId), 'Explicitly overridden Client port must appear in switchClientPorts');
+
+  // Verify commercial customers and genuine switch client PT Pelanggan Nyata remain 100% Active!
   const activeAfter = infraBox.apiGetCustomers(infraTok, { pageSize: 100 }).items;
   assert.ok(activeAfter.some(c => c.CUSTOMER_ID === 'CUS-8599'), 'Paying ERP customer CUS-8599 must NOT be archived');
+  assert.ok(activeAfter.some(c => c.CUSTOMER_ID === 'CUS-8598'), 'Hospitality Management customer CUS-8598 must NOT be archived');
+  assert.ok(activeAfter.some(c => c.CUSTOMER_ID === 'CUS-8596'), 'Whitelisted customer CUS-8596 must NOT be archived');
   assert.ok(activeAfter.some(c => /Pelanggan Nyata/i.test(c.CUSTOMER_NAME)), 'Genuine client PT Pelanggan Nyata must remain Active');
   assert.ok(!activeAfter.some(c => legacyInfraSeeds.some(s => s.id === c.CUSTOMER_ID)), 'All 9 infra/artifact records must be gone from active MASTER_PELANGGAN');
 
