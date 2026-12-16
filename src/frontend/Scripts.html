@@ -350,6 +350,19 @@ function showConfirmDialog(title, message, detailsText = '', okLabel = 'Lanjutka
   return new Promise(resolve => { state.confirmResolver = resolve; });
 }
 
+function showConfirm(optsOrTitle, message = '', detailsText = '', okLabel = 'Lanjutkan', danger = false) {
+  if (optsOrTitle && typeof optsOrTitle === 'object') {
+    return showConfirmDialog(
+      optsOrTitle.title || 'Konfirmasi',
+      optsOrTitle.message || '',
+      optsOrTitle.detailsText || optsOrTitle.details || '',
+      optsOrTitle.confirmText || optsOrTitle.okLabel || 'Lanjutkan',
+      !!(optsOrTitle.danger || optsOrTitle.isDanger)
+    );
+  }
+  return showConfirmDialog(optsOrTitle, message, detailsText, okLabel, danger);
+}
+
 function resolveConfirmModal(accepted) {
   closeModal('confirmModal');
   if (state.confirmResolver) {
@@ -4791,18 +4804,39 @@ async function loadInfraClassifyPanel() {
   try {
     const audit = await apiCall('apiAuditNonCustomerInfra', { category: prevCat, search: prevSearch });
     const sum = audit.summary || {};
-    const byCat = sum.byCategory || {};
+    const swSum = sum.switchPorts || { totalPorts: 0, infraPortsTotal: 0, clientPortsTotal: 0, needsRoleSyncCount: 0, byCategory: {} };
+    const swCat = swSum.byCategory || {};
+    const custCat = sum.byCategory || {};
     const items = audit.items || [];
+    const switchInfraPorts = audit.switchInfraPorts || [];
+    const switchClientPorts = audit.switchClientPorts || [];
+    const switchUnclassifiedPorts = audit.switchUnclassifiedPorts || [];
+    const activePortRows = prevCat === 'CLIENT_SERVICE'
+      ? switchClientPorts
+      : (prevCat === 'UNCLASSIFIED_LABELED' ? switchUnclassifiedPorts : switchInfraPorts);
+    const activePortHeading = prevCat === 'CLIENT_SERVICE'
+      ? `Katalog Port Pelanggan Terklasifikasi (${switchClientPorts.length} Port)`
+      : (prevCat === 'UNCLASSIFIED_LABELED'
+          ? `Port Berlabel Lainnya — Belum Terklasifikasi (${switchUnclassifiedPorts.length} Port)`
+          : `Katalog Klasifikasi Seluruh Port Infrastruktur Switch (${switchInfraPorts.length} Port dari ${swSum.totalPorts || 0} Total Port)`);
+
     const badge = document.getElementById('dqInfraClassifyBadge');
-    const badgeCnt = sum.highConfidence || sum.totalNonCustomerInfra || 0;
+    const badgeCnt = (sum.highConfidence || sum.totalNonCustomerInfra || 0) + (swSum.needsRoleSyncCount || 0);
     if (badge) {
       badge.textContent = String(badgeCnt);
       badge.classList.toggle('hidden', !(badgeCnt > 0));
     }
     const canEdit = !!(state.permissions && state.permissions['customer:edit']);
+    const canManageMaster = !!(state.permissions && state.permissions['master:manage']);
 
-    const rowsHtml = items.length
+    const custRowsHtml = items.length
       ? `<div class="card overflow-hidden">
+          <div class="px-5 py-3.5 border-b border-slate-100 bg-rose-50/40 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-display font-bold text-[13.5px] text-rose-900">Entitas Non-Pelanggan Masih Tercatat di MASTER_PELANGGAN (${items.length})</div>
+              <div class="text-[10.5px] text-rose-800 mt-0.5">Keluarkan entitas infrastruktur ke peran port switch, atau klik <b>Pelanggan Sah</b> jika nama perusahaan komersial tersebut memang pelanggan aktif.</div>
+            </div>
+          </div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -4832,7 +4866,10 @@ async function loadInfraClassifyPanel() {
                     </td>
                     <td class="text-[11px] font-mono text-slate-700">${it.targetUplinkLabel ? escapeHtml(it.targetUplinkLabel) : '<span class="text-slate-400">Hapus artefak / Available</span>'}</td>
                     <td class="text-right whitespace-nowrap">
-                      ${canEdit ? `<button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="reclassifySingleInfraAction('${escapeHtml(it.customerId)}','${escapeHtml(it.customerName)}','${escapeHtml(it.categoryLabel)}')">Reklasifikasi</button>` : '—'}
+                      <div class="inline-flex items-center gap-1.5">
+                        ${canEdit ? `<button type="button" class="btn-ghost !text-[11px] text-emerald-700 font-semibold" onclick="markCustomerValidClientAction('${escapeHtml(it.customerId)}','${escapeHtml(it.customerName)}')">Pelanggan Sah</button>
+                        <button type="button" class="btn-secondary !py-1 !text-[11px]" onclick="reclassifySingleInfraAction('${escapeHtml(it.customerId)}','${escapeHtml(it.customerName)}','${escapeHtml(it.categoryLabel)}')">Reklasifikasi</button>` : '—'}
+                      </div>
                     </td>
                   </tr>`;
                 }).join('')}
@@ -4840,59 +4877,183 @@ async function loadInfraClassifyPanel() {
             </table>
           </div>
         </div>`
-      : `<div class="card p-8 text-center space-y-2">
-          <div class="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-700 grid place-items-center mx-auto">${uiIcon('shield-check', 'ui-ico-lg')}</div>
-          <div class="font-display font-bold text-[15px] text-ink">MASTER_PELANGGAN Bersih dari Entitas Infrastruktur</div>
-          <div class="text-[12px] text-slate-500">Tidak ditemukan port IXP/Peering, Upstream/Transit, Content/CDN, Management/OOB, Uplink/Downlink, maupun artefak CLI yang tercatat sebagai pelanggan.</div>
+      : `<div class="card p-5 flex items-center gap-3 bg-emerald-50/40 border-emerald-200">
+          <div class="w-9 h-9 rounded-xl bg-emerald-100 text-emerald-700 grid place-items-center shrink-0">${uiIcon('shield-check', 'ui-ico-md')}</div>
+          <div>
+            <div class="font-display font-bold text-[13.5px] text-emerald-900">MASTER_PELANGGAN Bersih dari Entitas Infrastruktur</div>
+            <div class="text-[11.5px] text-emerald-800">Tidak ada port IXP/Peering, Upstream/Transit, Content/CDN, Management/OOB, Uplink/Downlink, maupun artefak CLI yang tercatat sebagai pelanggan.</div>
+          </div>
         </div>`;
+
+    const portPreview = activePortRows.slice(0, 120);
+    const catSelectOpts = cur => [
+      ['IXP_PEERING', 'IXP / Peering'],
+      ['UPSTREAM_TRANSIT', 'Upstream / IP Transit'],
+      ['CONTENT_CDN', 'Content / CDN'],
+      ['UPLINK_DOWNLINK_BACKBONE', 'Uplink / Downlink / Backbone'],
+      ['MANAGEMENT_OOB', 'Management / OOB'],
+      ['CLIENT_SERVICE', 'Port Pelanggan (Client)']
+    ].map(([v, l]) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${l}</option>`).join('');
+
+    const switchPortsHtml = `<div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/60">
+        <div>
+          <div class="font-display font-bold text-[13.5px] text-ink">${activePortHeading}</div>
+          <div class="text-[10.5px] text-slate-500 mt-0.5">Membedakan seluruh port <b>IXP/Peering</b>, <b>Upstream/IP Transit</b>, <b>Content/CDN</b>, <b>Uplink/Downlink/Backbone</b>, dan <b>Management/OOB</b> terpisah dari <b>${swSum.clientPortsTotal || 0} Port Pelanggan</b>${swSum.unclassifiedLabeledTotal ? ` serta <b>${swSum.unclassifiedLabeledTotal} Port Berlabel Lainnya</b>` : ''}. Anda juga dapat mengubah klasifikasi port secara manual.</div>
+        </div>
+        ${(canManageMaster && (swSum.needsRoleSyncCount || 0) > 0) ? `<button type="button" id="btnSyncAllSwitchPortsClass" class="btn-primary !py-1.5 !text-[11px]" onclick="syncAllSwitchPortClassificationsAction(${swSum.needsRoleSyncCount || 0})">
+          ${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Sinkronkan ${swSum.needsRoleSyncCount} Port Belum Terklasifikasi</span>
+        </button>` : ''}
+      </div>
+      ${portPreview.length ? `<div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>DC &amp; Switch</th>
+              <th>Port &amp; Status</th>
+              <th>Deskripsi / Target / LLDP</th>
+              <th>Klasifikasi Terdeteksi</th>
+              <th>Sinkron Role</th>
+              ${canManageMaster ? '<th class="text-right">Ubah Kategori</th>' : ''}
+            </tr>
+          </thead>
+          <tbody>
+            ${portPreview.map(p => `<tr>
+              <td class="whitespace-nowrap">
+                <div class="font-bold text-ink text-[11.5px]">${escapeHtml(p.switchHostname)}</div>
+                <div class="text-[10px] font-mono text-slate-400">${escapeHtml(p.dcCode || '—')}</div>
+              </td>
+              <td class="whitespace-nowrap">
+                <div class="font-mono font-bold text-[11.5px] text-ink">${escapeHtml(p.portName)}${p.bondingGroup ? ` <span class="badge badge-gray !text-[9px]">${escapeHtml(p.bondingGroup)}</span>` : ''}</div>
+                <div class="text-[10px] text-slate-500">${escapeHtml(p.portType || '—')} &middot; <span class="${String(p.operStatus).toLowerCase() === 'up' ? 'text-emerald-700 font-semibold' : 'text-rose-600'}">${escapeHtml(p.operStatus || '—')}</span></div>
+              </td>
+              <td class="text-[11px] max-w-[300px] whitespace-normal break-words">
+                <div class="font-medium text-slate-800">${escapeHtml(p.uplinkTarget || (p.clientNames && p.clientNames.length ? p.clientNames.join(', ') : '') || p.notes || p.lldpNeighbor || '—')}</div>
+                ${p.lldpNeighbor ? `<div class="text-[10px] font-mono text-indigo-600 mt-0.5">LLDP: ${escapeHtml(p.lldpNeighbor)}</div>` : ''}
+                <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml(p.reason)}</div>
+              </td>
+              <td class="whitespace-nowrap"><span class="badge ${escapeHtml(p.badgeClass || 'badge-gray')}">${escapeHtml(p.categoryLabel)}</span></td>
+              <td class="whitespace-nowrap">${p.needsRoleSync ? '<span class="badge badge-yellow !text-[9.5px]">Perlu Sinkron</span>' : (p.category === 'UNCLASSIFIED_LABELED' ? '<span class="badge badge-gray !text-[9.5px]">Tinjau Manual</span>' : '<span class="badge badge-green !text-[9.5px]">Tersinkron</span>')}</td>
+              ${canManageMaster ? `<td class="text-right whitespace-nowrap">
+                <select class="field !py-1 !px-2 !text-[10.5px] !w-auto inline-block" onchange="setPortInfraCategoryAction('${escapeHtml(p.portId)}', this.value)">
+                  ${p.category === 'UNCLASSIFIED_LABELED' ? '<option value="" selected>Pilih Kategori...</option>' : ''}
+                  ${catSelectOpts(p.category)}
+                </select>
+              </td>` : ''}
+            </tr>`).join('')}
+          </tbody>
+        </table>
+      </div>
+      ${activePortRows.length > portPreview.length ? `<div class="px-5 py-2.5 text-[11px] text-slate-400 border-t border-slate-100">Menampilkan ${portPreview.length} dari ${activePortRows.length} port. Gunakan filter kategori atau pencarian untuk menyaring.</div>` : ''}`
+      : '<div class="p-6 text-center text-[12px] text-slate-500">Belum ada port pada filter ini.</div>'}
+    </div>`;
 
     container.innerHTML = `
       <div class="card p-5 space-y-4">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div>
-            <div class="eyebrow mb-1">Network Infrastructure vs Customer Separation</div>
+            <div class="eyebrow mb-1">Network Infrastructure vs Customer Separation &middot; All Switch Ports</div>
             <h2 class="font-display font-extrabold text-[17px] text-ink">Klasifikasi Port Infrastruktur &amp; Non-Pelanggan</h2>
-            <p class="text-[11.5px] text-slate-500 mt-0.5">Memisahkan interkoneksi <b>IXP / Peering</b> (APJII, IIX, IX), <b>Upstream / IP Transit</b>, <b>Content / CDN</b>, <b>Uplink / Downlink / Backbone Router-Switch</b>, <b>Management / OOB</b>, dan <b>Artefak CLI</b> (seperti <code>Exit</code>) keluar dari <code>MASTER_PELANGGAN</code> dan memetakannya sebagai peran port infrastruktur pada Switch Inventory.</p>
+            <p class="text-[11.5px] text-slate-500 mt-0.5">Memindai seluruh <b>Switch Inventory (${swSum.totalPorts || 0} port)</b> dan <b>MASTER_PELANGGAN</b> untuk membedakan interkoneksi <b>IXP / Peering</b>, <b>Upstream / IP Transit</b>, <b>Content / CDN</b>, <b>Uplink / Downlink / Backbone</b>, <b>Management / OOB</b>, dan <b>Artefak CLI</b> dari <b>Port Pelanggan (${swSum.clientPortsTotal || 0} port)</b>.</p>
           </div>
           <div class="flex flex-wrap items-center gap-2 shrink-0">
             <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadInfraClassifyPanel()">
               ${uiIcon('refresh-cw', 'ui-ico-xs')}<span>Audit Ulang</span>
             </button>
             ${(canEdit && (sum.highConfidence || 0) > 0) ? `<button type="button" id="btnReclassifyAllInfra" class="btn-primary !py-1.5 !text-[11.5px]" onclick="reclassifyAllHighInfraAction(${sum.highConfidence || 0})">
-              ${uiIcon('share-2', 'ui-ico-xs')}<span>Reklasifikasi Semua High Confidence (${sum.highConfidence || 0})</span>
+              ${uiIcon('share-2', 'ui-ico-xs')}<span>Reklasifikasi Non-Pelanggan (${sum.highConfidence || 0})</span>
             </button>` : ''}
           </div>
         </div>
-        <div class="grid grid-cols-2 lg:grid-cols-6 gap-3">
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">IXP / Peering</div><div class="font-display text-xl font-extrabold ${byCat.IXP_PEERING ? 'text-purple-700' : 'text-emerald-700'} mt-1">${byCat.IXP_PEERING || 0}</div></div>
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Upstream / Transit</div><div class="font-display text-xl font-extrabold ${byCat.UPSTREAM_TRANSIT ? 'text-blue-700' : 'text-emerald-700'} mt-1">${byCat.UPSTREAM_TRANSIT || 0}</div></div>
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Content / CDN</div><div class="font-display text-xl font-extrabold ${byCat.CONTENT_CDN ? 'text-sky-700' : 'text-emerald-700'} mt-1">${byCat.CONTENT_CDN || 0}</div></div>
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Uplink / Backbone</div><div class="font-display text-xl font-extrabold ${byCat.UPLINK_DOWNLINK_BACKBONE ? 'text-amber-600' : 'text-emerald-700'} mt-1">${byCat.UPLINK_DOWNLINK_BACKBONE || 0}</div></div>
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Management / OOB</div><div class="font-display text-xl font-extrabold ${byCat.MANAGEMENT_OOB ? 'text-slate-700' : 'text-emerald-700'} mt-1">${byCat.MANAGEMENT_OOB || 0}</div></div>
-          <div class="rounded-xl border border-slate-200 p-3"><div class="eyebrow">Artefak CLI</div><div class="font-display text-xl font-extrabold ${byCat.CLI_ARTIFACT ? 'text-rose-600' : 'text-emerald-700'} mt-1">${byCat.CLI_ARTIFACT || 0}</div></div>
+        <div class="grid grid-cols-2 lg:grid-cols-7 gap-3">
+          <button type="button" onclick="filterInfraCategoryCard('IXP_PEERING')" class="text-left rounded-xl border ${prevCat === 'IXP_PEERING' ? 'border-purple-400 bg-purple-50/40' : 'border-slate-200 hover:border-purple-300'} p-3 transition"><div class="eyebrow">IXP / Peering</div><div class="font-display text-xl font-extrabold ${(swCat.IXP_PEERING || custCat.IXP_PEERING) ? 'text-purple-700' : 'text-slate-400'} mt-1">${(swCat.IXP_PEERING || 0) + (custCat.IXP_PEERING || 0)}</div></button>
+          <button type="button" onclick="filterInfraCategoryCard('UPSTREAM_TRANSIT')" class="text-left rounded-xl border ${prevCat === 'UPSTREAM_TRANSIT' ? 'border-blue-400 bg-blue-50/40' : 'border-slate-200 hover:border-blue-300'} p-3 transition"><div class="eyebrow">Upstream / Transit</div><div class="font-display text-xl font-extrabold ${(swCat.UPSTREAM_TRANSIT || custCat.UPSTREAM_TRANSIT) ? 'text-blue-700' : 'text-slate-400'} mt-1">${(swCat.UPSTREAM_TRANSIT || 0) + (custCat.UPSTREAM_TRANSIT || 0)}</div></button>
+          <button type="button" onclick="filterInfraCategoryCard('CONTENT_CDN')" class="text-left rounded-xl border ${prevCat === 'CONTENT_CDN' ? 'border-sky-400 bg-sky-50/40' : 'border-slate-200 hover:border-sky-300'} p-3 transition"><div class="eyebrow">Content / CDN</div><div class="font-display text-xl font-extrabold ${(swCat.CONTENT_CDN || custCat.CONTENT_CDN) ? 'text-sky-700' : 'text-slate-400'} mt-1">${(swCat.CONTENT_CDN || 0) + (custCat.CONTENT_CDN || 0)}</div></button>
+          <button type="button" onclick="filterInfraCategoryCard('UPLINK_DOWNLINK_BACKBONE')" class="text-left rounded-xl border ${prevCat === 'UPLINK_DOWNLINK_BACKBONE' ? 'border-amber-400 bg-amber-50/40' : 'border-slate-200 hover:border-amber-300'} p-3 transition"><div class="eyebrow">Uplink / Backbone</div><div class="font-display text-xl font-extrabold ${(swCat.UPLINK_DOWNLINK_BACKBONE || custCat.UPLINK_DOWNLINK_BACKBONE) ? 'text-amber-600' : 'text-slate-400'} mt-1">${(swCat.UPLINK_DOWNLINK_BACKBONE || 0) + (custCat.UPLINK_DOWNLINK_BACKBONE || 0)}</div></button>
+          <button type="button" onclick="filterInfraCategoryCard('MANAGEMENT_OOB')" class="text-left rounded-xl border ${prevCat === 'MANAGEMENT_OOB' ? 'border-slate-400 bg-slate-100/60' : 'border-slate-200 hover:border-slate-300'} p-3 transition"><div class="eyebrow">Management / OOB</div><div class="font-display text-xl font-extrabold ${(swCat.MANAGEMENT_OOB || custCat.MANAGEMENT_OOB) ? 'text-slate-700' : 'text-slate-400'} mt-1">${(swCat.MANAGEMENT_OOB || 0) + (custCat.MANAGEMENT_OOB || 0)}</div></button>
+          <button type="button" onclick="filterInfraCategoryCard('CLIENT_SERVICE')" class="text-left rounded-xl border ${prevCat === 'CLIENT_SERVICE' ? 'border-emerald-500 bg-emerald-50/70' : 'border-emerald-200 bg-emerald-50/30 hover:border-emerald-400'} p-3 transition"><div class="eyebrow text-emerald-700">Port Pelanggan</div><div class="font-display text-xl font-extrabold text-emerald-700 mt-1">${swSum.clientPortsTotal || 0}</div></button>
+          <button type="button" onclick="filterInfraCategoryCard('ALL')" class="text-left rounded-xl border border-slate-200 hover:border-rose-300 p-3 transition"><div class="eyebrow">Perlu Sinkron</div><div class="font-display text-xl font-extrabold ${(swSum.needsRoleSyncCount || sum.highConfidence) ? 'text-rose-600' : 'text-emerald-700'} mt-1">${(swSum.needsRoleSyncCount || 0) + (sum.highConfidence || 0)}</div></button>
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
           <div>
-            <label class="field-label">Filter Kategori Infrastruktur</label>
+            <label class="field-label">Filter Kategori Port</label>
             <select id="dqInfraCatFilter" class="field" onchange="loadInfraClassifyPanel()">
-              <option value="ALL" ${prevCat === 'ALL' ? 'selected' : ''}>Semua Kategori (${sum.totalNonCustomerInfra || 0})</option>
-              <option value="IXP_PEERING" ${prevCat === 'IXP_PEERING' ? 'selected' : ''}>IXP / Peering (${byCat.IXP_PEERING || 0})</option>
-              <option value="UPSTREAM_TRANSIT" ${prevCat === 'UPSTREAM_TRANSIT' ? 'selected' : ''}>Upstream / IP Transit (${byCat.UPSTREAM_TRANSIT || 0})</option>
-              <option value="CONTENT_CDN" ${prevCat === 'CONTENT_CDN' ? 'selected' : ''}>Content / CDN (${byCat.CONTENT_CDN || 0})</option>
-              <option value="UPLINK_DOWNLINK_BACKBONE" ${prevCat === 'UPLINK_DOWNLINK_BACKBONE' ? 'selected' : ''}>Uplink / Downlink / Backbone (${byCat.UPLINK_DOWNLINK_BACKBONE || 0})</option>
-              <option value="MANAGEMENT_OOB" ${prevCat === 'MANAGEMENT_OOB' ? 'selected' : ''}>Management / OOB (${byCat.MANAGEMENT_OOB || 0})</option>
-              <option value="CLI_ARTIFACT" ${prevCat === 'CLI_ARTIFACT' ? 'selected' : ''}>Artefak CLI (${byCat.CLI_ARTIFACT || 0})</option>
+              <option value="ALL" ${prevCat === 'ALL' ? 'selected' : ''}>Semua Port Infrastruktur (${(swSum.infraPortsTotal || 0) + (sum.totalNonCustomerInfra || 0)})</option>
+              <option value="IXP_PEERING" ${prevCat === 'IXP_PEERING' ? 'selected' : ''}>IXP / Peering (${(swCat.IXP_PEERING || 0) + (custCat.IXP_PEERING || 0)})</option>
+              <option value="UPSTREAM_TRANSIT" ${prevCat === 'UPSTREAM_TRANSIT' ? 'selected' : ''}>Upstream / IP Transit (${(swCat.UPSTREAM_TRANSIT || 0) + (custCat.UPSTREAM_TRANSIT || 0)})</option>
+              <option value="CONTENT_CDN" ${prevCat === 'CONTENT_CDN' ? 'selected' : ''}>Content / CDN (${(swCat.CONTENT_CDN || 0) + (custCat.CONTENT_CDN || 0)})</option>
+              <option value="UPLINK_DOWNLINK_BACKBONE" ${prevCat === 'UPLINK_DOWNLINK_BACKBONE' ? 'selected' : ''}>Uplink / Downlink / Backbone (${(swCat.UPLINK_DOWNLINK_BACKBONE || 0) + (custCat.UPLINK_DOWNLINK_BACKBONE || 0)})</option>
+              <option value="MANAGEMENT_OOB" ${prevCat === 'MANAGEMENT_OOB' ? 'selected' : ''}>Management / OOB (${(swCat.MANAGEMENT_OOB || 0) + (custCat.MANAGEMENT_OOB || 0)})</option>
+              <option value="CLIENT_SERVICE" ${prevCat === 'CLIENT_SERVICE' ? 'selected' : ''}>Port Pelanggan / Client (${swSum.clientPortsTotal || 0})</option>
+              <option value="UNCLASSIFIED_LABELED" ${prevCat === 'UNCLASSIFIED_LABELED' ? 'selected' : ''}>Port Berlabel Lainnya (${swSum.unclassifiedLabeledTotal || 0})</option>
+              <option value="CLI_ARTIFACT" ${prevCat === 'CLI_ARTIFACT' ? 'selected' : ''}>Artefak CLI (${(swCat.CLI_ARTIFACT || 0) + (custCat.CLI_ARTIFACT || 0)})</option>
             </select>
           </div>
           <div class="sm:col-span-2">
-            <label class="field-label">Cari Nama / ID / Alasan</label>
-            <input id="dqInfraSearch" class="field" value="${escapeHtml(prevSearch)}" placeholder="Cari APJII, IIX, Mgmt, Downlink, Transit, Exit lalu tekan Enter..." onkeydown="if(event.key==='Enter')loadInfraClassifyPanel()">
+            <label class="field-label">Cari Switch / Port / Deskripsi / Kategori</label>
+            <input id="dqInfraSearch" class="field" value="${escapeHtml(prevSearch)}" placeholder="Cari nama switch, APJII, IIX, Mgmt, Downlink, Transit, MX204 lalu tekan Enter..." onkeydown="if(event.key==='Enter')loadInfraClassifyPanel()">
           </div>
         </div>
       </div>
-      ${rowsHtml}`;
+      ${custRowsHtml}
+      ${switchPortsHtml}`;
   } catch (err) {
     container.innerHTML = `<div class="card p-5 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function syncAllSwitchPortClassificationsAction(syncCount) {
+  const ok = await showConfirm({
+    title: `Sinkronkan Klasifikasi pada ${syncCount} Port Switch?`,
+    message: 'Seluruh port infrastruktur yang masih berlabel Client atau belum memiliki tag kategori ([IXP / Peering], [Upstream / IP Transit], [Content / CDN], [Management / OOB], [Uplink / Downlink / Backbone]) akan diperbarui pada MASTER_PORT.',
+    confirmText: 'Sinkronkan Port'
+  });
+  if (!ok) return;
+  const btn = document.querySelector('#btnSyncAllSwitchPortsClass');
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiCall('apiSyncAllSwitchPortClassifications');
+    showToast(res.message);
+    await loadInfraClassifyPanel();
+    loadQuality(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function filterInfraCategoryCard(catCode) {
+  const sel = document.querySelector('#dqInfraCatFilter');
+  if (sel) sel.value = catCode || 'ALL';
+  loadInfraClassifyPanel();
+}
+
+async function setPortInfraCategoryAction(portId, categoryCode) {
+  if (!categoryCode) return;
+  try {
+    const res = await apiCall('apiSetPortInfraCategory', portId, categoryCode);
+    showToast(res.message);
+    await loadInfraClassifyPanel();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function markCustomerValidClientAction(customerId, name) {
+  const ok = await showConfirm({
+    title: `Tandai "${name}" sebagai Pelanggan Sah?`,
+    message: `${customerId} akan di-whitelist sebagai pelanggan komersial valid sehingga tidak muncul lagi di daftar kandidat non-pelanggan.`,
+    confirmText: 'Tandai Pelanggan Sah'
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiMarkCustomerAsValidClient', customerId);
+    showToast(res.message);
+    await loadInfraClassifyPanel();
+    loadQuality(true);
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
