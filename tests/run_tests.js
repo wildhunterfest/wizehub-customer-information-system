@@ -5276,6 +5276,66 @@ function runTests() {
   assert.ok(capRes.alerts.some(a => a.domain === 'IPAM_EXHAUSTION' && a.subnetId === opsSub29.subnetId), '100% utilized /29 pool must trigger IPAM_EXHAUSTION alert');
   assert.ok(capRes.alerts.some(a => a.domain === 'IPAM_RECLAIM'), 'Terminated customer IP in pool must trigger IPAM_RECLAIM Zombie notice');
 
+  // 33d. Test Enhanced Search By User / VLAN / Port + Similarity Recommendations + Port Allocation Enrichment
+  // Add an adjacent VLAN Policy (312), a spare 10G port, and a Trunk range connection (301-320) to verify similarity + range matching
+  opsBox.apiSaveVlanPolicy(opsTok, { switchId: swOpsA.switchId, vlanId: '312', vlanName: 'VLAN-ADJACENT-312', modeAllowed: 'Trunk', status: 'Active' });
+  const pOpsSpare = opsBox.apiSavePort(opsTok, {
+    switchId: swOpsA.switchId, portName: '10GE1/0/6', portType: '10G SFP+',
+    operationalStatus: 'Up', assignmentPolicy: 'Dedicated', portRole: 'Client', notes: 'SPARE-10G-READY'
+  });
+  opsBox.apiSaveVlanPolicy(opsTok, { switchId: swOpsB.switchId, vlanId: '301', vlanName: 'VLAN-POOL-B', modeAllowed: 'Trunk', status: 'Active' });
+  const swBPortsAll = opsBox.apiGetPortsBySwitch(opsTok, swOpsB.switchId, true);
+  const pB3 = swBPortsAll.find(p => p.PORT_NAME === 'Ethernet3');
+  assert.ok(pB3, 'Ethernet3 on SW-OPS-DIST-B must exist');
+  opsBox.apiAddInterconnection(opsTok, {
+    customerId: opsCustSecret.customerId, dataCenterId: dcOpsB.dcId, rackId: rkOpsB.rackId,
+    switchId: swOpsB.switchId, portId: pB3.PORT_ID, vlanMode: 'Trunk', vlanId: '315', allowedVlans: '301-320', connectionStatus: 'Active'
+  });
+
+  // Check PortService allocation enrichment for Admin vs limited Staff
+  const pGammaEnrichedAdmin = opsBox.apiGetPortsBySwitch(opsTok, swOpsA.switchId, true).find(p => p.PORT_ID === pGamma.PORT_ID);
+  assert.ok(pGammaEnrichedAdmin.ACTIVE_ALLOCATIONS.some(a => a.customerId === opsCustAllowed.customerId && a.vlanMode === 'Trunk' && a.allowedVlans === '310'));
+  const pB3EnrichedStaff = opsBox.apiGetPortsBySwitch(staffOpsTok, swOpsB.switchId, true).find(p => p.PORT_ID === pB3.PORT_ID);
+  assert.ok(pB3EnrichedStaff && pB3EnrichedStaff.ACTIVE_ALLOCATIONS.every(a => a.customerId === '' && !a.customerName.includes('Beta Restricted')), 'Staff must not see restricted customer metadata in port allocations');
+
+  // 1) Search By User (exact + typo similarity) -> returns full Switch / Port / VLAN / Status details
+  const gsUserExact = opsBox.apiGlobalSearch(opsTok, 'Ops Alpha Assigned', { mode: 'user' });
+  const custItemAlpha = gsUserExact.items.find(it => it.type === 'customer' && it.customerId === opsCustAllowed.customerId);
+  assert.ok(custItemAlpha && custItemAlpha.details && Array.isArray(custItemAlpha.details.bindings) && custItemAlpha.details.bindings.length >= 1);
+  assert.strictEqual(custItemAlpha.details.bindings[0].switchHostname, 'SW-OPS-CORE-A');
+  assert.strictEqual(custItemAlpha.details.bindings[0].portName, '10GE1/0/5');
+
+  const gsUserFuzzy = opsBox.apiGlobalSearch(opsTok, 'Alpha Asigned', { mode: 'user' });
+  assert.ok(
+    gsUserFuzzy.items.some(it => it.customerId === opsCustAllowed.customerId) ||
+    gsUserFuzzy.similarity.some(s => s.customerId === opsCustAllowed.customerId),
+    'Typo/fuzzy query must still recover client via text similarity'
+  );
+
+  // 2) Search By VLAN inside Trunk range (315 inside "301-320") -> finds pB3 + neighbor VLANs + free VLAN candidates
+  const gsVlanRange = opsBox.apiGlobalSearch(opsTok, 'vlan 315', { mode: 'vlan' });
+  assert.strictEqual(gsVlanRange.intentMode, 'vlan');
+  assert.ok(gsVlanRange.items.some(it => it.type === 'port' && it.portId === pB3.PORT_ID), 'VLAN search must expand Trunk ranges like 301-320');
+  assert.ok(gsVlanRange.similarity.some(s => s.kind === 'vlan_neighbor'), 'VLAN search must suggest nearby configured VLANs');
+  assert.ok(gsVlanRange.similarity.some(s => s.kind === 'vlan_free_candidate'), 'VLAN search must suggest closest unused VLAN candidates');
+
+  // 3) Search By Port -> finds exact port + details + LAG siblings + cross-vendor index equivalents + spare ports
+  const gsByPort = opsBox.apiGlobalSearch(opsTok, '10GE1/0/1', { mode: 'port' });
+  const port1Hit = gsByPort.items.find(it => it.type === 'port' && it.details && it.details.portName === '10GE1/0/1');
+  assert.ok(port1Hit && port1Hit.details.bondingGroup === 'Eth-Trunk1' && port1Hit.details.switchHostname === 'SW-OPS-CORE-A');
+  assert.ok(gsByPort.items.some(it => it.type === 'port' && it.details && it.details.switchHostname === 'SW-OPS-DIST-B' && it.details.portName === 'Ethernet1'), 'Port search must surface direct LLDP peer port in results');
+  assert.ok(gsByPort.similarity.some(s => s.kind === 'port_lag_member' && s.title.includes('10GE1/0/2')), 'Port search must recommend sibling LAG member');
+  assert.ok(gsByPort.similarity.some(s => s.kind === 'port_spare_same_speed' && s.portId === pOpsSpare.portId), 'Port search must recommend empty spare port with matching speed');
+
+  const gsByPort4 = opsBox.apiGlobalSearch(opsTok, '10GE1/0/4', { mode: 'port' });
+  assert.ok(gsByPort4.similarity.some(s => s.kind === 'port_equivalent' && s.title.includes('SW-OPS-DIST-B') && s.title.includes('Ethernet4')), 'Port search must recommend cross-vendor index equivalent port');
+
+  // 4) Restricted Staff searching by VLAN 315 or fuzzy Beta must NEVER leak Beta Restricted!
+  const gsStaffVlan315 = opsBox.apiGlobalSearch(staffOpsTok, '315', { mode: 'vlan' });
+  assert.ok(gsStaffVlan315.items.every(it => !JSON.stringify(it).includes('Beta Restricted')), 'Restricted customer must never leak inside port/connection details');
+  const gsStaffFuzzyBeta = opsBox.apiGlobalSearch(staffOpsTok, 'Beta Restrik', { mode: 'user' });
+  assert.ok(!gsStaffFuzzyBeta.similarity.some(s => JSON.stringify(s).includes('Beta Restricted')), 'Fuzzy similarity must strictly obey customer RBAC scope');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

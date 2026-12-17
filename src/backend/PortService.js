@@ -210,7 +210,13 @@ function computePortAllocationMap_(auth) {
       customerId: canSeeCustomer ? custId : "",
       customerName: canSeeCustomer ? clean_(cust && cust.CUSTOMER_NAME) || custId : "Terisi (Pelanggan Terbatas)",
       companyName: canSeeCustomer ? clean_(cust && cust.COMPANY_NAME) : "",
+      externalId: canSeeCustomer ? clean_(cust && cust.ID_PELANGGAN) : "",
+      customerStatus: canSeeCustomer ? clean_(cust && cust.CUSTOMER_STATUS) : "",
+      city: canSeeCustomer ? clean_(cust && cust.CITY) : "",
       vlanMode: clean_(c.VLAN_MODE),
+      vlanId: clean_(c.VLAN_ID),
+      allowedVlans: clean_(c.ALLOWED_VLANS),
+      nativeVlan: clean_(c.NATIVE_VLAN),
       vlanSummary: formatVlanSummarySegment_(c) || clean_(c.VLAN_ID || c.ALLOWED_VLANS),
       connectionStatus: clean_(c.CONNECTION_STATUS) || "Active"
     });
