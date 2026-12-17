@@ -80,11 +80,11 @@
         <button class="btn-primary permission-master-manage" onclick="openMasterDcModal()"><span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Add Data Center</span></button>
       </div>
     </div>
-    <div class="card p-4">
+    <div class="card p-4 space-y-3">
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
         <div class="sm:col-span-5">
-          <label class="field-label">Search Data Center / POP, Switch, Port, atau VLAN</label>
-          <input id="dcInvSearch" type="search" class="field" placeholder="Ketik DC/POP, hostname switch, model, IP, port, VLAN, atau nama pelanggan..." oninput="onDcInventoryFilterChange()">
+          <label class="field-label">Search User / Client, VLAN, Port, Switch, atau DC</label>
+          <input id="dcInvSearch" type="search" class="field" placeholder="Cari nama client, VLAN (mis. 310), nama/nomor port (mis. 10GE1/0/6), switch, atau MAC..." oninput="onDcInventoryFilterChange()">
         </div>
         <div class="sm:col-span-3">
           <label class="field-label">Filter Data Center / POP</label>
@@ -98,7 +98,17 @@
           <button id="dcInvResetBtn" type="button" class="btn-ghost !px-2 !py-1 text-[11px] hidden" onclick="resetDcInventoryFilters()">Reset</button>
         </div>
       </div>
+      <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+        <div id="dcInvSearchModeBar" class="flex flex-wrap items-center gap-1.5">
+          <button type="button" data-dc-mode="auto" class="dc-search-pill active" onclick="setDcInvSearchMode('auto')">Auto (Semua)</button>
+          <button type="button" data-dc-mode="user" class="dc-search-pill" onclick="setDcInvSearchMode('user')">By User / Client</button>
+          <button type="button" data-dc-mode="vlan" class="dc-search-pill" onclick="setDcInvSearchMode('vlan')">By VLAN</button>
+          <button type="button" data-dc-mode="port" class="dc-search-pill" onclick="setDcInvSearchMode('port')">By Port</button>
+        </div>
+        <div class="text-[10.5px] text-slate-400">Menampilkan Client, Switch, Port, VLAN, Status &amp; Rekomendasi Similarity secara instan</div>
+      </div>
     </div>
+    <div id="dcInvSmartResults" class="hidden space-y-3"></div>
     <div id="dcInventoryContainer" class="space-y-4"></div>
   </div>
 

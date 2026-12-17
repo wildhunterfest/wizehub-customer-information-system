@@ -55,28 +55,160 @@ function stripInfraTagText_(text) {
     .trim();
 }
 
+function isPortDownOpStatus_(opStatus) {
+  var low = clean_(opStatus).toLowerCase();
+  return ["down", "inactive", "faulty", "not present", "notpresent", "lowerlayerdown", "dormant", "shutdown", "disabled"].indexOf(low) !== -1;
+}
+
+function vlanSpecContainsId_(spec, targetNum) {
+  if (!targetNum || !spec) return false;
+  var tokens = String(spec).split(/[,\s;/]+/).filter(Boolean);
+  for (var i = 0; i < tokens.length; i++) {
+    var tk = tokens[i].trim();
+    if (/^\d+$/.test(tk)) {
+      if (parseInt(tk, 10) === targetNum) return true;
+      continue;
+    }
+    var m = tk.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (m) {
+      var a = parseInt(m[1], 10);
+      var b = parseInt(m[2], 10);
+      if (targetNum >= Math.min(a, b) && targetNum <= Math.max(a, b)) return true;
+    }
+  }
+  return false;
+}
+
+function extractPortSlotSignature_(rawPort) {
+  var s = clean_(rawPort);
+  if (!s) return { numbers: [], lastNum: null, tailPair: "", isBonding: false, normalized: "" };
+  var numsMatch = s.match(/\d+/g);
+  var numbers = numsMatch ? numsMatch.map(function(x) { return parseInt(x, 10); }) : [];
+  // Abaikan prefix angka speed interface spt "10GE1/0/6" -> [1,0,6], "100GE1/0/1" -> [1,0,1], "40GE1/0/2" -> [1,0,2]
+  var afterSpeed = s.replace(/^(?:400|200|100|50|40|25|10|2\.5|1)G(?:E|bps|b)?/i, "");
+  var portNumsMatch = afterSpeed.match(/\d+/g);
+  var portNums = portNumsMatch ? portNumsMatch.map(function(x) { return parseInt(x, 10); }) : numbers;
+  var lastNum = portNums.length ? portNums[portNums.length - 1] : null;
+  var tailPair = portNums.length >= 2 ? (portNums[portNums.length - 2] + "/" + portNums[portNums.length - 1]) : (lastNum !== null ? String(lastNum) : "");
+  var isBonding = typeof isBondingPortName_ === "function" ? isBondingPortName_(s) : /^(?:po|ag|eth-?trunk|ae|bagg|trk|lag|bond)/i.test(s);
+  var norm = s.toLowerCase().replace(/\s+/g, "").replace(/tengigabitethernet|ten-?gig/g, "10ge").replace(/gigabitethernet|gige/g, "ge").replace(/aggregateport/g, "ag").replace(/port-?channel/g, "po").replace(/ethernet/g, "eth");
+  return { numbers: portNums, lastNum: lastNum, tailPair: tailPair, isBonding: isBonding, normalized: norm };
+}
+
+function computeTextSimilarityPct_(queryText, candidateText) {
+  var q = clean_(queryText).toLowerCase();
+  var c = clean_(candidateText).toLowerCase();
+  if (!q || !c || q.length < 2 || c.length < 2) return 0;
+  if (c === q) return 100;
+  if (c.indexOf(q) === 0) return 94;
+  if (c.indexOf(q) !== -1) return 88;
+
+  var qTokens = q.split(/[\s\-_./:,]+/).filter(function(t) { return t.length >= 2; });
+  var cTokens = c.split(/[\s\-_./:,]+/).filter(function(t) { return t.length >= 2; });
+  var tokenScore = 0;
+  if (qTokens.length > 0 && cTokens.length > 0) {
+    var matchedToks = 0;
+    qTokens.forEach(function(qt) {
+      if (cTokens.some(function(ct) { return ct === qt || ct.indexOf(qt) === 0 || (qt.length >= 3 && ct.indexOf(qt) !== -1); })) {
+        matchedToks++;
+      }
+    });
+    tokenScore = Math.round((matchedToks / qTokens.length) * 84);
+  }
+
+  // Dice character-bigram similarity (tahan typo & kata terpotong)
+  var buildBigrams = function(str) {
+    var s = str.replace(/[^a-z0-9]/g, "");
+    var out = {};
+    var cnt = 0;
+    for (var i = 0; i < s.length - 1; i++) {
+      var bg = s.slice(i, i + 2);
+      out[bg] = (out[bg] || 0) + 1;
+      cnt++;
+    }
+    return { map: out, count: cnt };
+  };
+  var bgQ = buildBigrams(q);
+  var bgC = buildBigrams(c);
+  var diceScore = 0;
+  if (bgQ.count > 0 && bgC.count > 0) {
+    var inter = 0;
+    Object.keys(bgQ.map).forEach(function(k) {
+      if (bgC.map[k]) inter += Math.min(bgQ.map[k], bgC.map[k]);
+    });
+    diceScore = Math.round((2 * inter * 100) / (bgQ.count + bgC.count));
+  }
+  return Math.max(tokenScore, diceScore);
+}
+
+function parseSearchQueryIntent_(qRaw, explicitMode) {
+  var raw = clean_(qRaw);
+  var mode = clean_(explicitMode).toLowerCase() || "auto";
+  if (["auto", "user", "vlan", "port"].indexOf(mode) === -1) mode = "auto";
+  var eff = raw;
+
+  if (/^(?:vlan|v)\s*[:=#]?\s*\d{1,4}$/i.test(raw)) {
+    mode = mode === "auto" ? "vlan" : mode;
+    eff = raw.replace(/^(?:vlan|v)\s*[:=#]?\s*/i, "");
+  } else if (/^vlan\s*[:=#]?\s+.+/i.test(raw)) {
+    mode = mode === "auto" ? "vlan" : mode;
+    eff = raw.replace(/^vlan\s*[:=#]?\s*/i, "");
+  } else if (/^(?:port|int|interface|eth|gi|te|xe|hu|fo|po|ag|ae)\s*[:=#]\s*.+/i.test(raw)) {
+    mode = mode === "auto" ? "port" : mode;
+    eff = raw.replace(/^(?:port|int|interface)\s*[:=#]?\s*/i, "");
+  } else if (/^(?:user|client|pelanggan|cust|customer)\s*[:=#]\s*.+/i.test(raw)) {
+    mode = mode === "auto" ? "user" : mode;
+    eff = raw.replace(/^(?:user|client|pelanggan|cust|customer)\s*[:=#]?\s*/i, "");
+  }
+
+  var cleanLower = clean_(eff).toLowerCase();
+  var vlanNum = null;
+  if (/^\d{1,4}$/.test(cleanLower)) {
+    var vn = parseInt(cleanLower, 10);
+    if (vn >= 1 && vn <= 4094) vlanNum = vn;
+  }
+  var looksLikePort = /\b(?:100ge|40ge|25ge|10ge|ge|gi|te|xe|fe|fa|hu|fo|eth|ethernet|port|po|ag|eth-trunk|ae|bagg|trk|lag|bond)\b/i.test(cleanLower) || /\d+\/\d+(?:\/\d+)?/.test(cleanLower);
+  if (mode === "auto" && looksLikePort && !vlanNum) mode = "port";
+
+  var macQueryHex = (/[a-f0-9][:\-.][a-f0-9]/i.test(raw) || /^[0-9a-f]{4,}$/i.test(raw))
+    ? normalizeMacLookupToken_(raw)
+    : "";
+
+  return {
+    raw: raw,
+    effectiveQuery: eff,
+    cleanLower: cleanLower,
+    mode: mode,
+    vlanNum: vlanNum,
+    looksLikePort: looksLikePort,
+    portSig: extractPortSlotSignature_(eff),
+    macQueryHex: macQueryHex
+  };
+}
+
 /**
- * 1. PENCARIAN GLOBAL UNIVERSAL (Ctrl+K) LINTAS SELURUH MODUL CIS
- * Mencari Pelanggan, Site/Bundling, Switch/DC/Rack, Port + MAC Aktif,
- * Interkoneksi/VLAN, serta Subnet/IP IPAM dengan mematuhi RBAC & masking.
+ * 1. PENCARIAN GLOBAL UNIVERSAL (Ctrl+K & Explorer Smart Search) LINTAS SELURUH MODUL CIS
+ * Mendukung pencarian User/Client, VLAN (termasuk range Trunk/QinQ), Port & Bonding lintas vendor,
+ * MAC Aktif SNMP, Switch/DC/Rack, dan IPAM + rekomendasi similarity otomatis sesuai RBAC.
  */
 function apiGlobalSearch(sessionToken, query, options) {
   var auth = requireAuth_(sessionToken, "customer:view");
   options = options || {};
-  var qRaw = clean_(query);
-  var qLower = qRaw.toLowerCase();
-  var macQueryHex = (/[a-f0-9][:\-.][a-f0-9]/i.test(qRaw) || /^[0-9a-f]{4,}$/i.test(qRaw))
-    ? normalizeMacLookupToken_(qRaw)
-    : "";
+  var intent = parseSearchQueryIntent_(query, options.mode);
+  var qRaw = intent.raw;
+  var qLower = intent.cleanLower;
+  var macQueryHex = intent.macQueryHex;
   var categoryFilter = clean_(options.category).toLowerCase() || "all";
   var limitPerGroup = Math.max(3, Math.min(25, parseInt(options.limit, 10) || 10));
 
-  if (!qRaw || qRaw.length < 2) {
+  if (!qRaw || (qLower.length < 2 && intent.vlanNum === null)) {
     return {
       query: qRaw,
+      intentMode: intent.mode,
       totalMatches: 0,
       counts: { customers: 0, ports: 0, switches: 0, connections: 0, ipam: 0 },
-      items: []
+      items: [],
+      similarity: []
     };
   }
 
@@ -108,6 +240,38 @@ function apiGlobalSearch(sessionToken, query, options) {
     }
   });
 
+  // Master topology lookup maps & pre-indexed telemetry / connections
+  var maps = buildMasterMaps_();
+  var conns = readObjects_(DB.CONNECTIONS).filter(function(cn) { return !isTrue_(cn.IS_DELETED); });
+  var vlansAll = readObjects_(DB.VLAN) || [];
+  var connsByPort = {};
+  var connsByCust = {};
+  var vlansBySwitch = {};
+  conns.forEach(function(cn) {
+    var pid = clean_(cn.PORT_ID);
+    var cid = clean_(cn.CUSTOMER_ID);
+    if (pid) {
+      if (!connsByPort[pid]) connsByPort[pid] = [];
+      connsByPort[pid].push(cn);
+    }
+    if (cid && accessibleCustMap[cid]) {
+      if (!connsByCust[cid]) connsByCust[cid] = [];
+      connsByCust[cid].push(cn);
+    }
+  });
+  vlansAll.forEach(function(v) {
+    var swId = clean_(v.SWITCH_ID);
+    if (!swId) return;
+    if (!vlansBySwitch[swId]) vlansBySwitch[swId] = [];
+    vlansBySwitch[swId].push(v);
+  });
+
+  var telemetryBySwitch = {};
+  Object.keys(maps.switchMap).forEach(function(swId) {
+    var tel = parseJsonSafe_(maps.switchMap[swId].SNMP_TELEMETRY_JSON, null);
+    telemetryBySwitch[swId] = (tel && tel.ports && typeof tel.ports === "object") ? tel.ports : {};
+  });
+
   var resultsByCat = {
     customers: [],
     ports: [],
@@ -132,7 +296,7 @@ function apiGlobalSearch(sessionToken, query, options) {
     return 0;
   }
 
-  // A. Pelanggan & Site
+  // A. Pelanggan & Site beserta binding Switch/Port/VLAN aktifnya
   Object.keys(accessibleCustMap).forEach(function(cid) {
     var c = accessibleCustMap[cid];
     var ext = parseJsonSafe_(c.EXTENDED_FIELDS_JSON, {});
@@ -144,7 +308,38 @@ function apiGlobalSearch(sessionToken, query, options) {
     var secondary = [c.PHONE, c.EMAIL, c.CITY, c.SITE_NAME, c.BANDWIDTH, c.SERVICE_TYPE, ext.VLAN_ID_TEKNIS, c.NOTES].concat(custSites);
     var score = scoreHit(primary, secondary);
     if (score === 0 && custSites.length > 0) score = 68;
+    if (score === 0 && qLower.length >= 3) {
+      var simName = computeTextSimilarityPct_(qLower, [compName, c.CUSTOMER_NAME, ext.ID_PELANGGAN].filter(Boolean).join(" "));
+      if (simName >= 56) score = Math.round(simName * 0.72);
+    }
     if (score === 0) return;
+
+    var custConns = connsByCust[cid] || [];
+    var bindings = custConns.slice(0, 6).map(function(cn) {
+      var sw = maps.switchMap[clean_(cn.SWITCH_ID)];
+      var pt = maps.portMap[clean_(cn.PORT_ID)];
+      var rk = sw ? maps.rackMap[clean_(sw.RACK_ID)] : null;
+      var dc = maps.dcMap[clean_(cn.DATA_CENTER_ID)] || (rk ? maps.dcMap[clean_(rk.DC_ID)] : null);
+      var pTel = (sw && pt && telemetryBySwitch[clean_(sw.SWITCH_ID)] && telemetryBySwitch[clean_(sw.SWITCH_ID)][clean_(pt.PORT_ID)]) || null;
+      var vSum = typeof formatVlanSummarySegment_ === "function" ? formatVlanSummarySegment_(cn) : clean_(cn.ALLOWED_VLANS || cn.VLAN_ID);
+      return {
+        interconnectionId: clean_(cn.INTERCONNECTION_ID),
+        dcCode: dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
+        rackName: rk ? clean_(rk.RACK_NAME) : "",
+        switchId: sw ? clean_(sw.SWITCH_ID) : "",
+        switchHostname: sw ? clean_(sw.HOSTNAME) : "",
+        portId: pt ? clean_(pt.PORT_ID) : "",
+        portName: pt ? clean_(pt.PORT_NAME) : "",
+        portType: pt ? clean_(pt.PORT_TYPE) : "",
+        bondingGroup: pt ? clean_(pt.BONDING_GROUP) : "",
+        operationalStatus: pt ? (clean_(pt.OPERATIONAL_STATUS) || "Up") : "",
+        vlanMode: clean_(cn.VLAN_MODE),
+        vlanSummary: vSum || clean_(cn.ALLOWED_VLANS || cn.VLAN_ID),
+        connectionStatus: clean_(cn.CONNECTION_STATUS) || "Active",
+        trafficInBps: pTel && pTel.inBps != null ? Number(pTel.inBps) : null,
+        trafficOutBps: pTel && pTel.outBps != null ? Number(pTel.outBps) : null
+      };
+    });
 
     var subParts = [];
     if (clean_(c.ID_PELANGGAN || ext.ID_PELANGGAN)) subParts.push(clean_(c.ID_PELANGGAN || ext.ID_PELANGGAN));
@@ -152,6 +347,12 @@ function apiGlobalSearch(sessionToken, query, options) {
     if (clean_(c.CITY)) subParts.push(clean_(c.CITY));
     if (custIp) subParts.push("IP: " + custIp);
     if (custSn) subParts.push("SN: " + custSn);
+    if (bindings.length > 0) {
+      var b0 = bindings[0];
+      subParts.push([b0.switchHostname, b0.portName, b0.vlanSummary].filter(Boolean).join(" · ") + (bindings.length > 1 ? (" (+" + (bindings.length - 1) + " port)") : ""));
+    } else if (ext.VLAN_ID_TEKNIS || ext.PORT) {
+      subParts.push([ext.SWITCH, ext.PORT, ext.VLAN_ID_TEKNIS ? ("VLAN " + ext.VLAN_ID_TEKNIS) : ""].filter(Boolean).join(" · "));
+    }
     if (custSites.length > 0) subParts.push("Site: " + custSites.slice(0, 2).join(", "));
 
     resultsByCat.customers.push({
@@ -163,19 +364,18 @@ function apiGlobalSearch(sessionToken, query, options) {
       title: compName || cid,
       subtitle: subParts.join(" · ") || clean_(c.CUSTOMER_TYPE),
       badge: clean_(c.CUSTOMER_STATUS) || "Active",
-      badgeTone: clean_(c.CUSTOMER_STATUS) === "Active" ? "green" : "gray"
+      badgeTone: clean_(c.CUSTOMER_STATUS) === "Active" ? "green" : "gray",
+      details: {
+        customerId: cid,
+        externalId: clean_(c.ID_PELANGGAN || ext.ID_PELANGGAN),
+        customerStatus: clean_(c.CUSTOMER_STATUS) || "Active",
+        city: clean_(c.CITY),
+        bandwidth: clean_(c.BANDWIDTH),
+        ipAddress: custIp,
+        snOnu: custSn,
+        bindings: bindings
+      }
     });
-  });
-
-  // Master topology lookup maps
-  var maps = buildMasterMaps_();
-  var conns = readObjects_(DB.CONNECTIONS).filter(function(cn) { return !isTrue_(cn.IS_DELETED); });
-  var connsByPort = {};
-  conns.forEach(function(cn) {
-    var pid = clean_(cn.PORT_ID);
-    if (!pid) return;
-    if (!connsByPort[pid]) connsByPort[pid] = [];
-    connsByPort[pid].push(cn);
   });
 
   // B. Data Center, Rack & Switch
@@ -227,16 +427,50 @@ function apiGlobalSearch(sessionToken, query, options) {
         badgeTone: clean_(sw.LAST_TRAP_TYPE) === "SNMP Error" ? "red" : "green"
       });
     });
+
+    // VLAN Policy hits matching VLAN ID or VLAN Name
+    vlansAll.forEach(function(v) {
+      var sw = maps.switchMap[clean_(v.SWITCH_ID)];
+      if (!sw) return;
+      var rk = maps.rackMap[clean_(sw.RACK_ID)];
+      var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+      var vIdStr = clean_(v.VLAN_ID);
+      var vName = clean_(v.VLAN_NAME);
+      var score = scoreHit([vIdStr, "vlan " + vIdStr, vName], [v.MODE_ALLOWED, sw.HOSTNAME, dc && dc.DC_CODE]);
+      if (!score && intent.vlanNum && parseInt(vIdStr, 10) === intent.vlanNum) score = 100;
+      if (!score) return;
+
+      resultsByCat.switches.push({
+        category: "switches",
+        type: "vlan_policy",
+        score: score,
+        id: clean_(v.VLAN_POLICY_ID) || (sw.SWITCH_ID + ":" + vIdStr),
+        vlanPolicyId: clean_(v.VLAN_POLICY_ID),
+        vlanId: vIdStr,
+        switchId: clean_(sw.SWITCH_ID),
+        dcId: dc ? clean_(dc.DC_ID) : "",
+        title: "VLAN " + vIdStr + (vName ? (" — " + vName) : ""),
+        subtitle: [
+          dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
+          clean_(sw.HOSTNAME),
+          v.MODE_ALLOWED ? ("Mode: " + clean_(v.MODE_ALLOWED)) : ""
+        ].filter(Boolean).join(" · "),
+        badge: clean_(v.STATUS) || "Active",
+        badgeTone: clean_(v.STATUS) === "Active" ? "blue" : "gray",
+        details: {
+          vlanId: vIdStr,
+          vlanName: vName,
+          modeAllowed: clean_(v.MODE_ALLOWED),
+          switchHostname: clean_(sw.HOSTNAME),
+          dcCode: dc ? clean_(dc.DC_CODE || dc.DC_NAME) : ""
+        }
+      });
+    });
   }
 
-  // C. Switch Ports + SNMP Telemetry (LLDP + Active MAC Addresses)
+  // C. Switch Ports + SNMP Telemetry (LLDP + Active MAC Addresses + Client + Expanded VLAN Ranges)
+  var matchedPortsForSim = [];
   if (canViewMaster || canViewInterconn) {
-    var telemetryBySwitch = {};
-    Object.keys(maps.switchMap).forEach(function(swId) {
-      var tel = parseJsonSafe_(maps.switchMap[swId].SNMP_TELEMETRY_JSON, null);
-      telemetryBySwitch[swId] = (tel && tel.ports && typeof tel.ports === "object") ? tel.ports : {};
-    });
-
     Object.keys(maps.portMap).forEach(function(pid) {
       var p = maps.portMap[pid];
       var sw = maps.switchMap[clean_(p.SWITCH_ID)];
@@ -246,17 +480,36 @@ function apiGlobalSearch(sessionToken, query, options) {
 
       var portConns = connsByPort[pid] || [];
       var connCustNames = [];
+      var connExtIds = [];
       var connVlans = [];
+      var connModes = [];
+      var accessibleClients = [];
       portConns.forEach(function(cn) {
         var cid = clean_(cn.CUSTOMER_ID);
         if (accessibleCustMap[cid]) {
-          connCustNames.push(allCustNameMap[cid] || cid);
+          var cObj = accessibleCustMap[cid];
+          var cNm = allCustNameMap[cid] || cid;
+          connCustNames.push(cNm);
+          if (clean_(cObj.ID_PELANGGAN)) connExtIds.push(clean_(cObj.ID_PELANGGAN));
+          accessibleClients.push({
+            customerId: cid,
+            customerName: cNm,
+            externalId: clean_(cObj.ID_PELANGGAN),
+            customerStatus: clean_(cObj.CUSTOMER_STATUS) || "Active",
+            connectionStatus: clean_(cn.CONNECTION_STATUS) || "Active",
+            vlanMode: clean_(cn.VLAN_MODE),
+            vlanSummary: (typeof formatVlanSummarySegment_ === "function" ? formatVlanSummarySegment_(cn) : "") || clean_(cn.ALLOWED_VLANS || cn.VLAN_ID)
+          });
         }
         var v = clean_(cn.ALLOWED_VLANS || cn.VLAN_ID);
         if (v) connVlans.push(v);
+        if (clean_(cn.VLAN_MODE)) connModes.push(clean_(cn.VLAN_MODE));
       });
 
       var lldp = pTel && pTel.lldpNeighbor ? clean_(pTel.lldpNeighbor) : "";
+      var ifAlias = pTel && pTel.ifAlias ? clean_(pTel.ifAlias) : "";
+      var pVlanLive = pTel && pTel.vlan ? String(pTel.vlan) : "";
+      var pTaggedLive = pTel && Array.isArray(pTel.taggedVlans) ? pTel.taggedVlans.join(",") : clean_(pTel && pTel.taggedVlans);
       var macList = (pTel && Array.isArray(pTel.macList)) ? pTel.macList : [];
       var matchedMac = null;
       if (macQueryHex && macQueryHex.length >= 4) {
@@ -271,25 +524,66 @@ function apiGlobalSearch(sessionToken, query, options) {
 
       var cleanNotes = stripInfraTagText_(p.NOTES);
       var cleanTarget = stripInfraTagText_(p.UPLINK_TARGET);
-      var score = scoreHit(
-        [pid, p.PORT_NAME, p.BONDING_GROUP, cleanTarget, cleanNotes],
-        [lldp, sw && sw.HOSTNAME, dc && dc.DC_CODE].concat(connCustNames).concat(connVlans)
-      );
-      if (matchedMac) score = Math.max(score, 96);
+      var pSig = extractPortSlotSignature_(p.PORT_NAME);
+
+      var primaryList = [pid, p.PORT_NAME, p.BONDING_GROUP, cleanTarget, cleanNotes, ifAlias].concat(connCustNames).concat(connExtIds);
+      var secondaryList = [lldp, sw && sw.HOSTNAME, dc && dc.DC_CODE, pVlanLive, pTaggedLive, p.PORT_TYPE, p.PORT_ROLE].concat(connVlans);
+      var score = scoreHit(primaryList, secondaryList);
+      var matchReasons = [];
+
+      if (matchedMac) {
+        score = Math.max(score, 96);
+        matchReasons.push("MAC SNMP " + matchedMac);
+      }
+
+      if (intent.vlanNum) {
+        var inConnRange = connVlans.some(function(spec) { return vlanSpecContainsId_(spec, intent.vlanNum); });
+        var inLiveVlan = (pVlanLive && parseInt(pVlanLive, 10) === intent.vlanNum) || vlanSpecContainsId_(pTaggedLive, intent.vlanNum);
+        var inNotesVlan = vlanSpecContainsId_((cleanNotes.match(/vlan[:\s]*([0-9,\-\s]+)/i) || [])[1] || "", intent.vlanNum);
+        if (inConnRange || inLiveVlan || inNotesVlan) {
+          score = Math.max(score, inConnRange ? 92 : 84);
+          matchReasons.push("Carry VLAN " + intent.vlanNum);
+        }
+      }
+
+      if (intent.portSig && intent.portSig.normalized && pSig.normalized) {
+        if (pSig.normalized === intent.portSig.normalized) {
+          score = Math.max(score, 98);
+          matchReasons.push("Exact Port");
+        } else if (intent.portSig.tailPair && pSig.tailPair && pSig.tailPair === intent.portSig.tailPair && intent.portSig.numbers.length >= 2) {
+          score = Math.max(score, 78);
+          matchReasons.push("Port Index " + pSig.tailPair);
+        }
+      }
+
+      if (!score && qLower.length >= 3) {
+        var bestCustSim = 0;
+        connCustNames.concat([cleanNotes, cleanTarget, ifAlias]).forEach(function(txt) {
+          var sPct = computeTextSimilarityPct_(qLower, txt);
+          if (sPct > bestCustSim) bestCustSim = sPct;
+        });
+        if (bestCustSim >= 60) {
+          score = Math.round(bestCustSim * 0.7);
+          matchReasons.push("Mirip " + bestCustSim + "%");
+        }
+      }
+
       if (!score) return;
 
       var opStatus = clean_(p.OPERATIONAL_STATUS) || "Up";
-      var isDown = ["down", "inactive", "faulty", "not present", "notpresent", "lowerlayerdown", "dormant", "shutdown", "disabled"].indexOf(opStatus.toLowerCase()) !== -1;
-      var desc = cleanNotes || cleanTarget || connCustNames.slice(0, 2).join(", ");
+      var isDown = isPortDownOpStatus_(opStatus);
+      var desc = connCustNames.length ? connCustNames.slice(0, 2).join(", ") : (cleanNotes || cleanTarget || ifAlias);
+      var allVlanDisplay = connVlans.length ? connVlans.join(", ") : (pTaggedLive || pVlanLive || "");
       var sub = [
         dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
         desc,
+        clean_(p.BONDING_GROUP) ? ("LAG: " + clean_(p.BONDING_GROUP)) : "",
         matchedMac ? ("MAC: " + matchedMac) : "",
         lldp ? ("LLDP: " + lldp) : "",
-        connVlans.length ? ("VLAN " + connVlans.join(", ")) : ""
+        allVlanDisplay ? ("VLAN " + allVlanDisplay) : ""
       ].filter(Boolean).join(" · ");
 
-      resultsByCat.ports.push({
+      var rowObj = {
         category: "ports",
         type: "port",
         score: score,
@@ -299,9 +593,34 @@ function apiGlobalSearch(sessionToken, query, options) {
         dcId: dc ? clean_(dc.DC_ID) : "",
         title: (sw ? clean_(sw.HOSTNAME) : clean_(p.SWITCH_ID)) + " : " + clean_(p.PORT_NAME),
         subtitle: sub || (clean_(p.PORT_TYPE) + " · " + clean_(p.PORT_ROLE)),
-        badge: isDown ? "Down" : "Up",
-        badgeTone: isDown ? "gray" : "green"
-      });
+        badge: isDown ? "Down" : (portConns.length > 0 || clean_(p.UPLINK_TARGET) ? "Up · Terisi" : "Up"),
+        badgeTone: isDown ? "red" : "green",
+        details: {
+          dcCode: dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
+          rackName: rk ? clean_(rk.RACK_NAME) : "",
+          switchId: sw ? clean_(sw.SWITCH_ID) : "",
+          switchHostname: sw ? clean_(sw.HOSTNAME) : "",
+          switchModel: sw ? [sw.VENDOR, sw.MODEL].filter(Boolean).join(" ") : "",
+          portId: pid,
+          portName: clean_(p.PORT_NAME),
+          portType: clean_(p.PORT_TYPE),
+          portRole: clean_(p.PORT_ROLE),
+          bondingGroup: clean_(p.BONDING_GROUP),
+          operationalStatus: opStatus,
+          isDown: isDown,
+          vlanMode: connModes.length ? connModes[0] : (pTaggedLive ? "Trunk" : (pVlanLive ? "Access" : "")),
+          vlanSummary: allVlanDisplay,
+          clients: accessibleClients,
+          description: cleanNotes || cleanTarget || ifAlias,
+          lldpNeighbor: lldp,
+          trafficInBps: pTel && pTel.inBps != null ? Number(pTel.inBps) : null,
+          trafficOutBps: pTel && pTel.outBps != null ? Number(pTel.outBps) : null,
+          rxDbm: pTel && pTel.rxDbm != null ? Number(pTel.rxDbm) : null,
+          matchReason: matchReasons.join(" · ")
+        }
+      };
+      resultsByCat.ports.push(rowObj);
+      matchedPortsForSim.push({ port: p, sw: sw, dc: dc, pTel: pTel, clients: accessibleClients, vlans: allVlanDisplay, isDown: isDown });
     });
   }
 
@@ -313,12 +632,18 @@ function apiGlobalSearch(sessionToken, query, options) {
       var sw = maps.switchMap[clean_(cn.SWITCH_ID)];
       var pt = maps.portMap[clean_(cn.PORT_ID)];
       var dc = maps.dcMap[clean_(cn.DATA_CENTER_ID)];
+      var custObj = accessibleCustMap[cid];
       var custName = allCustNameMap[cid] || cid;
-      var primary = [cn.INTERCONNECTION_ID, cn.VLAN_ID, cn.ALLOWED_VLANS, custName];
+      var pTel = (sw && pt && telemetryBySwitch[clean_(sw.SWITCH_ID)] && telemetryBySwitch[clean_(sw.SWITCH_ID)][clean_(pt.PORT_ID)]) || null;
+      var primary = [cn.INTERCONNECTION_ID, cn.VLAN_ID, cn.ALLOWED_VLANS, custName, custObj && custObj.ID_PELANGGAN];
       var secondary = [cn.KETERANGAN_DATA_CENTER, cn.INTERCONNECTION_NOTES, sw && sw.HOSTNAME, pt && pt.PORT_NAME, dc && dc.DC_CODE];
       var score = scoreHit(primary, secondary);
+      if (intent.vlanNum && (vlanSpecContainsId_(cn.ALLOWED_VLANS, intent.vlanNum) || vlanSpecContainsId_(cn.VLAN_ID, intent.vlanNum))) {
+        score = Math.max(score, 95);
+      }
       if (!score) return;
 
+      var vSummary = (typeof formatVlanSummarySegment_ === "function" ? formatVlanSummarySegment_(cn) : "") || ("VLAN " + clean_(cn.ALLOWED_VLANS || cn.VLAN_ID || "-"));
       resultsByCat.connections.push({
         category: "connections",
         type: "connection",
@@ -327,15 +652,34 @@ function apiGlobalSearch(sessionToken, query, options) {
         customerId: cid,
         switchId: clean_(cn.SWITCH_ID),
         portId: clean_(cn.PORT_ID),
-        title: custName + " · VLAN " + clean_(cn.ALLOWED_VLANS || cn.VLAN_ID || "-"),
+        title: custName + " · " + vSummary,
         subtitle: [
           dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
           sw ? clean_(sw.HOSTNAME) : "",
           pt ? clean_(pt.PORT_NAME) : "",
+          pt && pt.OPERATIONAL_STATUS ? pt.OPERATIONAL_STATUS : "",
           clean_(cn.VLAN_MODE)
         ].filter(Boolean).join(" · "),
         badge: clean_(cn.CONNECTION_STATUS) || "Active",
-        badgeTone: clean_(cn.CONNECTION_STATUS) === "Active" ? "green" : "gray"
+        badgeTone: clean_(cn.CONNECTION_STATUS) === "Active" ? "green" : "gray",
+        details: {
+          customerId: cid,
+          customerName: custName,
+          externalId: clean_(custObj && custObj.ID_PELANGGAN),
+          customerStatus: clean_(custObj && custObj.CUSTOMER_STATUS) || "Active",
+          dcCode: dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
+          switchId: clean_(cn.SWITCH_ID),
+          switchHostname: sw ? clean_(sw.HOSTNAME) : "",
+          portId: clean_(cn.PORT_ID),
+          portName: pt ? clean_(pt.PORT_NAME) : "",
+          portType: pt ? clean_(pt.PORT_TYPE) : "",
+          bondingGroup: pt ? clean_(pt.BONDING_GROUP) : "",
+          operationalStatus: pt ? (clean_(pt.OPERATIONAL_STATUS) || "Up") : "",
+          vlanMode: clean_(cn.VLAN_MODE),
+          vlanSummary: clean_(cn.ALLOWED_VLANS || cn.VLAN_ID),
+          trafficInBps: pTel && pTel.inBps != null ? Number(pTel.inBps) : null,
+          trafficOutBps: pTel && pTel.outBps != null ? Number(pTel.outBps) : null
+        }
       });
     });
   }
@@ -349,6 +693,7 @@ function apiGlobalSearch(sessionToken, query, options) {
       if (cid && !accessibleCustMap[cid]) return;
       var custNm = cid ? (allCustNameMap[cid] || cid) : clean_(s.RAW_CLIENT_NAME);
       var score = scoreHit([s.CIDR, s.SUBNET_ID, s.VLAN_ID, custNm], [s.SUBNET_NAME, s.GATEWAY, s.GATEWAY_ROUTER, s.TICKET_NO, s.NOTES, s.OWNER_ENTITY]);
+      if (intent.vlanNum && vlanSpecContainsId_(s.VLAN_ID, intent.vlanNum)) score = Math.max(score, 80);
       if (!score) return;
 
       resultsByCat.ipam.push({
@@ -376,6 +721,7 @@ function apiGlobalSearch(sessionToken, query, options) {
       if (macQueryHex && macQueryHex.length >= 4 && clean_(a.MAC_ADDRESS) && normalizeMacLookupToken_(a.MAC_ADDRESS).indexOf(macQueryHex) !== -1) {
         score = Math.max(score, 95);
       }
+      if (intent.vlanNum && vlanSpecContainsId_(a.VLAN_ID, intent.vlanNum)) score = Math.max(score, 75);
       if (!score) return;
 
       resultsByCat.ipam.push({
@@ -399,6 +745,22 @@ function apiGlobalSearch(sessionToken, query, options) {
       });
     });
   }
+
+  var similarity = buildSearchSimilarityRecommendations_({
+    intent: intent,
+    maps: maps,
+    vlansAll: vlansAll,
+    vlansBySwitch: vlansBySwitch,
+    connsByPort: connsByPort,
+    accessibleCustMap: accessibleCustMap,
+    allCustNameMap: allCustNameMap,
+    telemetryBySwitch: telemetryBySwitch,
+    matchedPorts: matchedPortsForSim,
+    exactPortIds: resultsByCat.ports.map(function(x) { return x.portId; }),
+    exactCustIds: resultsByCat.customers.map(function(x) { return x.customerId; }),
+    canViewMaster: canViewMaster,
+    canViewInterconn: canViewInterconn
+  });
 
   var counts = {
     customers: resultsByCat.customers.length,
@@ -429,11 +791,233 @@ function apiGlobalSearch(sessionToken, query, options) {
 
   return {
     query: qRaw,
+    intentMode: intent.mode,
     category: categoryFilter,
     totalMatches: totalMatches,
     counts: counts,
-    items: items
+    items: items,
+    similarity: similarity
   };
+}
+
+function buildSearchSimilarityRecommendations_(ctx) {
+  if (!ctx || (!ctx.canViewMaster && !ctx.canViewInterconn)) return [];
+  var intent = ctx.intent;
+  var maps = ctx.maps;
+  var recs = [];
+  var seenKeys = {};
+  var kindCounts = {};
+  var exactPortSet = {};
+  (ctx.exactPortIds || []).forEach(function(id) { exactPortSet[id] = true; });
+  var exactCustSet = {};
+  (ctx.exactCustIds || []).forEach(function(id) { exactCustSet[id] = true; });
+
+  function pushRec(rec) {
+    if (!rec || !rec.key || seenKeys[rec.key]) return;
+    seenKeys[rec.key] = true;
+    recs.push(rec);
+  }
+
+  var qLower = intent.cleanLower;
+
+  // 1. VLAN Similarity (VLAN Berdekatan / Seri Mirip & VLAN ID Kosong Terdekat)
+  if (intent.vlanNum && (intent.mode === "vlan" || intent.mode === "auto")) {
+    var targetV = intent.vlanNum;
+    var targetSwIds = {};
+    ctx.matchedPorts.forEach(function(mp) { if (mp.sw) targetSwIds[clean_(mp.sw.SWITCH_ID)] = true; });
+
+    (ctx.vlansAll || []).forEach(function(v) {
+      var vNum = parseInt(clean_(v.VLAN_ID), 10);
+      if (!vNum || vNum === targetV) return;
+      var sw = maps.switchMap[clean_(v.SWITCH_ID)];
+      if (!sw) return;
+      var rk = maps.rackMap[clean_(sw.RACK_ID)];
+      var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+      var diff = Math.abs(vNum - targetV);
+      var sameStrPattern = String(vNum).indexOf(String(targetV)) !== -1 || (String(targetV).length >= 2 && String(vNum).slice(-String(targetV).length) === String(targetV));
+      if (diff > 15 && !sameStrPattern) return;
+
+      var simPct = diff <= 2 ? 93 : (diff <= 5 ? 86 : (sameStrPattern ? 80 : 72));
+      var reason = sameStrPattern && diff > 15 ? ("Seri VLAN " + targetV) : ("VLAN Berdekatan (±" + diff + ")");
+      pushRec({
+        key: "vlan:" + clean_(sw.SWITCH_ID) + ":" + vNum,
+        kind: "vlan_neighbor",
+        similarityPct: simPct,
+        reason: reason,
+        title: "VLAN " + vNum + (clean_(v.VLAN_NAME) ? (" — " + clean_(v.VLAN_NAME)) : ""),
+        subtitle: [dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "", clean_(sw.HOSTNAME), clean_(v.MODE_ALLOWED)].filter(Boolean).join(" · "),
+        badge: clean_(v.STATUS) || "Active",
+        badgeTone: "blue",
+        switchId: clean_(sw.SWITCH_ID),
+        dcId: dc ? clean_(dc.DC_ID) : "",
+        vlanId: String(vNum)
+      });
+    });
+
+    // Rekomendasi VLAN Kosong Terdekat pada Switch yang terlibat
+    var focusSwIds = Object.keys(targetSwIds);
+    if (!focusSwIds.length) {
+      focusSwIds = Object.keys(maps.switchMap).slice(0, 2);
+    }
+    focusSwIds.slice(0, 2).forEach(function(swId) {
+      var sw = maps.switchMap[swId];
+      if (!sw) return;
+      var rk = maps.rackMap[clean_(sw.RACK_ID)];
+      var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+      var usedSet = {};
+      (ctx.vlansBySwitch[swId] || []).forEach(function(vx) {
+        var vn = parseInt(clean_(vx.VLAN_ID), 10);
+        if (vn) usedSet[vn] = true;
+      });
+      var candidates = [];
+      for (var d = 1; d <= 20 && candidates.length < 3; d++) {
+        if (targetV + d <= 4094 && !usedSet[targetV + d]) candidates.push(targetV + d);
+        if (candidates.length < 3 && targetV - d >= 2 && !usedSet[targetV - d]) candidates.push(targetV - d);
+      }
+      if (candidates.length > 0) {
+        candidates.sort(function(a, b) { return a - b; });
+        pushRec({
+          key: "vlan-free:" + swId + ":" + candidates[0],
+          kind: "vlan_free_candidate",
+          similarityPct: 90,
+          reason: "VLAN Kosong Terdekat",
+          title: "Rekomendasi VLAN Bebas: " + candidates.join(", ") + " (" + clean_(sw.HOSTNAME) + ")",
+          subtitle: (dc ? clean_(dc.DC_CODE || dc.DC_NAME) + " · " : "") + "Belum terdaftar di VLAN Policy " + clean_(sw.HOSTNAME),
+          badge: "Siap Pakai",
+          badgeTone: "green",
+          switchId: swId,
+          dcId: dc ? clean_(dc.DC_ID) : "",
+          vlanId: String(candidates[0])
+        });
+      }
+    });
+  }
+
+  // 2. Port Similarity (Ekuivalen Lintas Switch, Port Kosong Rate Sama, Member Bonding)
+  if ((intent.portSig && intent.portSig.lastNum !== null && (intent.mode === "port" || intent.mode === "auto")) || ctx.matchedPorts.length > 0) {
+    var refSig = intent.portSig && intent.portSig.lastNum !== null ? intent.portSig : null;
+    var refPort = ctx.matchedPorts.length > 0 ? ctx.matchedPorts[0].port : null;
+    var refTel = ctx.matchedPorts.length > 0 ? ctx.matchedPorts[0].pTel : null;
+    var refLldpLow = refTel && refTel.lldpNeighbor ? clean_(refTel.lldpNeighbor).toLowerCase() : "";
+    var refSpeed = refPort ? parseNominalPortSpeedMbps_(refPort.PORT_TYPE, refPort.PORT_NAME) : 0;
+    var refSwId = refPort ? clean_(refPort.SWITCH_ID) : "";
+    var refBond = refPort ? clean_(refPort.BONDING_GROUP) : "";
+
+    Object.keys(maps.portMap).forEach(function(pid) {
+      var p = maps.portMap[pid];
+      if (exactPortSet[pid] || isBondingPortRow_(p)) return;
+      var sw = maps.switchMap[clean_(p.SWITCH_ID)];
+      if (!sw) return;
+      var rk = maps.rackMap[clean_(sw.RACK_ID)];
+      var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+      var opDown = isPortDownOpStatus_(p.OPERATIONAL_STATUS);
+      var conns = ctx.connsByPort[pid] || [];
+      var isEmpty = !opDown && conns.length === 0 && !clean_(p.UPLINK_TARGET);
+      var pSpd = parseNominalPortSpeedMbps_(p.PORT_TYPE, p.PORT_NAME);
+      var pSig = extractPortSlotSignature_(p.PORT_NAME);
+
+      var clientNames = [];
+      conns.forEach(function(cn) {
+        var cid = clean_(cn.CUSTOMER_ID);
+        if (ctx.accessibleCustMap[cid]) clientNames.push(ctx.allCustNameMap[cid] || cid);
+      });
+
+      if (refBond && clean_(p.BONDING_GROUP) === refBond && clean_(p.SWITCH_ID) === refSwId) {
+        pushRec({
+          key: "port-lag:" + pid,
+          kind: "port_lag_member",
+          similarityPct: 95,
+          reason: "Member " + refBond,
+          title: clean_(sw.HOSTNAME) + " : " + clean_(p.PORT_NAME),
+          subtitle: [clean_(p.PORT_TYPE), clientNames.join(", ") || clean_(p.UPLINK_TARGET || p.NOTES)].filter(Boolean).join(" · "),
+          badge: opDown ? "Down" : "Up",
+          badgeTone: opDown ? "red" : "green",
+          switchId: clean_(sw.SWITCH_ID),
+          portId: pid,
+          dcId: dc ? clean_(dc.DC_ID) : ""
+        });
+        return;
+      }
+
+      if (refSwId && clean_(p.SWITCH_ID) === refSwId && isEmpty && (!refSpeed || pSpd === refSpeed)) {
+        pushRec({
+          key: "port-spare:" + pid,
+          kind: "port_spare_same_speed",
+          similarityPct: 88,
+          reason: "Port Kosong " + (clean_(p.PORT_TYPE) || "Serupa"),
+          title: clean_(sw.HOSTNAME) + " : " + clean_(p.PORT_NAME) + " (Siap Pakai)",
+          subtitle: [dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "", clean_(p.PORT_TYPE), "Status: Kosong · Role " + clean_(p.PORT_ROLE || "Client")].filter(Boolean).join(" · "),
+          badge: "Kosong",
+          badgeTone: "blue",
+          switchId: clean_(sw.SWITCH_ID),
+          portId: pid,
+          dcId: dc ? clean_(dc.DC_ID) : ""
+        });
+        return;
+      }
+
+      if (refSig && pSig.lastNum !== null && pSig.lastNum === refSig.lastNum) {
+        var sameTail = !!(refSig.tailPair && pSig.tailPair === refSig.tailPair);
+        var sameSpd = !!(refSpeed && pSpd && pSpd === refSpeed);
+        var differentSwitch = clean_(sw.SWITCH_ID) !== refSwId;
+        var lldpPeer = !!(refLldpLow && clean_(sw.HOSTNAME) && refLldpLow.indexOf(clean_(sw.HOSTNAME).toLowerCase()) !== -1);
+        var simPct = (sameTail ? 84 : 74) + (sameSpd ? 7 : 0) + (differentSwitch ? 2 : 0) + (lldpPeer ? 6 : 0);
+        pushRec({
+          key: "port-equiv:" + pid,
+          kind: "port_equivalent",
+          similarityPct: Math.min(94, simPct),
+          reason: (sameTail ? ("Pola Port " + pSig.tailPair) : ("Port Index #" + pSig.lastNum)) + (sameSpd && p.PORT_TYPE ? (" · " + p.PORT_TYPE) : "") + (lldpPeer ? " · Peer LLDP" : ""),
+          title: clean_(sw.HOSTNAME) + " : " + clean_(p.PORT_NAME),
+          subtitle: [dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "", clean_(p.PORT_TYPE), clientNames.join(", ") || stripInfraTagText_(p.NOTES || p.UPLINK_TARGET) || "Kosong"].filter(Boolean).join(" · "),
+          badge: opDown ? "Down" : (conns.length || clean_(p.UPLINK_TARGET) ? "Up · Terisi" : "Kosong"),
+          badgeTone: opDown ? "red" : (conns.length || clean_(p.UPLINK_TARGET) ? "green" : "gray"),
+          switchId: clean_(sw.SWITCH_ID),
+          portId: pid,
+          dcId: dc ? clean_(dc.DC_ID) : ""
+        });
+      }
+    });
+  }
+
+  // 3. Fuzzy User / Description Similarity jika hasil eksak terbatas atau mode user
+  if (qLower.length >= 3 && (intent.mode === "user" || intent.mode === "auto")) {
+    Object.keys(ctx.accessibleCustMap).forEach(function(cid) {
+      if (exactCustSet[cid]) return;
+      var c = ctx.accessibleCustMap[cid];
+      var cname = clean_(c.COMPANY_NAME || c.CUSTOMER_NAME);
+      var simPct = computeTextSimilarityPct_(qLower, cname);
+      if (simPct >= 48) {
+        pushRec({
+          key: "cust-sim:" + cid,
+          kind: "customer_fuzzy",
+          similarityPct: simPct,
+          reason: "Kemiripan Nama (" + simPct + "%)",
+          title: cname,
+          subtitle: [clean_(c.ID_PELANGGAN), clean_(c.CITY), clean_(c.SERVICE_TYPE)].filter(Boolean).join(" · ") || cid,
+          badge: clean_(c.CUSTOMER_STATUS) || "Active",
+          badgeTone: clean_(c.CUSTOMER_STATUS) === "Active" ? "green" : "gray",
+          customerId: cid
+        });
+      }
+    });
+  }
+
+  recs.sort(function(a, b) {
+    return (b.similarityPct || 0) - (a.similarityPct || 0);
+  });
+  var diverse = [];
+  var swKindCounts = {};
+  recs.forEach(function(r) {
+    var k = r.kind || "other";
+    var maxPerKind = k === "port_equivalent" ? 8 : 4;
+    var swKey = k + ":" + clean_(r.switchId || r.dcId || "");
+    kindCounts[k] = (kindCounts[k] || 0) + 1;
+    swKindCounts[swKey] = (swKindCounts[swKey] || 0) + 1;
+    if (kindCounts[k] <= maxPerKind && (k !== "port_equivalent" || swKindCounts[swKey] <= 1) && diverse.length < 16) {
+      diverse.push(r);
+    }
+  });
+  return diverse;
 }
 
 /**

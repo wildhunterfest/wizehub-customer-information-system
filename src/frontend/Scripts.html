@@ -71,6 +71,12 @@ const state = {
   masterPortMode: 'bulk',
   activeConnectionTab: 'list',
   dcInvRefreshTimer: null,
+  dcInvSearchMode: 'auto',
+  dcInvSmartStatusFilter: 'all',
+  dcInvShowAllSmart: false,
+  dcInvRemoteTimer: null,
+  dcInvRemoteSeq: 0,
+  dcInvRemoteData: null,
   ipamTab: 'subnets',
   ipamEntity: 'ALL',
   ipamIncludeCross: false,
@@ -4623,10 +4629,170 @@ function renderSwitchVlanPoliciesHtml(sw, swVlans, canManage) {
   return `${headerHtml}${filterHtml}<div id="swVlanList-${escapeHtml(swId)}" class="flex flex-wrap gap-1 ${isLong ? 'max-h-52 overflow-y-auto pr-1 pt-0.5' : ''}">${chipsHtml}</div>`;
 }
 
+function parseDcExplorerIntent(rawQ, explicitMode) {
+  const raw = String(rawQ || '').trim();
+  let mode = String(explicitMode || state.dcInvSearchMode || 'auto').toLowerCase();
+  if (!['auto', 'user', 'vlan', 'port'].includes(mode)) mode = 'auto';
+  let eff = raw;
+  if (/^(?:vlan|v)\s*[:=#]?\s*\d{1,4}$/i.test(raw)) {
+    if (mode === 'auto') mode = 'vlan';
+    eff = raw.replace(/^(?:vlan|v)\s*[:=#]?\s*/i, '');
+  } else if (/^vlan\s*[:=#]?\s+.+/i.test(raw)) {
+    if (mode === 'auto') mode = 'vlan';
+    eff = raw.replace(/^vlan\s*[:=#]?\s*/i, '');
+  } else if (/^(?:port|int|interface)\s*[:=#]\s*.+/i.test(raw)) {
+    if (mode === 'auto') mode = 'port';
+    eff = raw.replace(/^(?:port|int|interface)\s*[:=#]?\s*/i, '');
+  } else if (/^(?:user|client|pelanggan|cust|customer)\s*[:=#]\s*.+/i.test(raw)) {
+    if (mode === 'auto') mode = 'user';
+    eff = raw.replace(/^(?:user|client|pelanggan|cust|customer)\s*[:=#]?\s*/i, '');
+  }
+  const cleanLower = eff.trim().toLowerCase();
+  let vlanNum = null;
+  if (/^\d{1,4}$/.test(cleanLower)) {
+    const vn = parseInt(cleanLower, 10);
+    if (vn >= 1 && vn <= 4094) vlanNum = vn;
+  }
+  const looksLikePort = /\b(?:100ge|40ge|25ge|10ge|ge|gi|te|xe|fe|fa|hu|fo|eth|ethernet|port|po|ag|eth-trunk|ae|bagg|trk|lag|bond)\b/i.test(cleanLower) || /\d+\/\d+(?:\/\d+)?/.test(cleanLower);
+  if (mode === 'auto' && looksLikePort && !vlanNum) mode = 'port';
+  return {
+    raw,
+    effectiveQuery: eff.trim(),
+    cleanLower,
+    mode,
+    vlanNum,
+    looksLikePort,
+    portSig: extractPortSlotSignatureClient(eff)
+  };
+}
+
+function vlanSpecIncludesNumberClient(spec, targetNum) {
+  if (!targetNum || !spec) return false;
+  const tokens = String(spec).split(/[,\s;/]+/).filter(Boolean);
+  for (let i = 0; i < tokens.length; i++) {
+    const tk = tokens[i].trim();
+    if (/^\d+$/.test(tk)) {
+      if (parseInt(tk, 10) === targetNum) return true;
+      continue;
+    }
+    const m = tk.match(/^(\d+)\s*-\s*(\d+)$/);
+    if (m) {
+      const a = parseInt(m[1], 10);
+      const b = parseInt(m[2], 10);
+      if (targetNum >= Math.min(a, b) && targetNum <= Math.max(a, b)) return true;
+    }
+  }
+  return false;
+}
+
+function extractPortSlotSignatureClient(rawPort) {
+  const s = String(rawPort || '').trim();
+  if (!s) return { numbers: [], lastNum: null, tailPair: '', normalized: '' };
+  const afterSpeed = s.replace(/^(?:400|200|100|50|40|25|10|2\.5|1)G(?:E|bps|b)?/i, '');
+  const portNums = (afterSpeed.match(/\d+/g) || s.match(/\d+/g) || []).map(x => parseInt(x, 10));
+  const lastNum = portNums.length ? portNums[portNums.length - 1] : null;
+  const tailPair = portNums.length >= 2 ? `${portNums[portNums.length - 2]}/${portNums[portNums.length - 1]}` : (lastNum !== null ? String(lastNum) : '');
+  const normalized = s.toLowerCase().replace(/\s+/g, '')
+    .replace(/tengigabitethernet|ten-?gig/g, '10ge')
+    .replace(/gigabitethernet|gige/g, 'ge')
+    .replace(/aggregateport/g, 'ag')
+    .replace(/port-?channel/g, 'po')
+    .replace(/ethernet/g, 'eth');
+  return { numbers: portNums, lastNum, tailPair, normalized };
+}
+
+function computeTextSimilarityClient(qLower, candidateText) {
+  const q = String(qLower || '').trim().toLowerCase();
+  const c = String(candidateText || '').trim().toLowerCase();
+  if (!q || !c || q.length < 2 || c.length < 2) return 0;
+  if (c === q) return 100;
+  if (c.startsWith(q)) return 94;
+  if (c.includes(q)) return 88;
+  const qTok = q.split(/[\s\-_./:,]+/).filter(t => t.length >= 2);
+  const cTok = c.split(/[\s\-_./:,]+/).filter(t => t.length >= 2);
+  let tokScore = 0;
+  if (qTok.length && cTok.length) {
+    let matched = 0;
+    qTok.forEach(qt => {
+      if (cTok.some(ct => ct === qt || ct.startsWith(qt) || (qt.length >= 3 && ct.includes(qt)))) matched++;
+    });
+    tokScore = Math.round((matched / qTok.length) * 84);
+  }
+  const bigrams = str => {
+    const clean = str.replace(/[^a-z0-9]/g, '');
+    const map = {};
+    let count = 0;
+    for (let i = 0; i < clean.length - 1; i++) {
+      const bg = clean.slice(i, i + 2);
+      map[bg] = (map[bg] || 0) + 1;
+      count++;
+    }
+    return { map, count };
+  };
+  const bQ = bigrams(q);
+  const bC = bigrams(c);
+  let dice = 0;
+  if (bQ.count > 0 && bC.count > 0) {
+    let inter = 0;
+    Object.keys(bQ.map).forEach(k => { if (bC.map[k]) inter += Math.min(bQ.map[k], bC.map[k]); });
+    dice = Math.round((2 * inter * 100) / (bQ.count + bC.count));
+  }
+  return Math.max(tokScore, dice);
+}
+
+function setDcInvSearchMode(mode) {
+  state.dcInvSearchMode = ['auto', 'user', 'vlan', 'port'].includes(mode) ? mode : 'auto';
+  document.querySelectorAll('#dcInvSearchModeBar [data-dc-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.dcMode === state.dcInvSearchMode);
+  });
+  state.dcInvRemoteData = null;
+  state.dcInvShowAllSmart = false;
+  renderDcInventoryFromState(state.masterAdminData);
+  scheduleDcInvRemoteEnrichment();
+}
+
+function setDcInvSmartStatusFilter(statusKey) {
+  state.dcInvSmartStatusFilter = statusKey || 'all';
+  state.dcInvShowAllSmart = false;
+  renderDcInvSmartResultsPanel(state.masterAdminData);
+}
+
+function toggleDcInvShowAllSmart() {
+  state.dcInvShowAllSmart = !state.dcInvShowAllSmart;
+  renderDcInvSmartResultsPanel(state.masterAdminData);
+}
+
+function scheduleDcInvRemoteEnrichment() {
+  clearTimeout(state.dcInvRemoteTimer);
+  const rawQ = (document.getElementById('dcInvSearch')?.value || '').trim();
+  const intent = parseDcExplorerIntent(rawQ, state.dcInvSearchMode);
+  if (!rawQ || (intent.cleanLower.length < 2 && intent.vlanNum === null)) {
+    state.dcInvRemoteData = null;
+    return;
+  }
+  state.dcInvRemoteTimer = setTimeout(async () => {
+    const seq = (state.dcInvRemoteSeq || 0) + 1;
+    state.dcInvRemoteSeq = seq;
+    try {
+      const res = await apiCall('apiGlobalSearch', rawQ, { mode: state.dcInvSearchMode || 'auto', limit: 20 });
+      if (seq !== state.dcInvRemoteSeq) return;
+      const curQ = (document.getElementById('dcInvSearch')?.value || '').trim();
+      if (curQ !== rawQ) return;
+      state.dcInvRemoteData = res || null;
+      renderDcInvSmartResultsPanel(state.masterAdminData);
+    } catch (_err) {
+      // Abaikan diam-diam agar pencarian lokal tetap lancar
+    }
+  }, 240);
+}
+
 function onDcInventoryFilterChange() {
   state.expandedDataCenters = {};
   state.expandedSwitches = {};
+  state.dcInvShowAllSmart = false;
+  state.dcInvRemoteData = null;
   renderDcInventoryFromState(state.masterAdminData);
+  scheduleDcInvRemoteEnrichment();
 }
 
 function resetDcInventoryFilters() {
@@ -4634,6 +4800,14 @@ function resetDcInventoryFilters() {
   const d = document.getElementById('dcInvDcFilter');
   if (s) s.value = '';
   if (d) d.value = '';
+  state.dcInvSearchMode = 'auto';
+  state.dcInvSmartStatusFilter = 'all';
+  state.dcInvShowAllSmart = false;
+  state.dcInvRemoteData = null;
+  clearTimeout(state.dcInvRemoteTimer);
+  document.querySelectorAll('#dcInvSearchModeBar [data-dc-mode]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.dcMode === 'auto');
+  });
   state.expandedDataCenters = {};
   state.expandedSwitches = {};
   renderDcInventoryFromState(state.masterAdminData);
@@ -4685,9 +4859,53 @@ function syncDcInventoryFilterSelect(dcs) {
 
 function switchMatchesSearchQuery(sw, swPorts, swVlans, q) {
   if (!q) return true;
-  if ([sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP, sw.SWITCH_ID].join(' ').toLowerCase().includes(q)) return true;
-  if (swPorts.some(p => [p.PORT_NAME, p.PORT_TYPE, p.BONDING_GROUP, p.CONNECTED_SUMMARY, p.UPLINK_TARGET, p.NOTES].join(' ').toLowerCase().includes(q))) return true;
-  return swVlans.some(v => [v.VLAN_ID, v.VLAN_NAME, v.MODE_ALLOWED].join(' ').toLowerCase().includes(q));
+  const activeMode = (typeof state !== 'undefined' && state && state.dcInvSearchMode) ? state.dcInvSearchMode : 'auto';
+  const intent = (typeof parseDcExplorerIntent === 'function')
+    ? parseDcExplorerIntent(q, activeMode)
+    : (() => {
+        const cleanLow = String(q || '').trim().replace(/^(?:vlan|v|port|int|interface|user|client|pelanggan|cust|customer)\s*[:=#]?\s*/i, '').trim().toLowerCase();
+        const vn = /^\d{1,4}$/.test(cleanLow) ? parseInt(cleanLow, 10) : null;
+        return { mode: activeMode, cleanLower: cleanLow, vlanNum: (vn >= 1 && vn <= 4094) ? vn : null, portSig: null };
+      })();
+  const qLow = intent.cleanLower;
+  if (!qLow) return true;
+  const vlanHasId = (typeof vlanSpecIncludesNumberClient === 'function')
+    ? vlanSpecIncludesNumberClient
+    : ((spec, target) => {
+        if (!target || !spec) return false;
+        return String(spec).split(/[,\s;/]+/).some(tk => {
+          if (/^\d+$/.test(tk)) return parseInt(tk, 10) === target;
+          const m = tk.match(/^(\d+)\s*-\s*(\d+)$/);
+          return m ? (target >= Math.min(+m[1], +m[2]) && target <= Math.max(+m[1], +m[2])) : false;
+        });
+      });
+
+  if (intent.mode === 'auto' || intent.mode === 'port') {
+    if ([sw.HOSTNAME, sw.VENDOR, sw.MODEL, sw.MANAGEMENT_IP, sw.SWITCH_ID].join(' ').toLowerCase().includes(qLow)) return true;
+  }
+  const portMatch = (swPorts || []).some(p => {
+    const allocs = Array.isArray(p.ACTIVE_ALLOCATIONS) ? p.ACTIVE_ALLOCATIONS : [];
+    const m = p.SNMP_METRICS || null;
+    const allocHay = allocs.map(a => [a.customerName, a.companyName, a.externalId, a.city, a.vlanMode, a.vlanSummary].join(' ')).join(' ');
+    const snmpHay = m ? [m.lldpNeighbor, m.ifAlias, m.vlan, Array.isArray(m.taggedVlans) ? m.taggedVlans.join(',') : m.taggedVlans].join(' ') : '';
+    const baseHay = [p.PORT_NAME, p.PORT_TYPE, p.BONDING_GROUP, p.CONNECTED_SUMMARY, p.UPLINK_TARGET, p.NOTES, allocHay, snmpHay].join(' ').toLowerCase();
+    if (baseHay.includes(qLow)) return true;
+    if (intent.vlanNum) {
+      if (allocs.some(a => vlanHasId(a.allowedVlans || a.vlanId || a.vlanSummary, intent.vlanNum))) return true;
+      if (m && (Number(m.vlan) === intent.vlanNum || vlanHasId(Array.isArray(m.taggedVlans) ? m.taggedVlans.join(',') : m.taggedVlans, intent.vlanNum))) return true;
+    }
+    if (typeof extractPortSlotSignatureClient === 'function' && intent.portSig && intent.portSig.tailPair && intent.portSig.numbers.length >= 2) {
+      const pSig = extractPortSlotSignatureClient(p.PORT_NAME);
+      if (pSig.tailPair === intent.portSig.tailPair || pSig.normalized === intent.portSig.normalized) return true;
+    }
+    return false;
+  });
+  if (portMatch) return true;
+  return (swVlans || []).some(v => {
+    if ([v.VLAN_ID, v.VLAN_NAME, v.MODE_ALLOWED].join(' ').toLowerCase().includes(qLow)) return true;
+    if (intent.vlanNum && parseInt(v.VLAN_ID, 10) === intent.vlanNum) return true;
+    return false;
+  });
 }
 
 function renderCollapsedDcSwitchesStripHtml(dcId, switches, allPorts) {
@@ -4900,6 +5118,666 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
     </div>`;
 }
 
+function highlightVlanMatchHtml(vlanStr, targetNum) {
+  const txt = escapeHtml(String(vlanStr || ''));
+  if (!targetNum) return txt;
+  const re = new RegExp(`\\b(${targetNum})\\b`, 'g');
+  return txt.replace(re, '<span class="dc-vlan-hi">$1</span>');
+}
+
+function buildDcExplorerSmartMatches(inv, rawQ, dcFilter, mode) {
+  const intent = parseDcExplorerIntent(rawQ, mode);
+  const qLow = intent.cleanLower;
+  const allDcs = inv?.dataCenters || [];
+  const allRacks = inv?.racks || [];
+  const allSwitches = inv?.switches || [];
+  const allPorts = inv?.ports || [];
+  const allVlans = inv?.vlans || [];
+
+  const dcById = {};
+  allDcs.forEach(d => { dcById[d.DC_ID] = d; });
+  const rackById = {};
+  allRacks.forEach(r => { rackById[r.RACK_ID] = r; });
+  const swById = {};
+  allSwitches.forEach(sw => {
+    const rk = rackById[sw.RACK_ID] || null;
+    const dc = rk ? dcById[rk.DC_ID] : null;
+    swById[sw.SWITCH_ID] = { sw, rk, dc };
+  });
+
+  const vlansBySwVlanKey = {};
+  const usedVlanNumsBySw = {};
+  allVlans.forEach(v => {
+    if (!vlansBySwVlanKey[v.SWITCH_ID]) vlansBySwVlanKey[v.SWITCH_ID] = {};
+    vlansBySwVlanKey[v.SWITCH_ID][String(v.VLAN_ID)] = v;
+    if (!usedVlanNumsBySw[v.SWITCH_ID]) usedVlanNumsBySw[v.SWITCH_ID] = new Set();
+    const vn = parseInt(v.VLAN_ID, 10);
+    if (vn) usedVlanNumsBySw[v.SWITCH_ID].add(vn);
+  });
+
+  const endpoints = [];
+  const matchedPortIds = new Set();
+  const matchedSwIds = new Set();
+  const matchedVlans = new Set();
+
+  // Helper format live traffic text
+  const fmtTrafficText = (m) => {
+    if (!m || (m.inBps == null && m.outBps == null)) return '';
+    return `↓ ${formatBpsClient(m.inBps || 0)} · ↑ ${formatBpsClient(m.outBps || 0)}`;
+  };
+
+  allPorts.forEach(p => {
+    if (isBondingPortClient(p)) return;
+    const swCtx = swById[p.SWITCH_ID];
+    if (!swCtx) return;
+    const { sw, rk, dc } = swCtx;
+    if (dcFilter && (!dc || dc.DC_ID !== dcFilter)) return;
+
+    const allocs = Array.isArray(p.ACTIVE_ALLOCATIONS) ? p.ACTIVE_ALLOCATIONS : [];
+    const m = p.SNMP_METRICS || null;
+    const opStatus = String(p.OPERATIONAL_STATUS || 'Up');
+    const isDown = isPortDownStatus(opStatus);
+    const isEmpty = !isDown && allocs.length === 0 && !String(p.UPLINK_TARGET || '').trim() && !p.IS_OCCUPIED;
+    const cleanDesc = String(p.NOTES || p.UPLINK_TARGET || (m && m.ifAlias) || '').replace(/^\[(?:IXP\s*\/\s*Peering|Upstream\s*\/\s*IP\s*Transit|Content\s*\/\s*CDN|Uplink\s*\/\s*Downlink\s*\/\s*Backbone|Management\s*\/\s*OOB)\]\s*/i, '').replace(/\s*·?\s*\[INFRA:\s*[A-Z_]+\]/gi, '').trim();
+    const lldp = m && m.lldpNeighbor ? String(m.lldpNeighbor) : '';
+    const liveVlan = m && m.vlan ? String(m.vlan) : '';
+    const liveTagged = m && Array.isArray(m.taggedVlans) ? m.taggedVlans.join(',') : String((m && m.taggedVlans) || '');
+
+    // Skor per alokasi pelanggan atau level port
+    const evalAllocRows = allocs.length ? allocs : [null];
+    evalAllocRows.forEach((al, alIdx) => {
+      let score = 0;
+      const reasons = [];
+
+      const custName = al ? (al.companyName || al.customerName || '') : '';
+      const custExt = al ? (al.externalId || '') : '';
+      const alVlanSpec = al ? (al.allowedVlans || al.vlanId || al.vlanSummary || '') : '';
+      const effectiveVlanDisplay = al ? (al.vlanSummary || al.allowedVlans || al.vlanId || '') : (liveTagged || (liveVlan ? `VLAN ${liveVlan}` : ''));
+
+      // 1) User / Client Matching
+      if (intent.mode === 'auto' || intent.mode === 'user') {
+        const userCandidates = [custName, al && al.customerName, custExt, al && al.customerId, cleanDesc, m && m.ifAlias, lldp, al && al.city].filter(Boolean);
+        for (let i = 0; i < userCandidates.length; i++) {
+          const cLow = String(userCandidates[i]).toLowerCase();
+          if (cLow === qLow) { score = Math.max(score, 100); reasons.push(al ? 'User Cocok Persis' : 'Deskripsi Cocok'); break; }
+          if (cLow.startsWith(qLow)) { score = Math.max(score, 90); reasons.push(al ? 'Awalan Nama User' : 'Deskripsi'); break; }
+          if (cLow.includes(qLow)) { score = Math.max(score, al ? 82 : 76); reasons.push(al ? 'Nama User / Deskripsi' : 'Deskripsi Port'); break; }
+        }
+        if (score === 0 && qLow.length >= 3) {
+          const simBest = userCandidates.reduce((mx, txt) => Math.max(mx, computeTextSimilarityClient(qLow, txt)), 0);
+          if (simBest >= 56) {
+            score = Math.round(simBest * 0.72);
+            reasons.push(`Mirip Nama ${simBest}%`);
+          }
+        }
+      }
+
+      // 2) VLAN Matching (termasuk range Trunk 301-320)
+      if (intent.mode === 'auto' || intent.mode === 'vlan') {
+        const vlanPolicyMatch = intent.vlanNum && vlansBySwVlanKey[sw.SWITCH_ID] && vlansBySwVlanKey[sw.SWITCH_ID][String(intent.vlanNum)];
+        if (intent.vlanNum) {
+          const inAllocRange = al && vlanSpecIncludesNumberClient(al.allowedVlans || al.vlanId || al.vlanSummary, intent.vlanNum);
+          const inLive = (liveVlan && parseInt(liveVlan, 10) === intent.vlanNum) || vlanSpecIncludesNumberClient(liveTagged, intent.vlanNum);
+          const inDescVlan = vlanSpecIncludesNumberClient((cleanDesc.match(/vlan[:\s]*([0-9,\-\s]+)/i) || [])[1] || '', intent.vlanNum);
+          if (inAllocRange || inLive || inDescVlan) {
+            score = Math.max(score, inAllocRange ? 94 : 86);
+            reasons.push(inAllocRange ? `Carry VLAN ${intent.vlanNum}` : `SNMP/Deskripsi VLAN ${intent.vlanNum}`);
+            matchedVlans.add(intent.vlanNum);
+          } else if (alIdx === 0 && vlanPolicyMatch && !allocs.length && intent.mode === 'vlan' && String(p.NOTES || '').includes(String(intent.vlanNum))) {
+            score = Math.max(score, 75);
+            reasons.push(`VLAN ${intent.vlanNum}`);
+          }
+        } else if (alVlanSpec && String(alVlanSpec).toLowerCase().includes(qLow)) {
+          score = Math.max(score, 74);
+          reasons.push('VLAN Match');
+        }
+      }
+
+      // 3) Port & Bonding Matching
+      if (intent.mode === 'auto' || intent.mode === 'port') {
+        const pSig = extractPortSlotSignatureClient(p.PORT_NAME);
+        const bgLow = String(p.BONDING_GROUP || '').toLowerCase();
+        const pNameLow = String(p.PORT_NAME || '').toLowerCase();
+        const swNameLow = String(sw.HOSTNAME || '').toLowerCase();
+        if (pNameLow === qLow || (intent.portSig.normalized && pSig.normalized === intent.portSig.normalized)) {
+          score = Math.max(score, 98);
+          reasons.push('Port Cocok Persis');
+        } else if (pNameLow.includes(qLow) || bgLow === qLow || (bgLow && bgLow.includes(qLow))) {
+          score = Math.max(score, 88);
+          reasons.push(bgLow && bgLow.includes(qLow) ? `Bonding ${p.BONDING_GROUP}` : 'Nama Port');
+        } else if (intent.portSig.tailPair && intent.portSig.numbers.length >= 2 && pSig.tailPair === intent.portSig.tailPair) {
+          score = Math.max(score, 80);
+          reasons.push(`Pola Index Port ${pSig.tailPair}`);
+        } else if (intent.mode === 'auto' && (swNameLow.includes(qLow) || (dc && String(dc.DC_CODE + ' ' + dc.DC_NAME).toLowerCase().includes(qLow)))) {
+          if (allocs.length > 0 || !isEmpty) {
+            score = Math.max(score, 62);
+            reasons.push('Switch / DC');
+          }
+        }
+      }
+
+      // 4) MAC / Live SNMP fallback di auto mode
+      if (intent.mode === 'auto' && !score && m && m.ifAlias && String(m.ifAlias).toLowerCase().includes(qLow)) {
+        score = 72;
+        reasons.push('SNMP ifAlias');
+      }
+
+      if (score <= 0) return;
+
+      matchedPortIds.add(p.PORT_ID);
+      matchedSwIds.add(sw.SWITCH_ID);
+
+      if (al) {
+        String(al.vlanId || '').split(/[,\s-]+/).forEach(x => { if (/^\d+$/.test(x)) matchedVlans.add(parseInt(x, 10)); });
+      }
+
+      endpoints.push({
+        score,
+        kind: al ? 'client_port' : 'infra_port',
+        matchReason: reasons.slice(0, 2).join(' · ') || 'Cocok',
+        dcId: dc ? dc.DC_ID : '',
+        dcCode: dc ? (dc.DC_CODE || dc.DC_NAME) : '—',
+        dcName: dc ? dc.DC_NAME : '',
+        rackName: rk ? rk.RACK_NAME : '—',
+        switchId: sw.SWITCH_ID,
+        switchHostname: sw.HOSTNAME,
+        switchModel: [sw.VENDOR, sw.MODEL].filter(Boolean).join(' '),
+        portId: p.PORT_ID,
+        portName: p.PORT_NAME,
+        portType: p.PORT_TYPE || '',
+        portRole: p.PORT_ROLE || 'Client',
+        bondingGroup: p.BONDING_GROUP || '',
+        operationalStatus: opStatus,
+        isDown,
+        isEmpty,
+        hasClient: !!al,
+        customerId: al ? al.customerId : '',
+        customerName: al ? (al.companyName || al.customerName) : (cleanDesc || p.PORT_ROLE_LABEL || p.PORT_NAME),
+        externalId: custExt,
+        customerStatus: al ? (al.customerStatus || al.connectionStatus || 'Active') : (isEmpty ? 'Kosong' : (p.INFRA_CATEGORY_LABEL || p.PORT_ROLE || 'Aktif')),
+        city: al ? al.city : '',
+        vlanMode: al ? (al.vlanMode || '') : (liveTagged ? 'Trunk' : (liveVlan ? 'Access' : '')),
+        vlanSummary: effectiveVlanDisplay,
+        description: cleanDesc,
+        lldpNeighbor: lldp,
+        trafficText: fmtTrafficText(m),
+        rxDbm: m && m.rxDbm != null ? Number(m.rxDbm) : null,
+        opticStatus: m && m.opticStatus ? m.opticStatus : ''
+      });
+    });
+  });
+
+  // Cocokkan pula VLAN Policy (khususnya jika dicari by VLAN atau by User dalam nama VLAN)
+  const vlanPolicyHits = [];
+  allVlans.forEach(v => {
+    const swCtx = swById[v.SWITCH_ID];
+    if (!swCtx) return;
+    const { sw, rk, dc } = swCtx;
+    if (dcFilter && (!dc || dc.DC_ID !== dcFilter)) return;
+    if (intent.mode === 'port') return;
+    const vIdNum = parseInt(v.VLAN_ID, 10);
+    const hay = [v.VLAN_ID, v.VLAN_NAME, v.MODE_ALLOWED].join(' ').toLowerCase();
+    const isExactNum = intent.vlanNum && vIdNum === intent.vlanNum;
+    const isTextHit = qLow.length >= 2 && hay.includes(qLow);
+    const simName = qLow.length >= 3 && v.VLAN_NAME ? computeTextSimilarityClient(qLow, v.VLAN_NAME) : 0;
+    if (!isExactNum && !isTextHit && simName < 62) return;
+    matchedSwIds.add(sw.SWITCH_ID);
+    if (vIdNum) matchedVlans.add(vIdNum);
+    vlanPolicyHits.push({
+      score: isExactNum ? 100 : (isTextHit ? 82 : Math.round(simName * 0.72)),
+      vlanPolicyId: v.VLAN_POLICY_ID,
+      vlanId: String(v.VLAN_ID),
+      vlanName: v.VLAN_NAME || '',
+      modeAllowed: v.MODE_ALLOWED || 'All',
+      status: v.STATUS || 'Active',
+      dcCode: dc ? (dc.DC_CODE || dc.DC_NAME) : '',
+      rackName: rk ? rk.RACK_NAME : '',
+      switchId: sw.SWITCH_ID,
+      switchHostname: sw.HOSTNAME
+    });
+  });
+
+  // Bangun REKOMENDASI SIMILARITY lokal (0ms!)
+  const similarity = [];
+  const simSeen = new Set();
+  const simKindCnt = {};
+  const addSim = rec => {
+    if (!rec || !rec.key || simSeen.has(rec.key)) return;
+    simSeen.add(rec.key);
+    similarity.push(rec);
+  };
+
+  // Hitung port yg juga meng-carry VLAN yang sama dari user/port yg ditemukan (shared VLAN peers)
+  const targetVlanSet = new Set([...matchedVlans]);
+  if (intent.vlanNum) targetVlanSet.add(intent.vlanNum);
+
+  // S1. Similarity by VLAN (VLAN berdekatan/pola seri + Rekomendasi VLAN Kosong Terdekat)
+  if ((intent.vlanNum && (intent.mode === 'vlan' || intent.mode === 'auto')) || (intent.mode === 'vlan' && vlanPolicyHits.length)) {
+    const baseVlan = intent.vlanNum || parseInt(vlanPolicyHits[0]?.vlanId || '0', 10);
+    if (baseVlan > 0) {
+      allVlans.forEach(v => {
+        const vn = parseInt(v.VLAN_ID, 10);
+        if (!vn || vn === baseVlan) return;
+        const swCtx = swById[v.SWITCH_ID];
+        if (!swCtx) return;
+        const { sw, dc } = swCtx;
+        if (dcFilter && (!dc || dc.DC_ID !== dcFilter)) return;
+        const diff = Math.abs(vn - baseVlan);
+        const pat = String(vn).includes(String(baseVlan)) || (String(baseVlan).length >= 2 && String(vn).endsWith(String(baseVlan)));
+        if (diff > 15 && !pat) return;
+        const pct = diff <= 2 ? 93 : (diff <= 5 ? 87 : (pat ? 80 : 72));
+        addSim({
+          key: `vlan-sim:${sw.SWITCH_ID}:${vn}`,
+          kind: 'vlan_neighbor',
+          similarityPct: pct,
+          reason: pat && diff > 15 ? `Seri VLAN ${baseVlan}` : `VLAN Berdekatan (±${diff})`,
+          title: `VLAN ${vn}${v.VLAN_NAME ? ' — ' + v.VLAN_NAME : ''}`,
+          subtitle: `${dc ? (dc.DC_CODE || dc.DC_NAME) + ' · ' : ''}${sw.HOSTNAME} · Mode: ${v.MODE_ALLOWED || 'All'}`,
+          badge: v.STATUS || 'Active',
+          badgeTone: 'blue',
+          switchId: sw.SWITCH_ID,
+          vlanPolicyId: v.VLAN_POLICY_ID,
+          vlanId: String(vn)
+        });
+      });
+
+      const targetSwForFree = [...matchedSwIds];
+      const swForFree = (targetSwForFree.length ? targetSwForFree : allSwitches.slice(0, 2).map(s => s.SWITCH_ID)).slice(0, 2);
+      swForFree.forEach(swId => {
+        const swCtx = swById[swId];
+        if (!swCtx) return;
+        const { sw, dc } = swCtx;
+        const used = usedVlanNumsBySw[swId] || new Set();
+        const freeCands = [];
+        for (let d = 1; d <= 24 && freeCands.length < 3; d++) {
+          if (baseVlan + d <= 4094 && !used.has(baseVlan + d)) freeCands.push(baseVlan + d);
+          if (freeCands.length < 3 && baseVlan - d >= 2 && !used.has(baseVlan - d)) freeCands.push(baseVlan - d);
+        }
+        if (freeCands.length) {
+          freeCands.sort((a, b) => a - b);
+          addSim({
+            key: `vlan-free:${swId}:${freeCands[0]}`,
+            kind: 'vlan_free',
+            similarityPct: 90,
+            reason: 'VLAN Kosong Terdekat',
+            title: `VLAN Bebas: ${freeCands.join(', ')}`,
+            subtitle: `${dc ? (dc.DC_CODE || dc.DC_NAME) + ' · ' : ''}${sw.HOSTNAME} (siap dialokasikan)`,
+            badge: 'Tersedia',
+            badgeTone: 'green',
+            switchId: swId,
+            vlanId: String(freeCands[0])
+          });
+        }
+      });
+    }
+  }
+
+  // S2. Similarity by Port & Switch Context (Port ekuivalen lintas switch, Port Kosong rate sama, Member LAG, Shared VLAN Peers)
+  const topMatchedPort = endpoints.length ? allPorts.find(px => px.PORT_ID === endpoints[0].portId) : null;
+  const refSpeed = topMatchedPort ? parsePortSpeedGbpsClient(topMatchedPort.PORT_TYPE) : 0;
+  const refBond = topMatchedPort ? String(topMatchedPort.BONDING_GROUP || '') : '';
+
+  allPorts.forEach(p => {
+    if (isBondingPortClient(p) || matchedPortIds.has(p.PORT_ID)) return;
+    const swCtx = swById[p.SWITCH_ID];
+    if (!swCtx) return;
+    const { sw, dc } = swCtx;
+    if (dcFilter && (!dc || dc.DC_ID !== dcFilter)) return;
+
+    const allocs = Array.isArray(p.ACTIVE_ALLOCATIONS) ? p.ACTIVE_ALLOCATIONS : [];
+    const opDown = isPortDownStatus(p.OPERATIONAL_STATUS);
+    const isEmpty = !opDown && allocs.length === 0 && !String(p.UPLINK_TARGET || '').trim() && !p.IS_OCCUPIED;
+    const pSpd = parsePortSpeedGbpsClient(p.PORT_TYPE);
+    const pSig = extractPortSlotSignatureClient(p.PORT_NAME);
+    const clientSummary = allocs.map(a => a.companyName || a.customerName).filter(Boolean).join(', ');
+    const pDesc = clientSummary || String(p.NOTES || p.UPLINK_TARGET || '').replace(/\s*·?\s*\[INFRA:\s*[A-Z_]+\]/gi, '').trim() || 'Kosong';
+
+    // a) Member LAG saudara
+    if (topMatchedPort && refBond && p.SWITCH_ID === topMatchedPort.SWITCH_ID && String(p.BONDING_GROUP || '') === refBond) {
+      addSim({
+        key: `lag:${p.PORT_ID}`,
+        kind: 'port_lag',
+        similarityPct: 95,
+        reason: `Member ${refBond}`,
+        title: `${sw.HOSTNAME} : ${p.PORT_NAME}`,
+        subtitle: `${p.PORT_TYPE || ''} · ${pDesc}`,
+        badge: opDown ? 'Down' : 'Up',
+        badgeTone: opDown ? 'red' : 'green',
+        switchId: sw.SWITCH_ID,
+        portId: p.PORT_ID
+      });
+      return;
+    }
+
+    // b) Shared VLAN / Co-Tenant Peers (ketika cari User atau VLAN)
+    if (targetVlanSet.size > 0 && allocs.length > 0 && (intent.mode === 'user' || intent.mode === 'auto')) {
+      let sharedV = null;
+      targetVlanSet.forEach(tv => {
+        if (!sharedV && allocs.some(a => vlanSpecIncludesNumberClient(a.allowedVlans || a.vlanId || a.vlanSummary, tv))) sharedV = tv;
+      });
+      if (sharedV) {
+        addSim({
+          key: `peer-vlan:${p.PORT_ID}`,
+          kind: 'shared_vlan_peer',
+          similarityPct: 84,
+          reason: `Segmen VLAN ${sharedV} Sama`,
+          title: `${clientSummary || p.PORT_NAME} (${sw.HOSTNAME} : ${p.PORT_NAME})`,
+          subtitle: `${dc ? (dc.DC_CODE || dc.DC_NAME) + ' · ' : ''}${allocs.map(a => a.vlanSummary).filter(Boolean).join(', ')}`,
+          badge: opDown ? 'Down' : 'Up · Terisi',
+          badgeTone: opDown ? 'red' : 'green',
+          switchId: sw.SWITCH_ID,
+          portId: p.PORT_ID,
+          customerId: allocs[0]?.customerId || ''
+        });
+        return;
+      }
+    }
+
+    // c) Port ekuivalen lintas switch (nomor slot/port akhir sama saat cari By Port, prioritas rate sama)
+    if ((intent.mode === 'port' || intent.mode === 'auto') && intent.portSig.lastNum !== null && pSig.lastNum === intent.portSig.lastNum) {
+      const sameTail = !!(intent.portSig.tailPair && pSig.tailPair === intent.portSig.tailPair);
+      const sameSpd = !!(refSpeed && pSpd && pSpd === refSpeed);
+      const diffSw = topMatchedPort ? (sw.SWITCH_ID !== topMatchedPort.SWITCH_ID) : true;
+      const pct = Math.min(94, (sameTail ? 84 : 74) + (sameSpd ? 7 : 0) + (diffSw ? 2 : 0));
+      addSim({
+        key: `port-eq:${p.PORT_ID}`,
+        kind: 'port_equiv',
+        similarityPct: pct,
+        reason: `${sameTail ? 'Pola Port ' + pSig.tailPair : 'Port Index #' + pSig.lastNum}${sameSpd && p.PORT_TYPE ? ' · ' + p.PORT_TYPE : ''}`,
+        title: `${sw.HOSTNAME} : ${p.PORT_NAME}`,
+        subtitle: `${dc ? (dc.DC_CODE || dc.DC_NAME) + ' · ' : ''}${p.PORT_TYPE || ''} · ${pDesc}`,
+        badge: opDown ? 'Down' : (isEmpty ? 'Kosong' : 'Up · Terisi'),
+        badgeTone: opDown ? 'red' : (isEmpty ? 'gray' : 'green'),
+        switchId: sw.SWITCH_ID,
+        portId: p.PORT_ID
+      });
+      return;
+    }
+
+    // d) Alternatif Port Kosong ber-speed serupa pada switch terkait
+    if (matchedSwIds.has(sw.SWITCH_ID) && isEmpty && (!refSpeed || pSpd === refSpeed)) {
+      addSim({
+        key: `port-spare:${p.PORT_ID}`,
+        kind: 'port_spare',
+        similarityPct: 86,
+        reason: `Port Kosong ${p.PORT_TYPE || 'Alternatif'}`,
+        title: `${sw.HOSTNAME} : ${p.PORT_NAME} (Kosong)`,
+        subtitle: `${dc ? (dc.DC_CODE || dc.DC_NAME) + ' · ' : ''}${p.PORT_TYPE || ''} · Role ${p.PORT_ROLE || 'Client'}`,
+        badge: 'Siap Pakai',
+        badgeTone: 'blue',
+        switchId: sw.SWITCH_ID,
+        portId: p.PORT_ID
+      });
+    }
+  });
+
+  endpoints.sort((a, b) => (b.score - a.score) || ((b.hasClient ? 1 : 0) - (a.hasClient ? 1 : 0)) || String(a.customerName).localeCompare(String(b.customerName)));
+  vlanPolicyHits.sort((a, b) => b.score - a.score || parseInt(a.vlanId, 10) - parseInt(b.vlanId, 10));
+
+  similarity.sort((a, b) => (b.similarityPct || 0) - (a.similarityPct || 0));
+  const diverseSim = [];
+  const simSwKindCnt = {};
+  similarity.forEach(s => {
+    const k = s.kind || 'other';
+    const maxK = k === 'port_equiv' ? 8 : 4;
+    const swKey = `${k}:${s.switchId || ''}`;
+    simKindCnt[k] = (simKindCnt[k] || 0) + 1;
+    simSwKindCnt[swKey] = (simSwKindCnt[swKey] || 0) + 1;
+    if (simKindCnt[k] <= maxK && (k !== 'port_equiv' || simSwKindCnt[swKey] <= 1) && diverseSim.length < 16) diverseSim.push(s);
+  });
+
+  return {
+    intent,
+    endpoints,
+    vlanPolicyHits,
+    similarity: diverseSim
+  };
+}
+
+function renderDcInvSmartResultsPanel(inv, explicitRawQ, explicitDcFilter) {
+  const box = document.getElementById('dcInvSmartResults');
+  if (!box) return;
+  const rawQ = explicitRawQ !== undefined ? explicitRawQ : (document.getElementById('dcInvSearch')?.value || '').trim();
+  const dcFilter = explicitDcFilter !== undefined ? explicitDcFilter : (document.getElementById('dcInvDcFilter')?.value || '');
+  const intent = parseDcExplorerIntent(rawQ, state.dcInvSearchMode);
+
+  if (!rawQ || (intent.cleanLower.length < 2 && intent.vlanNum === null)) {
+    box.classList.add('hidden');
+    box.innerHTML = '';
+    return;
+  }
+
+  box.classList.remove('hidden');
+  const local = buildDcExplorerSmartMatches(inv, rawQ, dcFilter, state.dcInvSearchMode);
+  const remote = (state.dcInvRemoteData && String(state.dcInvRemoteData.query || '').trim() === rawQ) ? state.dcInvRemoteData : null;
+
+  // Gabungkan pelanggan dari backend yang mungkin belum terikat port di Explorer
+  const boundCustIds = new Set(local.endpoints.map(e => e.customerId).filter(Boolean));
+  const unboundClients = [];
+  if (remote && Array.isArray(remote.items) && (intent.mode === 'auto' || intent.mode === 'user')) {
+    remote.items.forEach(it => {
+      if (it.type !== 'customer' || !it.customerId || boundCustIds.has(it.customerId)) return;
+      const d = it.details || {};
+      if (!dcFilter || (Array.isArray(d.bindings) && d.bindings.some(b => b.dcCode))) {
+        unboundClients.push({ item: it, details: d });
+      }
+    });
+  }
+
+  // Merge remote similarity jika belum ada secara lokal
+  const mergedSim = local.similarity.slice();
+  const seenSimTitles = new Set(mergedSim.map(x => String(x.title || '').toLowerCase()));
+  if (remote && Array.isArray(remote.similarity)) {
+    remote.similarity.forEach(rs => {
+      const k = String(rs.title || '').toLowerCase();
+      if (!seenSimTitles.has(k) && mergedSim.length < 14) {
+        seenSimTitles.add(k);
+        mergedSim.push(rs);
+      }
+    });
+  }
+
+  const allEp = local.endpoints;
+  const stFilter = state.dcInvSmartStatusFilter || 'all';
+  const filteredEp = allEp.filter(ep => {
+    if (stFilter === 'up') return !ep.isDown && !ep.isEmpty;
+    if (stFilter === 'down') return ep.isDown;
+    if (stFilter === 'clients') return ep.hasClient;
+    if (stFilter === 'empty') return ep.isEmpty;
+    return true;
+  });
+
+  const upCnt = allEp.filter(e => !e.isDown && !e.isEmpty).length;
+  const downCnt = allEp.filter(e => e.isDown).length;
+  const cliCnt = allEp.filter(e => e.hasClient).length;
+  const emptyCnt = allEp.filter(e => e.isEmpty).length;
+  const maxRows = state.dcInvShowAllSmart ? filteredEp.length : 12;
+  const shownEp = filteredEp.slice(0, maxRows);
+  const canManage = !!state.permissions['master:manage'];
+  const modeLabelMap = {
+    auto: 'Auto Smart Search',
+    user: 'Mode: By User / Client',
+    vlan: intent.vlanNum ? `Mode: By VLAN ${intent.vlanNum}` : 'Mode: By VLAN',
+    port: 'Mode: By Port'
+  };
+
+  const statusPillBtn = (key, label, cnt) => {
+    const active = stFilter === key ? 'active' : '';
+    return `<button type="button" class="dc-search-pill ${active}" onclick="setDcInvSmartStatusFilter('${key}')">${label} (${cnt})</button>`;
+  };
+
+  const rowsHtml = shownEp.length ? `
+    <div class="overflow-x-auto">
+      <table class="dc-smart-table">
+        <thead>
+          <tr>
+            <th>Client / Endpoint</th>
+            <th>Switch &amp; Lokasi</th>
+            <th>Port &amp; Bonding</th>
+            <th>VLAN &amp; Mode</th>
+            <th>Status &amp; Telemetri</th>
+            <th class="text-right">Aksi</th>
+          </tr>
+        </thead>
+        <tbody>
+          ${shownEp.map(ep => {
+            const stBadge = ep.isDown
+              ? '<span class="badge badge-red">Down</span>'
+              : (ep.isEmpty ? '<span class="badge badge-gray">Kosong</span>' : '<span class="badge badge-green">Up · Terisi</span>');
+            const vModeBadge = ep.vlanMode ? `<span class="badge badge-blue !text-[9.5px]">${escapeHtml(ep.vlanMode)}</span>` : '';
+            const vDisplayHtml = ep.vlanSummary
+              ? highlightVlanMatchHtml(ep.vlanSummary, intent.vlanNum)
+              : '<span class="text-slate-400">—</span>';
+            const clientStatusBadge = ep.customerStatus
+              ? `<span class="badge ${ep.customerStatus === 'Active' ? 'badge-green' : 'badge-gray'} !text-[9.5px]">${escapeHtml(ep.customerStatus)}</span>`
+              : '';
+            const optChip = ep.rxDbm !== null
+              ? `<span class="text-[10px] font-mono ${ep.opticStatus === 'crit' ? 'text-rose-600 font-bold' : (ep.opticStatus === 'warn' ? 'text-amber-600 font-bold' : 'text-slate-500')}">Rx ${ep.rxDbm.toFixed(1)} dBm</span>`
+              : '';
+            return `<tr>
+              <td>
+                <div class="font-bold text-[12px] text-ink">${escapeHtml(ep.customerName)}</div>
+                <div class="flex flex-wrap items-center gap-1 mt-0.5">
+                  ${clientStatusBadge}
+                  ${ep.externalId ? `<span class="text-[10px] font-mono text-slate-500">${escapeHtml(ep.externalId)}</span>` : ''}
+                  ${ep.city ? `<span class="text-[10px] text-slate-400">· ${escapeHtml(ep.city)}</span>` : ''}
+                  <span class="text-[9.5px] font-semibold text-brand">${escapeHtml(ep.matchReason)}</span>
+                </div>
+                ${ep.description && ep.hasClient && ep.description !== ep.customerName ? `<div class="text-[10px] text-slate-400 truncate max-w-[230px] mt-0.5">${escapeHtml(ep.description)}</div>` : ''}
+              </td>
+              <td>
+                <button type="button" class="font-bold text-[11.5px] text-indigo-700 hover:underline text-left" onclick="jumpToSwitchInInventory('${escapeHtml(ep.switchId)}')">${escapeHtml(ep.switchHostname)}</button>
+                <div class="text-[10px] text-slate-500">${escapeHtml(ep.dcCode)} · ${escapeHtml(ep.rackName)}</div>
+                ${ep.switchModel ? `<div class="text-[9.5px] text-slate-400">${escapeHtml(ep.switchModel)}</div>` : ''}
+              </td>
+              <td>
+                <button type="button" class="font-mono font-bold text-[11.5px] text-ink hover:text-brand hover:underline" onclick="jumpToPortInInventory('${escapeHtml(ep.switchId)}', '${escapeHtml(ep.portId)}')">${escapeHtml(ep.portName)}</button>
+                <div class="flex flex-wrap items-center gap-1 mt-0.5 text-[10px] text-slate-500">
+                  ${ep.portType ? `<span>${escapeHtml(ep.portType)}</span>` : ''}
+                  ${ep.bondingGroup ? `<span class="badge badge-purple !text-[9.5px]">${escapeHtml(ep.bondingGroup)}</span>` : ''}
+                  <span>· ${escapeHtml(ep.portRole)}</span>
+                </div>
+                ${ep.lldpNeighbor ? `<div class="text-[10px] font-mono text-violet-600 mt-0.5">LLDP: ${escapeHtml(ep.lldpNeighbor)}</div>` : ''}
+              </td>
+              <td>
+                <div class="flex flex-wrap items-center gap-1 mb-0.5">${vModeBadge}</div>
+                <div class="font-mono text-[10.5px] text-slate-700 max-w-[210px] break-words">${vDisplayHtml}</div>
+              </td>
+              <td>
+                <div class="flex flex-wrap items-center gap-1">${stBadge}</div>
+                ${ep.trafficText ? `<div class="text-[10px] font-mono text-emerald-700 mt-1">${escapeHtml(ep.trafficText)}</div>` : ''}
+                ${optChip ? `<div class="mt-0.5">${optChip}</div>` : ''}
+              </td>
+              <td class="text-right whitespace-nowrap">
+                <div class="inline-flex flex-wrap justify-end gap-1">
+                  <button type="button" class="btn-secondary !py-1 !px-2 !text-[10.5px]" onclick="jumpToPortInInventory('${escapeHtml(ep.switchId)}', '${escapeHtml(ep.portId)}')">Pop-up Port</button>
+                  ${ep.customerId ? `<button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px] text-brand" onclick="viewCustomerDetail('${escapeHtml(ep.customerId)}')">Client</button>` : ''}
+                  ${canManage ? `<button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px]" onclick="openMasterPortModal('${escapeHtml(ep.portId)}')">Edit</button>` : ''}
+                </div>
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+    </div>
+    ${filteredEp.length > 12 ? `
+      <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
+        <span>Menampilkan ${shownEp.length} dari ${filteredEp.length} endpoint cocok</span>
+        <button type="button" class="font-bold text-brand hover:underline" onclick="toggleDcInvShowAllSmart()">${state.dcInvShowAllSmart ? 'Tampilkan lebih sedikit' : `Tampilkan semua (${filteredEp.length})`}</button>
+      </div>` : ''}`
+    : `<div class="py-4 text-center text-[11.5px] text-slate-400">Belum ada binding Port/Client aktif yang cocok untuk filter ini${local.vlanPolicyHits.length ? ' (lihat VLAN Policy &amp; Rekomendasi Similarity di bawah)' : ''}.</div>`;
+
+  const vlanHitsHtml = local.vlanPolicyHits.length ? `
+    <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+      <span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">VLAN Policy Cocok (${local.vlanPolicyHits.length}):</span>
+      ${local.vlanPolicyHits.slice(0, 10).map(vh => `
+        <button type="button" class="badge badge-blue hover:opacity-80 cursor-pointer" onclick="jumpToSwitchInInventory('${escapeHtml(vh.switchId)}')">
+          VLAN ${escapeHtml(vh.vlanId)}${vh.vlanName ? ' · ' + escapeHtml(vh.vlanName) : ''} @ ${escapeHtml(vh.switchHostname)}
+        </button>`).join('')}
+    </div>` : '';
+
+  const unboundHtml = unboundClients.length ? `
+    <div class="pt-2 border-t border-slate-100 space-y-1.5">
+      <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Pelanggan di Database CIS (Belum Terikat Port di Explorer):</div>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+        ${unboundClients.slice(0, 6).map(({ item, details }) => {
+          const b0 = (details.bindings && details.bindings[0]) || null;
+          return `<div class="rounded-lg border border-slate-200 bg-slate-50/70 px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
+            <div class="min-w-0">
+              <div class="font-bold text-ink truncate">${escapeHtml(item.title)}</div>
+              <div class="text-[10px] text-slate-500 truncate">${escapeHtml(item.subtitle || '')}${b0 ? ` · ${escapeHtml([b0.switchHostname, b0.portName, b0.vlanSummary].filter(Boolean).join(' · '))}` : ''}</div>
+            </div>
+            <button type="button" class="btn-secondary !py-1 !px-2 !text-[10.5px] shrink-0" onclick="viewCustomerDetail('${escapeHtml(item.customerId)}')">Buka Client</button>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>` : '';
+
+  const simHtml = mergedSim.length ? `
+    <div class="card p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          ${typeof uiIcon === 'function' ? uiIcon('sparkles', 'ui-ico-sm text-brand') : ''}
+          <div>
+            <div class="font-display font-bold text-[13px] text-ink">Rekomendasi Similarity (${mergedSim.length})</div>
+            <div class="text-[10.5px] text-slate-500">Alternatif port/VLAN terdekat, kesamaan lintas switch/vendor, segmen VLAN bersama &amp; kemiripan nama client.</div>
+          </div>
+        </div>
+      </div>
+      <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+        ${mergedSim.map(s => {
+          const bCls = s.badgeTone === 'green' ? 'badge-green' : (s.badgeTone === 'red' ? 'badge-red' : (s.badgeTone === 'blue' ? 'badge-blue' : 'badge-gray'));
+          let actHtml = '';
+          if (s.portId && s.switchId) {
+            actHtml += `<button type="button" class="btn-secondary !py-1 !px-2 !text-[10.5px]" onclick="jumpToPortInInventory('${escapeHtml(s.switchId)}', '${escapeHtml(s.portId)}')">Lihat Port</button>`;
+          } else if (s.kind === 'vlan_free' && s.switchId && canManage) {
+            actHtml += `<button type="button" class="btn-primary !py-1 !px-2 !text-[10.5px]" onclick="openMasterVlanModal('', '${escapeHtml(s.switchId)}', '${escapeHtml(s.vlanId || '')}')">+ Pakai VLAN ${escapeHtml(s.vlanId || '')}</button>`;
+          } else if (s.switchId) {
+            actHtml += `<button type="button" class="btn-secondary !py-1 !px-2 !text-[10.5px]" onclick="jumpToSwitchInInventory('${escapeHtml(s.switchId)}')">Lihat Switch</button>`;
+          }
+          if (s.customerId) {
+            actHtml += `<button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px] text-brand" onclick="viewCustomerDetail('${escapeHtml(s.customerId)}')">Buka Client</button>`;
+          }
+          return `<div class="dc-sim-card">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5 mb-1">
+                  <span class="dc-sim-pct">${escapeHtml(String(s.similarityPct || 80))}% Mirip</span>
+                  <span class="text-[10px] font-bold text-slate-600">${escapeHtml(s.reason || '')}</span>
+                </div>
+                <div class="font-bold text-[12px] text-ink leading-snug">${escapeHtml(s.title)}</div>
+                <div class="text-[10.5px] text-slate-500 mt-0.5">${escapeHtml(s.subtitle || '')}</div>
+              </div>
+              <span class="badge ${bCls} shrink-0">${escapeHtml(s.badge || '')}</span>
+            </div>
+            ${actHtml ? `<div class="flex flex-wrap items-center justify-end gap-1.5 pt-1 border-t border-orange-200/60">${actHtml}</div>` : ''}
+          </div>`;
+        }).join('')}
+      </div>
+    </div>` : '';
+
+  box.innerHTML = `
+    <div class="card p-4 space-y-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="badge badge-blue">${escapeHtml(modeLabelMap[intent.mode] || modeLabelMap.auto)}</span>
+          <span class="font-display font-bold text-[13px] text-ink">${filteredEp.length} Hasil Client / Port / VLAN</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          ${statusPillBtn('all', 'Semua', allEp.length)}
+          ${statusPillBtn('clients', 'Ada Client', cliCnt)}
+          ${statusPillBtn('up', 'Up', upCnt)}
+          ${statusPillBtn('down', 'Down', downCnt)}
+          ${statusPillBtn('empty', 'Kosong', emptyCnt)}
+        </div>
+      </div>
+      ${rowsHtml}
+      ${vlanHitsHtml}
+      ${unboundHtml}
+    </div>
+    ${simHtml}`;
+}
+
 function renderDcInventoryFromState(inv) {
   if (!inv) return;
   const box = document.getElementById('dcInventoryContainer');
@@ -4912,10 +5790,13 @@ function renderDcInventoryFromState(inv) {
   const allVlans = inv.vlans || [];
 
   syncDcInventoryFilterSelect(dcs);
-  const searchQ = (document.getElementById('dcInvSearch')?.value || '').trim().toLowerCase();
+  const searchQRaw = (document.getElementById('dcInvSearch')?.value || '').trim();
+  const searchQ = searchQRaw.toLowerCase();
   const dcFilter = document.getElementById('dcInvDcFilter')?.value || '';
   const resetBtn = document.getElementById('dcInvResetBtn');
   if (resetBtn) resetBtn.classList.toggle('hidden', !searchQ && !dcFilter);
+
+  renderDcInvSmartResultsPanel(inv, searchQRaw, dcFilter);
 
   if (!dcs.length) {
     const cntEl = document.getElementById('dcInvMatchCount');
@@ -6519,18 +7400,30 @@ async function clearSnmpEventLogsAction() {
 
 async function jumpToSwitchInInventory(switchId) {
   if (!switchId) return;
-  switchView('connections');
-  switchConnectionTab('inventory');
+  if (state.currentView !== 'connections') switchView('connections');
+  if (state.activeConnectionTab !== 'inventory') switchConnectionTab('inventory');
   highlightSubNav('connections', 'inventory');
   const inv = await ensureMasterAdminData();
   const sw = (inv.switches || []).find(s => s.SWITCH_ID === switchId);
   if (sw) {
     const rk = (inv.racks || []).find(r => r.RACK_ID === sw.RACK_ID);
+    const dcSel = document.getElementById('dcInvDcFilter');
+    if (dcSel && dcSel.value && rk && rk.DC_ID && dcSel.value !== rk.DC_ID) dcSel.value = '';
     if (rk && rk.DC_ID) state.expandedDataCenters[rk.DC_ID] = true;
     state.expandedSwitches[sw.SWITCH_ID] = true;
-    renderDcInventoryView();
+    renderDcInventoryFromState(inv);
+    if (!document.querySelector(`[id="swCard-${sw.SWITCH_ID}"]`)) {
+      const sInp = document.getElementById('dcInvSearch');
+      if (sInp && sInp.value) {
+        sInp.value = '';
+        state.dcInvRemoteData = null;
+        if (rk && rk.DC_ID) state.expandedDataCenters[rk.DC_ID] = true;
+        state.expandedSwitches[sw.SWITCH_ID] = true;
+        renderDcInventoryFromState(inv);
+      }
+    }
     setTimeout(() => {
-      document.getElementById('swCard-' + sw.SWITCH_ID)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      document.querySelector(`[id="swCard-${sw.SWITCH_ID}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
     }, 120);
   }
 }
@@ -6631,19 +7524,22 @@ async function runGlobalSearchNow() {
   const box = document.getElementById('globalSearchResults');
   const sumEl = document.getElementById('globalSearchSummary');
   if (!box) return;
-  if (q.length < 2) {
+  const isSingleNum = /^\d{1,4}$/.test(q);
+  if (q.length < 2 && !isSingleNum) {
     state.globalSearchItems = [];
-    box.innerHTML = '<div class="p-6 text-center text-[11.5px] text-slate-400">Ketik minimal 2 karakter (nama pelanggan, IP, MAC, VLAN, SN ONU, atau hostname switch).</div>';
-    if (sumEl) sumEl.textContent = 'Lintas Pelanggan · Port & MAC Aktif · Switch · IPAM';
+    state.globalSearchSimilarity = [];
+    box.innerHTML = '<div class="p-6 text-center text-[11.5px] text-slate-400">Ketik kata kunci User/Client, angka VLAN (mis. 310), Port (10GE1/0/6), IP, MAC, SN ONU, atau Switch.</div>';
+    if (sumEl) sumEl.textContent = 'Lintas Pelanggan · Port & MAC Aktif · VLAN · Switch · IPAM';
     return;
   }
   const reqSeq = (state.globalSearchReqSeq || 0) + 1;
   state.globalSearchReqSeq = reqSeq;
   box.innerHTML = '<div class="p-4 space-y-2"><div class="skeleton h-10"></div><div class="skeleton h-10"></div></div>';
   try {
-    const res = await apiCall('apiGlobalSearch', q, { category: state.globalSearchCat || 'all', limit: 10 });
+    const res = await apiCall('apiGlobalSearch', q, { category: state.globalSearchCat || 'all', limit: 12 });
     if (reqSeq !== state.globalSearchReqSeq) return;
     state.globalSearchItems = res.items || [];
+    state.globalSearchSimilarity = res.similarity || [];
     state.globalSearchCounts = res.counts || {};
     state.globalSearchTotal = res.totalMatches || 0;
     state.globalSearchSelectedIdx = 0;
@@ -6658,6 +7554,7 @@ function renderGlobalSearchResults(res) {
   const box = document.getElementById('globalSearchResults');
   const sumEl = document.getElementById('globalSearchSummary');
   const items = res.items || [];
+  const sims = res.similarity || state.globalSearchSimilarity || [];
   const counts = res.counts || {};
   document.querySelectorAll('#globalSearchTabs [data-gs-cat]').forEach(btn => {
     const cat = btn.dataset.gsCat;
@@ -6665,37 +7562,91 @@ function renderGlobalSearchResults(res) {
     const cnt = cat === 'all' ? (res.totalMatches || 0) : (counts[cat] || 0);
     btn.textContent = `${baseLbl} (${cnt})`;
   });
-  if (sumEl) sumEl.textContent = `${res.totalMatches || 0} kecocokan ditemukan untuk "${res.query || ''}"`;
+  if (sumEl) sumEl.textContent = `${res.totalMatches || 0} kecocokan · ${sims.length} rekomendasi similarity`;
   if (!box) return;
-  if (!items.length) {
+  if (!items.length && !sims.length) {
     box.innerHTML = `<div class="p-7 text-center text-[12px] text-slate-400">Tidak ada hasil cocok untuk "<b>${escapeHtml(res.query || '')}</b>".</div>`;
     return;
   }
   const catMeta = {
     customers: { label: 'Pelanggan', icon: 'users', tone: 'text-brand bg-orange-50' },
     ports: { label: 'Port Switch', icon: 'activity', tone: 'text-emerald-700 bg-emerald-50' },
-    switches: { label: 'Switch / DC', icon: 'server', tone: 'text-indigo-700 bg-indigo-50' },
+    switches: { label: 'Switch / DC / VLAN', icon: 'server', tone: 'text-indigo-700 bg-indigo-50' },
     ipam: { label: 'IPAM', icon: 'network', tone: 'text-sky-700 bg-sky-50' },
     connections: { label: 'Interkoneksi', icon: 'git-branch', tone: 'text-purple-700 bg-purple-50' }
   };
-  box.innerHTML = items.map((it, idx) => {
+  const itemsHtml = items.map((it, idx) => {
     const cm = catMeta[it.category] || catMeta.customers;
     const activeCls = idx === (state.globalSearchSelectedIdx || 0) ? ' active' : '';
     const bCls = it.badgeTone === 'green' ? 'badge-green' : (it.badgeTone === 'red' ? 'badge-red' : (it.badgeTone === 'purple' ? 'badge-purple' : (it.badgeTone === 'blue' ? 'badge-blue' : 'badge-gray')));
+    const d = it.details || null;
+    let chipsHtml = '';
+    if (d && Array.isArray(d.bindings) && d.bindings.length) {
+      const b0 = d.bindings[0];
+      chipsHtml = `<div class="flex flex-wrap gap-1 mt-1">${[
+        b0.switchHostname ? `<span class="badge badge-blue !text-[9.5px]">SW: ${escapeHtml(b0.switchHostname)}</span>` : '',
+        b0.portName ? `<span class="badge badge-gray !text-[9.5px] font-mono">Port: ${escapeHtml(b0.portName)}</span>` : '',
+        b0.vlanSummary ? `<span class="badge badge-purple !text-[9.5px]">${escapeHtml(b0.vlanSummary)}</span>` : '',
+        b0.operationalStatus ? `<span class="badge ${b0.operationalStatus.toLowerCase() === 'down' ? 'badge-red' : 'badge-green'} !text-[9.5px]">${escapeHtml(b0.operationalStatus)}</span>` : ''
+      ].filter(Boolean).join('')}</div>`;
+    } else if (d && (d.switchHostname || d.portName || d.vlanSummary)) {
+      chipsHtml = `<div class="flex flex-wrap gap-1 mt-1">${[
+        d.switchHostname ? `<span class="badge badge-blue !text-[9.5px]">${escapeHtml(d.switchHostname)}</span>` : '',
+        d.portName ? `<span class="badge badge-gray !text-[9.5px] font-mono">${escapeHtml(d.portName)}</span>` : '',
+        d.bondingGroup ? `<span class="badge badge-purple !text-[9.5px]">${escapeHtml(d.bondingGroup)}</span>` : '',
+        d.vlanSummary ? `<span class="badge badge-blue !text-[9.5px]">VLAN ${escapeHtml(d.vlanSummary)}</span>` : ''
+      ].filter(Boolean).join('')}</div>`;
+    }
     return `<button type="button" data-gs-idx="${idx}" class="cmdk-row${activeCls}" onclick="executeGlobalSearchItem(${idx})">
       <div class="flex items-center gap-3 min-w-0">
         <div class="w-8 h-8 rounded-lg ${cm.tone} grid place-items-center shrink-0">${uiIcon(cm.icon, 'ui-ico-sm')}</div>
-        <div class="min-w-0">
+        <div class="min-w-0 text-left">
           <div class="flex flex-wrap items-center gap-1.5">
             <span class="font-bold text-[12.5px] text-ink truncate max-w-[360px]">${escapeHtml(it.title)}</span>
             <span class="text-[9.5px] font-bold uppercase tracking-wide text-slate-400">${escapeHtml(cm.label)}</span>
           </div>
-          <div class="text-[11px] text-slate-500 truncate max-w-[460px] mt-0.5">${escapeHtml(it.subtitle || '')}</div>
+          <div class="text-[11px] text-slate-500 truncate max-w-[480px] mt-0.5">${escapeHtml(it.subtitle || '')}</div>
+          ${chipsHtml}
         </div>
       </div>
       <span class="badge ${bCls} shrink-0">${escapeHtml(it.badge || '')}</span>
     </button>`;
   }).join('');
+
+  const simHtml = sims.length ? `
+    <div class="border-t border-slate-200 mt-2 pt-2.5 px-2 pb-1">
+      <div class="text-[10px] font-bold uppercase tracking-wider text-brand mb-1.5 px-1">Rekomendasi Similarity (${sims.length})</div>
+      <div class="space-y-1">
+        ${sims.slice(0, 6).map((s, sIdx) => `
+          <button type="button" class="cmdk-row" onclick="executeGlobalSearchSimilarity(${sIdx})">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="dc-sim-pct shrink-0">${escapeHtml(String(s.similarityPct || 80))}%</span>
+              <div class="min-w-0 text-left">
+                <div class="font-bold text-[12px] text-ink truncate">${escapeHtml(s.title)}</div>
+                <div class="text-[10.5px] text-slate-500 truncate">${escapeHtml(s.reason || '')}${s.subtitle ? ' · ' + escapeHtml(s.subtitle) : ''}</div>
+              </div>
+            </div>
+            <span class="badge ${s.badgeTone === 'green' ? 'badge-green' : (s.badgeTone === 'red' ? 'badge-red' : 'badge-blue')} shrink-0">${escapeHtml(s.badge || '')}</span>
+          </button>`).join('')}
+      </div>
+    </div>` : '';
+
+  box.innerHTML = itemsHtml + simHtml;
+}
+
+async function executeGlobalSearchSimilarity(idx) {
+  const s = (state.globalSearchSimilarity || [])[idx];
+  if (!s) return;
+  closeGlobalSearchPalette();
+  if (s.portId && s.switchId) {
+    await jumpToPortInInventory(s.switchId, s.portId);
+  } else if (s.kind === 'vlan_free_candidate' && s.switchId && state.permissions['master:manage']) {
+    await openMasterVlanModal('', s.switchId, s.vlanId || '');
+  } else if (s.switchId) {
+    await jumpToSwitchInInventory(s.switchId);
+  } else if (s.customerId) {
+    viewCustomerDetail(s.customerId);
+  }
 }
 
 async function executeGlobalSearchItem(idx) {
@@ -6704,8 +7655,9 @@ async function executeGlobalSearchItem(idx) {
   closeGlobalSearchPalette();
   if (item.type === 'customer' && item.customerId) {
     viewCustomerDetail(item.customerId);
-  } else if (item.type === 'port' && item.switchId) {
-    await jumpToPortInInventory(item.switchId, item.portId);
+  } else if ((item.type === 'port' || item.type === 'vlan_policy') && item.switchId) {
+    if (item.portId) await jumpToPortInInventory(item.switchId, item.portId);
+    else await jumpToSwitchInInventory(item.switchId);
   } else if (item.type === 'switch' && item.switchId) {
     await jumpToSwitchInInventory(item.switchId);
   } else if (item.type === 'dc' && item.dcId) {
@@ -9129,7 +10081,7 @@ async function submitMasterPort(e, confirmImpact = false) {
   }
 }
 
-async function openMasterVlanModal(policyId = '', presetSwId = '') {
+async function openMasterVlanModal(policyId = '', presetSwId = '', presetVlanId = '') {
   const inv = await ensureMasterAdminData();
   const switches = inv.switches || [];
   if (!switches.length) {
@@ -9142,7 +10094,7 @@ async function openMasterVlanModal(policyId = '', presetSwId = '') {
   document.getElementById('mVlanPolicyId').value = item?.VLAN_POLICY_ID || '';
   const targetSwId = item?.SWITCH_ID || presetSwId;
   if (targetSwId) document.getElementById('mVlanSwId').value = targetSwId;
-  document.getElementById('mVlanId').value = item?.VLAN_ID || '';
+  document.getElementById('mVlanId').value = item?.VLAN_ID || presetVlanId || '';
   document.getElementById('mVlanName').value = item?.VLAN_NAME || '';
   const allowedModeVal = item?.MODE_ALLOWED || 'All';
   const modeSelect = document.getElementById('mVlanMode');
