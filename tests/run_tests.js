@@ -1387,6 +1387,9 @@ function runTests() {
   const indexHtmlRaw = fs.readFileSync(path.join(srcDir, 'frontend/Index.html'), 'utf8');
   const authSection = indexHtmlRaw.slice(indexHtmlRaw.indexOf('id="authScreen"'), indexHtmlRaw.indexOf('id="appShell"'));
   assert.ok(authSection.includes('pixel-cabinet') && authSection.includes('pixel-plaque') && !authSection.includes('Portal Akses') && !authSection.includes('Customer Information System'), 'Login portal must use clean 8-bit pixel layout without removed clutter');
+  assert.ok(stylesHtml.includes('position: sticky;') && stylesHtml.includes('.sidebar-nav-scroll') && stylesHtml.includes('overscroll-behavior: contain'), 'Sidebar must stay sticky with independent inner scroll');
+  assert.ok(indexHtmlRaw.includes('sidebar-nav-scroll') && !indexHtmlRaw.includes('class="sidebar flex flex-col min-h-screen'), 'Sidebar aside must use viewport-locked height without outer min-h-screen scroll');
+  assert.ok(jsFns.has('formatPortUptimeSeconds') && jsFns.has('computePortUptimeFromIso') && scriptsHtml.includes('data-live-uptime="1"'), 'Port preview popover must display live Port Uptime');
 
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
@@ -5335,6 +5338,20 @@ function runTests() {
   assert.ok(gsStaffVlan315.items.every(it => !JSON.stringify(it).includes('Beta Restricted')), 'Restricted customer must never leak inside port/connection details');
   const gsStaffFuzzyBeta = opsBox.apiGlobalSearch(staffOpsTok, 'Beta Restrik', { mode: 'user' });
   assert.ok(!gsStaffFuzzyBeta.similarity.some(s => JSON.stringify(s).includes('Beta Restricted')), 'Fuzzy similarity must strictly obey customer RBAC scope');
+
+  // 5) Verify Port Uptime propagation through SNMP Poll Snapshot -> Inventory Overview -> Live Poll Fallback
+  const expectedChangeIso = new Date(Date.now() - 7200 * 1000).toISOString();
+  opsBox.apiIngestSnmpPollSnapshot_({
+    switchId: swOpsA.switchId, sourceIp: '198.51.100.240', community: 'ops-ro',
+    ports: [{ ifIndex: '5', portName: '10GE1/0/5', ifType: 6, operStatus: 'Up', speedMbps: 10000, lastChangeAt: expectedChangeIso }],
+    vlans: [{ vlanId: 310, vlanName: 'VLAN-GAMMA-310' }]
+  }, 'SecretHook42!');
+  const invUptimeCheck = opsBox.apiGetInventoryOverview(opsTok);
+  const pGammaInv = invUptimeCheck.ports.find(p => p.PORT_ID === pGamma.PORT_ID);
+  assert.ok(pGammaInv && pGammaInv.SNMP_METRICS && pGammaInv.SNMP_METRICS.lastChangeAt === expectedChangeIso, 'Inventory port SNMP_METRICS must include lastChangeAt');
+  const liveUptimeRes = opsBox.apiPollPortLiveTraffic(opsTok, swOpsA.switchId, pGamma.PORT_ID);
+  assert.strictEqual(liveUptimeRes.lastChangeAt, expectedChangeIso);
+  assert.ok(liveUptimeRes.portUptimeSeconds >= 7190 && liveUptimeRes.portUptimeSeconds <= 7300, 'apiPollPortLiveTraffic must compute portUptimeSeconds from lastChangeAt');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
