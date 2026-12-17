@@ -883,6 +883,7 @@ async function run() {
           assert.strictEqual(liveTick1.live, true);
           assert.strictEqual(liveTick1.operStatus, 'Up');
           assert.ok(liveTick1.inBps > 0 && liveTick1.outBps > 0, 'Tick 1 must bootstrap live bps seamlessly from poller counters');
+          assert.ok(liveTick1.lastChangeAt && liveTick1.portUptimeSeconds >= 390 && liveTick1.portUptimeSeconds <= 420, 'Live SNMP GET must expose real portUptimeSeconds from ifLastChange & sysUpTime');
 
           await new Promise(r => setTimeout(r, 850));
           nocInOctets += 50000000;  // +400 Mb in ~0.85s
