@@ -1140,7 +1140,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       }
       if (lldpText) m.lldpNeighbor = lldpText;
       else if (payload.polledTier === "fast" && prevM.lldpNeighbor) m.lldpNeighbor = prevM.lldpNeighbor;
+      var statusChangedThisPoll = statusChanges.some(function(sc) { return clean_(sc.portId) === rPid; });
       if (clean_(item.lastChangeAt)) m.lastChangeAt = clean_(item.lastChangeAt);
+      else if (statusChangedThisPoll) m.lastChangeAt = nowIso;
       else if (prevM.lastChangeAt) m.lastChangeAt = prevM.lastChangeAt;
 
       if (m.rxDbm !== undefined && m.rxDbm !== null && !isNaN(m.rxDbm) && m.rxDbm > -60 && m.rxDbm < 15) {
@@ -1884,6 +1886,9 @@ function apiPollPortLiveTraffic(sessionToken, switchId, portId) {
   var port = pId ? findById_(DB.PORT, "PORT_ID", pId) : null;
   var tel = sw ? parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, null) : null;
   var pm = (tel && tel.ports && pId && tel.ports[pId]) ? tel.ports[pId] : null;
+  var lastChangeIso = (pm && pm.lastChangeAt) ? clean_(pm.lastChangeAt) : "";
+  var parsedChangeMs = lastChangeIso ? Date.parse(lastChangeIso) : NaN;
+  var portUptimeSec = (!isNaN(parsedChangeMs) && parsedChangeMs > 0) ? Math.max(0, Math.floor((Date.now() - parsedChangeMs) / 1000)) : null;
   return {
     supported: false,
     live: false,
@@ -1894,6 +1899,8 @@ function apiPollPortLiveTraffic(sessionToken, switchId, portId) {
     outBps: (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null,
     inErr: (pm && pm.inErr !== undefined && pm.inErr !== null) ? Number(pm.inErr) : null,
     outErr: (pm && pm.outErr !== undefined && pm.outErr !== null) ? Number(pm.outErr) : null,
+    lastChangeAt: lastChangeIso,
+    portUptimeSeconds: portUptimeSec,
     sampledAt: new Date().toISOString()
   };
 }

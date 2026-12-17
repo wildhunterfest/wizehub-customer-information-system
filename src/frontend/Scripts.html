@@ -3630,11 +3630,14 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
   const macListVal = (pm && Array.isArray(pm.macList)) ? pm.macList : [];
   const inBpsVal = (pm && pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null;
   const outBpsVal = (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null;
+  const lastChangeAtVal = (pm && pm.lastChangeAt) ? String(pm.lastChangeAt) : '';
+  const uptimeInitMeta = (typeof computePortUptimeFromIso === 'function') ? computePortUptimeFromIso(lastChangeAtVal) : { text: '', sinceText: '' };
 
   const displayDescription = portDescription || cleanUplinkTarget || clientSummaryClean;
   const tooltipParts = [`${p.PORT_NAME} (${p.PORT_TYPE || '-'}) · ${statusBadgeText}`];
   if (displayDescription) tooltipParts.push(`Deskripsi: ${displayDescription}`);
   if (lagMeta) tooltipParts.push(`Bonding: ${lagMeta.name}${lagMeta.summary ? ' (' + lagMeta.summary + ')' : ''} · ${lagMeta.aggSpeedLabel}`);
+  if (uptimeInitMeta.text) tooltipParts.push(`${isDown ? 'Downtime' : 'Uptime Port'}: ${uptimeInitMeta.text}${uptimeInitMeta.sinceText ? ' (' + uptimeInitMeta.sinceText + ')' : ''}`);
   if (inBpsVal !== null || outBpsVal !== null) tooltipParts.push(`Traffic: ↓ ${fmtTipBps(inBpsVal)} · ↑ ${fmtTipBps(outBpsVal)}`);
   if (rxDbmVal !== null) {
     const txPart = txDbmVal !== null ? ` · Tx ${txDbmVal.toFixed(1)} dBm` : '';
@@ -3673,6 +3676,7 @@ function renderChassisPortSlotHtml(p, idx, opts, posType, lagMetaMap = null) {
       lldpNeighbor,
       macCount: macCountVal,
       macList: macListVal,
+      lastChangeAt: lastChangeAtVal,
       lines: tooltipParts.slice(),
       canManage,
       canConnect
@@ -3826,6 +3830,42 @@ function startPortPreviewLivePolling(switchId, portId) {
         }
       }
 
+      const cachedUptimeTarget = state.portPreviewCache && state.portPreviewCache[portId];
+      if (res.lastChangeAt && cachedUptimeTarget) {
+        cachedUptimeTarget.lastChangeAt = String(res.lastChangeAt);
+      } else if (res.portUptimeSeconds !== undefined && res.portUptimeSeconds !== null && cachedUptimeTarget && !cachedUptimeTarget.lastChangeAt) {
+        cachedUptimeTarget.lastChangeAt = new Date(Date.now() - (Math.max(0, Number(res.portUptimeSeconds) || 0) * 1000)).toISOString();
+      }
+      const liveUpIso = (cachedUptimeTarget && cachedUptimeTarget.lastChangeAt) || res.lastChangeAt || '';
+      const liveUpMeta = liveUpIso
+        ? computePortUptimeFromIso(liveUpIso)
+        : ((res.portUptimeSeconds !== undefined && res.portUptimeSeconds !== null)
+            ? { text: formatPortUptimeSeconds(res.portUptimeSeconds), sinceText: '' }
+            : { text: '', sinceText: '' });
+      if (liveUpMeta.text) {
+        const upLbl = pop.querySelector('[data-live-uptime-lbl="1"]');
+        const upVal = pop.querySelector('[data-live-uptime="1"]');
+        const isCurDown = res.operStatus
+          ? String(res.operStatus).toLowerCase() === 'down'
+          : (cachedUptimeTarget && cachedUptimeTarget.statusKind === 'down');
+        const upTitle = isCurDown ? 'Downtime' : 'Uptime Port';
+        if (upLbl) {
+          upLbl.textContent = upTitle;
+          upLbl.classList.remove('hidden');
+        }
+        if (upVal) {
+          upVal.textContent = liveUpMeta.text;
+          if (liveUpMeta.sinceText) upVal.setAttribute('title', liveUpMeta.sinceText);
+          upVal.classList.remove('hidden');
+        }
+        if (cachedUptimeTarget && Array.isArray(cachedUptimeTarget.lines)) {
+          const uLine = `${upTitle}: ${liveUpMeta.text}${liveUpMeta.sinceText ? ' (' + liveUpMeta.sinceText + ')' : ''}`;
+          const uIdx = cachedUptimeTarget.lines.findIndex(l => /^(?:Uptime Port|Downtime):/i.test(l));
+          if (uIdx >= 0) cachedUptimeTarget.lines[uIdx] = uLine;
+          else cachedUptimeTarget.lines.splice(1, 0, uLine);
+        }
+      }
+
       const nowTime = new Date().toLocaleTimeString('id-ID', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
       setLiveBadge('live', res.waitingDelta ? `LIVE · mengukur...` : `LIVE · ${nowTime}`);
       positionPortPreviewPopover();
@@ -3864,6 +3904,33 @@ function closePortPreviewPopover() {
     state.portPreviewAnchorEl = null;
   }
   state.portPreviewPopoverPortId = '';
+}
+
+function formatPortUptimeSeconds(secRaw) {
+  const sec = Math.max(0, Math.floor(Number(secRaw) || 0));
+  if (!isFinite(sec)) return '';
+  const days = Math.floor(sec / 86400);
+  const hrs = Math.floor((sec % 86400) / 3600);
+  const mins = Math.floor((sec % 3600) / 60);
+  const remSec = sec % 60;
+  if (days > 0) return `${days}d ${hrs}h`;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (mins > 0) return `${mins}m`;
+  return `${remSec}s`;
+}
+
+function computePortUptimeFromIso(isoStr) {
+  if (!isoStr) return { seconds: null, text: '', sinceText: '' };
+  const ms = Date.parse(isoStr);
+  if (!isFinite(ms) || ms <= 0) return { seconds: null, text: '', sinceText: '' };
+  const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+  let sinceText = '';
+  try {
+    sinceText = 'Sejak ' + new Date(ms).toLocaleString('id-ID', {
+      day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false
+    });
+  } catch (_e) {}
+  return { seconds: sec, text: formatPortUptimeSeconds(sec), sinceText };
 }
 
 function openPortPreviewPopover(ev, portId) {
@@ -3906,11 +3973,17 @@ function openPortPreviewPopover(ev, portId) {
   }
   const metaHtml = metaRows.length ? `<div class="port-preview-grid">${metaRows.join('')}</div>` : '';
 
-  // Bagian 2: Telemetri Live (Traffic, Optik SFP, CRC Error, LLDP, MAC)
+  // Bagian 2: Telemetri Live (Traffic, Uptime Port, Optik SFP, CRC Error, LLDP, MAC)
   const telRows = [];
   const hasInitialTraffic = cached.inBps !== null && cached.outBps !== null;
   if (hasInitialTraffic || cached.isSnmpLive) {
     telRows.push(`<div class="port-preview-lbl">Traffic</div><div class="port-preview-traffic" data-live-traffic="1">${renderPortPreviewTrafficInnerHtml(cached.inBps || 0, cached.outBps || 0)}</div>`);
+  }
+  const initUptime = computePortUptimeFromIso(cached.lastChangeAt);
+  const uptimeLblTxt = cached.statusKind === 'down' ? 'Downtime' : 'Uptime Port';
+  if (initUptime.text || cached.isSnmpLive) {
+    const hidCls = initUptime.text ? '' : ' hidden';
+    telRows.push(`<div class="port-preview-lbl${hidCls}" data-live-uptime-lbl="1">${uptimeLblTxt}</div><div class="port-preview-val font-mono font-semibold${hidCls}" data-live-uptime="1" title="${escapeHtml(initUptime.sinceText || '')}">${escapeHtml(initUptime.text || '')}</div>`);
   }
   if (cached.rxDbm !== null) {
     const txPart = cached.txDbm !== null ? ` · Tx ${cached.txDbm.toFixed(1)} dBm` : '';
