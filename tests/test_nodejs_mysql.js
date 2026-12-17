@@ -1453,10 +1453,24 @@ async function run() {
             const swNameItem = (JSON.parse(searchSwByName.body).result.items || []).find(it => it.type === 'switch');
             assert.ok(swNameItem && !swNameItem.subtitle.includes('198.51.100.'), 'Switch subtitle must redact raw Mgmt IP when allowMgmtIp=false');
 
-            // Limited key (customers:read only) gets customer results only, never ports/switches/ipam, and 403 on topology/capacity
-            const limSearchRes = await httpRequest(`${baseUrl}/api/v1/search?q=100GE0/0/99`, 'GET', null, limHdr);
+            // Limited key (customers:read only) gets customer results only, never ports/switches/ipam/infra similarity, and 403 on topology/capacity
+            const limSearchRes = await httpRequest(`${baseUrl}/api/v1/search?q=100GE0/0/99&mode=port`, 'GET', null, limHdr);
             assert.strictEqual(limSearchRes.status, 200);
-            assert.strictEqual(JSON.parse(limSearchRes.body).result.items.filter(it => it.category === 'ports' || it.category === 'switches').length, 0);
+            const limSearchJson = JSON.parse(limSearchRes.body).result;
+            assert.strictEqual(limSearchJson.items.filter(it => it.category === 'ports' || it.category === 'switches').length, 0);
+            assert.ok((limSearchJson.similarity || []).every(s => s.kind === 'customer_fuzzy'), 'Limited customers:read key must not leak switch/port similarity');
+
+            // Search By Port & By VLAN via REST API v1 returns structured details + similarity recommendations
+            const searchPortModeRes = await httpRequest(`${baseUrl}/api/v1/search?q=100GE0/0/99&mode=port`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(searchPortModeRes.status, 200);
+            const spmJson = JSON.parse(searchPortModeRes.body).result;
+            assert.strictEqual(spmJson.intentMode, 'port');
+            assert.ok(spmJson.items.some(it => it.type === 'port' && it.details && it.details.portName === '100GE0/0/99'));
+            const searchVlanModeRes = await httpRequest(`${baseUrl}/api/v1/search?q=301&mode=vlan`, 'GET', null, fullKeyHdr);
+            assert.strictEqual(searchVlanModeRes.status, 200);
+            const svmJson = JSON.parse(searchVlanModeRes.body).result;
+            assert.strictEqual(svmJson.intentMode, 'vlan');
+            assert.ok(Array.isArray(svmJson.similarity) && svmJson.similarity.some(s => s.kind === 'vlan_free_candidate' || s.kind === 'vlan_neighbor'));
 
             const limTopo403 = await httpRequest(`${baseUrl}/api/v1/topology`, 'GET', null, limHdr);
             assert.strictEqual(limTopo403.status, 403, '/api/v1/topology without interconnections:read must return 403');
