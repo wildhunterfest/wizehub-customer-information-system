@@ -5696,14 +5696,115 @@ function runTests() {
   assert.ok(bkActivated && bkActivated.status === 'Activated' && bkActivated.activatedPortName === '10GE1/0/10', 'SNMP poll must auto-activate Booked VLAN in real time');
   assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 2500).status, 'CLIENT_USED');
 
+  // 35d. Regional L2 Domain Partitioning (Jakarta vs Bandung vs Tasikmalaya) + Strict VLAN ALL / Default Names / Metro Transport Exclusions
+  const dcBdgVlan = vlanBox.apiSaveDataCenter(vlanTok, { dcCode: 'DC-BBU-VLN', dcName: 'Neucentrix Bandung POP', location: 'Jl. Lembong, Bandung', status: 'Active' });
+  const rkBdgVlan = vlanBox.apiSaveRack(vlanTok, { dcId: dcBdgVlan.dcId, rackName: 'RACK-BDG-01', status: 'Active' });
+  const swBdgVlan = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: dcBdgVlan.dcId, rackId: rkBdgVlan.rackId, hostname: 'SW-BBU-BDG-01', vendor: 'Ruijie', model: 'RG-S6220',
+    managementIp: '198.51.100.212', snmpCommunity: 'vln-ro', status: 'Active'
+  });
+  const dcTsmVlan = vlanBox.apiSaveDataCenter(vlanTok, { dcCode: 'DC-TSM-VLN', dcName: 'POP Tasikmalaya', location: 'Tasikmalaya', status: 'Active' });
+  const rkTsmVlan = vlanBox.apiSaveRack(vlanTok, { dcId: dcTsmVlan.dcId, rackName: 'RACK-TSM-01', status: 'Active' });
+
+  // Inject:
+  // 1) Bandung switch using VLAN 811 for Client 2 (same VLAN 811 used in Jakarta for Client 1 -> MUST NOT conflict!)
+  // 2) Port with VLAN ALL + pvid 333 -> 333 and all 2..4094 MUST stay AVAILABLE!
+  // 3) Regional city trunk "Ciamis 100G" Trunk 401-478 (78 VLANs) -> MUST NOT trigger conflict or exhaust 401..478!
+  // 4) Metro / carrier trunks ("Telkom Cndc", "Cyber To Metro-E", "IDC<>Cyber", "BGP-AIRDI") -> MUST NOT trigger client usage/conflict!
+  // 5) Empty Down port with pvid 444 & no alias -> VLAN 444 MUST stay AVAILABLE!
+  // 6) Auto-generated default VLAN names ("VLAN-16", "VLAN-101", "default") -> MUST stay AVAILABLE (NOT IDLE_SWITCH)!
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swBdgVlan.switchId, sourceIp: '198.51.100.212', community: 'vln-ro',
+    ports: [
+      {
+        ifIndex: '1', portName: 'Te0/1', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'PRIMA SOLUSI DIGITAL', pvid: 811, vlanMode: 'Access', vlanSummary: 'Access 811', allowedVlans: [811]
+      },
+      {
+        ifIndex: '2', portName: 'Te0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'PORT-VLAN-ALL-TEST', pvid: 333, isBulkVlanAll: true, vlanMode: 'Trunk', vlanSummary: 'Trunk VLAN ALL (2-4094)', allowedVlans: [333]
+      },
+      {
+        ifIndex: '3', portName: 'Te0/3', ifType: 6, operStatus: 'Up', speedMbps: 100000,
+        ifAlias: 'Ciamis 100G', vlanMode: 'Trunk', vlanSummary: 'Trunk 401-478', allowedVlans: []
+      },
+      {
+        ifIndex: '4', portName: 'Te0/4', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'Telkom Cndc', vlanMode: 'Trunk', vlanSummary: 'Trunk 12,13,250', allowedVlans: [12, 13, 250]
+      },
+      {
+        ifIndex: '5', portName: 'Te0/5', ifType: 6, operStatus: 'Down', speedMbps: 10000,
+        ifAlias: '', pvid: 444, vlanMode: 'Access', vlanSummary: 'Access 444', allowedVlans: [444]
+      }
+    ],
+    vlans: [
+      { vlanId: 16, vlanName: 'VLAN-16' },
+      { vlanId: 101, vlanName: 'VLAN-101' },
+      { vlanId: 102, vlanName: 'default' }
+    ]
+  }, 'SecretHook42!');
+
+  // Same carrier trunk VLAN 250 & Ciamis 401-478 also seen on Jakarta edge switch ("Cyber To Metro-E") -> STILL NOT client conflict!
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swEdge.switchId, sourceIp: '198.51.100.210', community: 'vln-ro',
+    ports: [
+      {
+        ifIndex: '12', portName: '10GE1/0/12', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'Cyber To Metro-E', vlanMode: 'Trunk', vlanSummary: 'Trunk 12,13,250', allowedVlans: [12, 13, 250]
+      },
+      {
+        ifIndex: '13', portName: '10GE1/0/13', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'Ciamis Link 2', vlanMode: 'Trunk', vlanSummary: 'Trunk 401-478', allowedVlans: []
+      }
+    ],
+    vlans: [{ vlanId: 16, vlanName: 'VLAN0016' }]
+  }, 'SecretHook42!');
+
+  const allOvAfterBdg = vlanBox.apiGetVlanDatabaseOverview(vlanTok, { domainKey: 'ALL' });
+  assert.ok(allOvAfterBdg.domains.some(d => d.domainKey === 'JKT') && allOvAfterBdg.domains.some(d => d.domainKey === 'BDG'), 'Must auto-partition Jakarta & Bandung regions');
+
+  // VLAN 811 used by Client 1 in JKT + Client 2 in BDG -> NOT CONFLICT in ALL view!
+  const d811All = vlanBox.apiGetVlanDetail(vlanTok, 811, { domainKey: 'ALL' });
+  assert.strictEqual(d811All.status, 'CLIENT_USED', 'Same VLAN in JKT & BDG must NOT trigger false CONFLICT');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 811, { domainKey: 'JKT' }).clients[0].customerId, cVlan1.customerId);
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 811, { domainKey: 'BDG' }).clients[0].customerId, cVlan2.customerId);
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 811, { domainKey: 'TSM' }).isFreeInDomain, true, 'VLAN 811 unused in TSM must remain free for Tasikmalaya');
+
+  // Strict checks: VLAN ALL (333), Regional Ciamis Trunk (450), Carrier Trunks (12, 250), Down empty port (444), & Default switch names (16, 101, 102) MUST ALL be AVAILABLE!
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 333, { domainKey: 'BDG' }).isFreeInDomain, true, 'VLAN ALL port + PVID 333 must NOT mark 333 used');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 450, { domainKey: 'BDG' }).isFreeInDomain, true, 'Wide Ciamis 401-478 trunk must NOT exhaust 450');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 250, { domainKey: 'ALL' }).isFreeInDomain, true, 'Telkom Cndc & Cyber To Metro carrier trunks must NOT trigger client conflict on 250');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 444, { domainKey: 'BDG' }).isFreeInDomain, true, 'Empty Down port without description must NOT lock VLAN 444');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 16, { domainKey: 'ALL' }).isFreeInDomain, true, 'Default name VLAN-16 / VLAN0016 must stay AVAILABLE');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 101, { domainKey: 'BDG' }).isFreeInDomain, true, 'Default name VLAN-101 must stay AVAILABLE');
+
+  // Booking VLAN 2500 (used in JKT) MUST still be allowed independently in Bandung (BDG)!
+  const bkBdg2500 = vlanBox.apiSaveVlanBooking(vlanTok, {
+    vlanSpec: '2500',
+    domainKey: 'BDG',
+    customerId: cVlan1.customerId,
+    targetSwitchId: swBdgVlan.switchId
+  });
+  assert.strictEqual(bkBdg2500.success, true, 'Booking VLAN 2500 in Bandung must succeed even when 2500 is used in Jakarta');
+
+  // Cross-region Metro availability check (JKT,BDG): 811 busy in JKT/BDG -> unavailable; 333 free across both!
+  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '811', domainKey: 'JKT,BDG' }).available, false);
+  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '333', domainKey: 'JKT,BDG' }).available, true);
+
+  // Domain mapping override API check
+  const mapSaveRes = vlanBox.apiSaveVlanDomainMapping(vlanTok, {
+    mappings: [{ dcId: dcTsmVlan.dcId, domainKey: 'BDG', domainLabel: 'Bandung' }]
+  });
+  assert.strictEqual(mapSaveRes.success, true);
+
   // RBAC & External API helpers
   assert.throws(() => vlanBox.apiSyncVlansFromAllSwitches(viewVlanTok), /Akses ditolak|Forbidden|izin/i);
   const staffSyncRes = vlanBox.apiSyncVlansFromAllSwitches(staffVlanTok);
   assert.strictEqual(staffSyncRes.success, true);
   const extOv = vlanBox.apiGetExternalVlanOverview_(vlanTok, {});
   assert.ok(extOv.summary && extOv.summary.totalPool === 4093);
-  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2500' }).available, false);
-  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2501' }).available, true);
+  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2500', domainKey: 'JKT' }).available, false);
+  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2501', domainKey: 'JKT' }).available, true);
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

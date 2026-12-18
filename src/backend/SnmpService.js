@@ -829,7 +829,8 @@ function isDefaultAutoVlanName_(vid, vName) {
   var idStr = String(parseInt(clean_(vid), 10) || clean_(vid));
   var nm = clean_(vName);
   if (!nm) return true;
-  return new RegExp("^VLAN\\s*0*" + idStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i").test(nm);
+  if (/^(?:default|vlan[-_\s]*default|native)$/i.test(nm)) return true;
+  return new RegExp("^VLAN[\\s_\\-]*0*" + idStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "i").test(nm);
 }
 
 function normalizeSnmpOperStatus_(raw) {
@@ -1180,12 +1181,37 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       var itemAllowedArr = Array.isArray(item.allowedVlans) ? normPortVlanArr(item.allowedVlans) : [];
       var itemUntaggedArr = Array.isArray(item.untaggedVlans) ? normPortVlanArr(item.untaggedVlans) : [];
       var itemTaggedArr = Array.isArray(item.taggedVlans) ? normPortVlanArr(item.taggedVlans) : [];
-      if (itemAllowedArr.length > 0) m.allowedVlans = itemAllowedArr;
-      else if (payload.polledTier === "fast" && Array.isArray(prevM.allowedVlans)) m.allowedVlans = prevM.allowedVlans;
-      if (itemUntaggedArr.length > 0) m.untaggedVlans = itemUntaggedArr;
-      else if (payload.polledTier === "fast" && Array.isArray(prevM.untaggedVlans)) m.untaggedVlans = prevM.untaggedVlans;
-      if (itemTaggedArr.length > 0) m.taggedVlans = itemTaggedArr;
-      else if (payload.polledTier === "fast" && Array.isArray(prevM.taggedVlans)) m.taggedVlans = prevM.taggedVlans;
+      var itemVlanSumStr = clean_(item.vlanSummary || item.allowedVlanRanges);
+      var itemIsBulkVlanAll = isTrue_(item.isBulkVlanAll) ||
+        itemAllowedArr.length > 120 ||
+        /\b(?:vlan\s*all|allow[-\s]*pass\s+vlan\s+all)\b/i.test(itemVlanSumStr);
+
+      if (itemIsBulkVlanAll) {
+        m.isBulkVlanAll = true;
+        m.vlanCount = Number(item.vlanCount) || itemAllowedArr.length || 0;
+        m.allowedVlanRanges = clean_(item.allowedVlanRanges || itemVlanSumStr);
+        m.allowedVlans = [];
+        m.untaggedVlans = [];
+        m.taggedVlans = [];
+      } else {
+        if (payload.polledTier !== "fast") {
+          m.isBulkVlanAll = false;
+          if (clean_(item.allowedVlanRanges)) m.allowedVlanRanges = clean_(item.allowedVlanRanges);
+        } else if (prevM.isBulkVlanAll) {
+          m.isBulkVlanAll = true;
+          m.vlanCount = prevM.vlanCount || 0;
+          if (prevM.allowedVlanRanges) m.allowedVlanRanges = prevM.allowedVlanRanges;
+        }
+        if (itemAllowedArr.length > 0) m.allowedVlans = itemAllowedArr;
+        else if (payload.polledTier === "fast" && !m.isBulkVlanAll && Array.isArray(prevM.allowedVlans)) m.allowedVlans = prevM.allowedVlans;
+        else if (payload.polledTier !== "fast") m.allowedVlans = [];
+        if (itemUntaggedArr.length > 0) m.untaggedVlans = itemUntaggedArr;
+        else if (payload.polledTier === "fast" && !m.isBulkVlanAll && Array.isArray(prevM.untaggedVlans)) m.untaggedVlans = prevM.untaggedVlans;
+        else if (payload.polledTier !== "fast") m.untaggedVlans = [];
+        if (itemTaggedArr.length > 0) m.taggedVlans = itemTaggedArr;
+        else if (payload.polledTier === "fast" && !m.isBulkVlanAll && Array.isArray(prevM.taggedVlans)) m.taggedVlans = prevM.taggedVlans;
+        else if (payload.polledTier !== "fast") m.taggedVlans = [];
+      }
       if (lldpText) m.lldpNeighbor = lldpText;
       else if (payload.polledTier === "fast" && prevM.lldpNeighbor) m.lldpNeighbor = prevM.lldpNeighbor;
       var statusChangedThisPoll = statusChanges.some(function(sc) { return clean_(sc.portId) === rPid; });
