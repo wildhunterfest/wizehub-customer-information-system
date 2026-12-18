@@ -1635,6 +1635,130 @@ async function run() {
                 try { await new Promise(resolve => rtAgent.close(resolve)); } catch (_e) {}
               }
             }
+
+            console.log('18. Testing Global VLAN Database REST API v1, Real UDP VLAN Walk & Live ifAlias Sync...');
+            let vlnAliasLive = 'PT-NODE-AWAL';
+            const getVlnSwMib = () => ([
+              { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Huawei CE6881-48S6CQ' },
+              { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2011.2.239.5' },
+              { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 123400 },
+              { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-VLAN-UDP-LIVE' },
+              { oid: '1.3.6.1.2.1.2.2.1.1.1', type: 'int', value: 1 },
+              { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '10GE1/0/1' },
+              { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+              { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 1 },
+              { oid: '1.3.6.1.2.1.17.7.1.4.2.1.4.0.2600', type: 'octet', value: Buffer.from([0x80]) },
+              { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.2600', type: 'octet', value: 'VLAN-NODE-2600' },
+              { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1', type: 'int', value: 2600 },
+              { oid: '1.3.6.1.2.1.31.1.1.1.1.1', type: 'octet', value: '10GE1/0/1' },
+              { oid: '1.3.6.1.2.1.31.1.1.1.10.1', type: 'counter64', value: 420000n },
+              { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'int', value: 10000 },
+              { oid: '1.3.6.1.2.1.31.1.1.1.18.1', type: 'octet', value: vlnAliasLive },
+              { oid: '1.3.6.1.2.1.31.1.1.1.6.1', type: 'counter64', value: 840000n }
+            ].sort((a, b) => oidCmp(a.oid, b.oid)));
+
+            const vlnSwAgent = dgram.createSocket('udp4');
+            vlnSwAgent.on('message', (msg, rinfo) => {
+              try {
+                const reqPdu = decodeSnmpPduPacket(msg);
+                if (reqPdu.community !== 'vln-udp-ro') return;
+                const mibNow = getVlnSwMib();
+                if (reqPdu.pduTag === 0xA0) {
+                  const outVbs = (reqPdu.varbinds || []).map(vb => {
+                    const hit = mibNow.find(item => item.oid === vb.oid);
+                    return hit || { oid: vb.oid, type: 'noSuchObject' };
+                  });
+                  vlnSwAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+                  return;
+                }
+                const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+                const outVbs = [];
+                let cursor = startOid;
+                for (let i = 0; i < 8; i++) {
+                  const nextEntry = mibNow.find(item => oidCmp(item.oid, cursor) > 0);
+                  if (!nextEntry) { outVbs.push({ oid: cursor, type: 'endOfMibView' }); break; }
+                  outVbs.push(nextEntry);
+                  cursor = nextEntry.oid;
+                }
+                vlnSwAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+              } catch (_e) {}
+            });
+            await new Promise(resolve => vlnSwAgent.bind(0, '127.0.0.1', resolve));
+            const vlnSwPort = vlnSwAgent.address().port;
+            const prevPollerPort = snmpPoller.port;
+            snmpPoller.port = vlnSwPort;
+            let savedVlnSwId = '';
+            try {
+              const invForVln = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+              const baseRack = (invForVln.racks || [])[0];
+              assert.ok(baseRack && baseRack.RACK_ID);
+              const saveVlnSw = await runtime2.callRpc('apiSaveSwitch', [token, {
+                dcId: baseRack.DC_ID,
+                rackId: baseRack.RACK_ID,
+                hostname: 'SW-VLAN-UDP-LIVE',
+                vendor: 'Huawei',
+                model: 'CE6881-48S6CQ',
+                managementIp: '127.0.0.1',
+                snmpEnabled: true,
+                snmpVersion: 'v2c',
+                snmpCommunity: 'vln-udp-ro',
+                status: 'Active'
+              }]);
+              savedVlnSwId = saveVlnSw.switchId;
+
+              // RBAC + OpenAPI presence checks
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/vlans`, 'GET')).status, 401);
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/vlans`, 'GET', null, limHdr)).status, 403);
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/vlans/bookings`, 'POST', { vlanSpec: '2600', customerName: 'Blocked' }, limHdr)).status, 403);
+              const oapiSpec = JSON.parse((await httpRequest(`${baseUrl}/api/v1/openapi.json`, 'GET')).body);
+              assert.ok(oapiSpec.paths['/vlans'] && oapiSpec.paths['/vlans/availability'] && oapiSpec.paths['/vlans/bookings'] && oapiSpec.paths['/vlans/sync']);
+
+              // Book VLAN 2600 via REST before SNMP poll sees it on switch (read-only API key rejected 403; Admin bearer succeeds 201)
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/vlans/bookings`, 'POST', { vlanSpec: '2600', customerId: 'CUS-9404' }, fullKeyHdr)).status, 403);
+              const bookRes = await httpRequest(`${baseUrl}/api/v1/vlans/bookings`, 'POST', {
+                vlanSpec: '2600',
+                customerId: 'CUS-9404',
+                targetSwitchId: savedVlnSwId,
+                ticketNo: 'WO-UDP-2600'
+              }, bearerHdr);
+              assert.strictEqual(bookRes.status, 201);
+              const availBefore = JSON.parse((await httpRequest(`${baseUrl}/api/v1/vlans/availability?checkVlan=2600`, 'GET', null, fullKeyHdr)).body).result;
+              assert.strictEqual(availBefore.available, false);
+              assert.strictEqual(availBefore.status, 'BOOKED');
+
+              // POST /api/v1/vlans/sync -> executes SnmpPoller.syncAllSwitchesNow() over real UDP -> reads VLAN 2600 & auto-activates booking!
+              const vlanSyncRes = await httpRequest(`${baseUrl}/api/v1/vlans/sync`, 'POST', {}, bearerHdr);
+              assert.strictEqual(vlanSyncRes.status, 200);
+              const vlanSyncJson = JSON.parse(vlanSyncRes.body).result;
+              assert.strictEqual(vlanSyncJson.mode, 'snmp_poller_full');
+              assert.ok(vlanSyncJson.okCount >= 1);
+
+              const vlansOv = JSON.parse((await httpRequest(`${baseUrl}/api/v1/vlans`, 'GET', null, fullKeyHdr)).body).result;
+              const actBk = (vlansOv.bookings || []).find(b => Number(b.vlanId) === 2600);
+              assert.ok(actBk && actBk.status === 'Activated' && actBk.activatedPortName === '10GE1/0/1', 'POST /api/v1/vlans/sync must auto-activate booked VLAN 2600 from UDP SNMP walk');
+
+              // Mutate ifAlias dynamically on mock switch -> verify live 2s poll returns new ifAlias AND full sync updates PORT.NOTES!
+              const invWithVlnSw = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+              const vlnPort1 = (invWithVlnSw.ports || []).find(p => p.SWITCH_ID === savedVlnSwId && p.PORT_NAME === '10GE1/0/1');
+              assert.ok(vlnPort1 && vlnPort1.NOTES.includes('PT-NODE-AWAL'));
+
+              vlnAliasLive = 'PT-NODE-BERUBAH';
+              const liveVlnPort = await runtime2.callRpc('apiPollPortLiveTraffic', [token, savedVlnSwId, vlnPort1.PORT_ID]);
+              assert.strictEqual(liveVlnPort.live, true);
+              assert.strictEqual(liveVlnPort.ifAlias, 'PT-NODE-BERUBAH', 'pollSinglePortLive must immediately reflect updated switch ifAlias');
+
+              await runtime2.callRpc('apiSyncSwitchSnmpNow', [token, savedVlnSwId]);
+              const invAfterAlias = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+              const p1After = (invAfterAlias.ports || []).find(p => p.PORT_ID === vlnPort1.PORT_ID);
+              assert.ok(p1After && p1After.NOTES.includes('PT-NODE-BERUBAH') && !p1After.NOTES.includes('PT-NODE-AWAL'), 'Full sync must overwrite stale port NOTES with updated ifAlias');
+              assert.strictEqual(p1After.SNMP_METRICS.ifAlias, 'PT-NODE-BERUBAH');
+            } finally {
+              snmpPoller.port = prevPollerPort;
+              if (savedVlnSwId) {
+                try { await runtime2.callRpc('apiDeleteSwitch', [token, savedVlnSwId, true]); } catch (_e) {}
+              }
+              try { await new Promise(resolve => vlnSwAgent.close(resolve)); } catch (_e) {}
+            }
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }
