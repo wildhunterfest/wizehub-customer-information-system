@@ -953,6 +953,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   var syncBondingRemovals = isTrue_(payload.hasLagTelemetry) && polledLagMemberCount > 0;
 
   var updatedPorts = 0;
+  var updatedPortRowsBatch = [];
+  var updatedPortSeen = {};
   var createdPorts = 0;
   var prunedPorts = 0;
   var statusChanges = [];
@@ -961,12 +963,30 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   var upCount = 0;
   var downCount = 0;
   var newPortsBatch = [];
-  var allPortsForId = null;
+  var nextPortSeqNum = 0;
+  var formatSeqId = function(prefix, num, padLen) {
+    var s = String(num);
+    while (s.length < (padLen || 4)) s = "0" + s;
+    return prefix + "-" + s;
+  };
+  var computeMaxSeq = function(rows, prefix, field) {
+    var maxN = 0;
+    var rx = new RegExp("^" + prefix + "-(\\d+)$", "i");
+    for (var ri = 0; ri < rows.length; ri++) {
+      var mSeq = clean_(rows[ri][field]).match(rx);
+      if (mSeq) {
+        var nSeq = parseInt(mSeq[1], 10);
+        if (!isNaN(nSeq) && nSeq > maxN) maxN = nSeq;
+      }
+    }
+    return maxN;
+  };
   var seenPortIds = {};
   var manageablePolledCount = 0;
   var lldpNeighborCount = 0;
   var opticAlertCount = 0;
   var errorPortCount = 0;
+  var isFastPoll = clean_(payload.polledTier).toLowerCase() === "fast";
 
   polledPorts.forEach(function(item) {
     if (!item || typeof item !== "object") return;
@@ -1061,9 +1081,22 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         }
       }
       var curNotes = clean_(matched.NOTES);
+      var preservedFastTail = "";
+      if (isFastPoll && !vlanHint && curNotes) {
+        var tailSegs = [];
+        curNotes.split(/\s*·\s*/).forEach(function(seg) {
+          var sg = clean_(seg);
+          if (/^(?:Trunk|Access|Hybrid|QinQ|VLANs?|PVID)\b/i.test(sg) || /^\[INFRA:\s*[A-Z_]+\]$/i.test(sg)) {
+            tailSegs.push(sg);
+          }
+        });
+        if (tailSegs.length) preservedFastTail = tailSegs.join(" · ");
+      }
       var desiredNote = isSnmpEmptyPlaceholderNote_(aliasText) ? "" : aliasText;
       if (vlanHint && (!desiredNote || desiredNote.toLowerCase().indexOf("vlan") === -1)) {
         desiredNote = desiredNote ? (desiredNote + " · " + vlanHint) : vlanHint;
+      } else if (isFastPoll && preservedFastTail) {
+        desiredNote = desiredNote ? (desiredNote + " · " + preservedFastTail) : preservedFastTail;
       }
       var hasLiveAlias = !isSnmpEmptyPlaceholderNote_(aliasText);
       var prevSnmpAlias = clean_(prevPortMetrics[clean_(matched.PORT_ID)] && prevPortMetrics[clean_(matched.PORT_ID)].ifAlias);
@@ -1083,16 +1116,20 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
         matched.NOTES = "";
         changed = true;
       }
-      if (changed && matched._row) {
-        writeObject_(DB.PORT, matched._row, matched);
+      if (changed && matched._row && !updatedPortSeen[clean_(matched.PORT_ID)]) {
+        updatedPortSeen[clean_(matched.PORT_ID)] = true;
+        updatedPortRowsBatch.push(matched);
         updatedPorts++;
       }
       if (ifIdx) {
         ifMap[ifIdx] = clean_(matched.PORT_ID);
       }
     } else if (pName && isManageableSnmpInterfaceName_(pName, ifType)) {
-      if (!allPortsForId) allPortsForId = readObjects_(DB.PORT, true).concat(newPortsBatch);
-      var newPortId = generateSequentialId_("PRT", allPortsForId, "PORT_ID", 5);
+      if (!nextPortSeqNum) {
+        nextPortSeqNum = computeMaxSeq(readObjects_(DB.PORT, true), "PRT", "PORT_ID");
+      }
+      nextPortSeqNum++;
+      var newPortId = formatSeqId("PRT", nextPortSeqNum, 5);
       seenPortIds[newPortId] = true;
       var noteVal = isSnmpEmptyPlaceholderNote_(aliasText) ? "" : aliasText;
       if (vlanHint && (!noteVal || noteVal.toLowerCase().indexOf("vlan") === -1)) {
@@ -1112,7 +1149,6 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       };
       resolvedPortObj = newPortObj;
       newPortsBatch.push(newPortObj);
-      allPortsForId.push(newPortObj);
       swPorts.push(newPortObj);
       createdPorts++;
       if (ifIdx) ifMap[ifIdx] = newPortId;
@@ -1247,6 +1283,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     }
   });
 
+  if (updatedPortRowsBatch.length > 0) {
+    writeObjectsBatch_(DB.PORT, updatedPortRowsBatch);
+  }
   if (newPortsBatch.length) {
     appendObjectsBatch_(DB.PORT, newPortsBatch);
   }
@@ -1254,7 +1293,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   // On a full SNMP walk (>= 12 manageable ports):
   // 1) Deduplicate ghost alias ports (e.g., stale Ethernet1/27 duplicating live SNMP Ethernet27) while safely migrating active INTERKONEKSI
   // 2) Prune un-polled empty/placeholder ports (including stale "Not Present" / "notconnect" ports)
-  if (manageablePolledCount >= 12) {
+  if (!isFastPoll && manageablePolledCount >= 12) {
     var allConnsForPrune = readObjects_(DB.CONNECTIONS);
     var activeConnPortIds = {};
     var activeConnsByPid = {};
@@ -1334,66 +1373,97 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   }
 
   var polledVlans = Array.isArray(payload.vlans) ? payload.vlans : [];
-  var allVlans = readObjects_(DB.VLAN, true);
-  var swVlans = allVlans.filter(function(v) { return clean_(v.SWITCH_ID) === clean_(sw.SWITCH_ID); });
-  var newVlansBatch = [];
-  var updatedVlans = 0;
-  var prunedVlans = 0;
-  var polledVlanIdSet = {};
-
-  polledVlans.forEach(function(vItem) {
-    if (!vItem || typeof vItem !== "object") return;
-    var vid = clean_(vItem.vlanId || vItem.id);
-    var vidNum = parseInt(vid, 10);
-    if (!vid || vid === "1" || (vidNum >= 1002 && vidNum <= 1005)) return;
-    polledVlanIdSet[String(parseInt(vid, 10) || vid)] = true;
-    var vName = clean_(vItem.vlanName || vItem.name) || ("VLAN " + vid);
-    var vMode = clean_(vItem.modeAllowed || vItem.mode) || "Trunk";
-    var existingV = swVlans.find(function(x) { return clean_(x.VLAN_ID) === vid; });
-    if (existingV) {
-      var curVName = clean_(existingV.VLAN_NAME);
-      var shouldUpdateVName = vName && curVName !== vName && existingV._row &&
-        (!curVName || isDefaultAutoVlanName_(vid, curVName) || !isDefaultAutoVlanName_(vid, vName));
-      if (shouldUpdateVName) {
-        existingV.VLAN_NAME = vName;
-        writeObject_(DB.VLAN, existingV._row, existingV);
-        updatedVlans++;
+  var shouldPruneVlans = isTrue_(payload.pruneUnusedDefaultVlans);
+  if (polledVlans.length > 0 || shouldPruneVlans) {
+    var allVlans = readObjects_(DB.VLAN, true);
+    var swVlanByKey = {};
+    var maxVlpSeq = 0;
+    var vlpRx = /^VLP-(\d+)$/i;
+    for (var vi = 0; vi < allVlans.length; vi++) {
+      var vRow = allVlans[vi];
+      var mVlp = clean_(vRow.VLAN_POLICY_ID).match(vlpRx);
+      if (mVlp) {
+        var vn = parseInt(mVlp[1], 10);
+        if (!isNaN(vn) && vn > maxVlpSeq) maxVlpSeq = vn;
       }
-    } else {
-      var newVPolicyId = generateSequentialId_("VLP", allVlans.concat(newVlansBatch), "VLAN_POLICY_ID", 4);
-      var newVObj = {
-        VLAN_POLICY_ID: newVPolicyId,
-        SWITCH_ID: clean_(sw.SWITCH_ID),
-        VLAN_ID: parseInt(vid, 10) || vid,
-        VLAN_NAME: vName,
-        MODE_ALLOWED: vMode,
-        STATUS: clean_(vItem.status) || "Active"
-      };
-      newVlansBatch.push(newVObj);
-      swVlans.push(newVObj);
+      if (clean_(vRow.SWITCH_ID) === clean_(sw.SWITCH_ID)) {
+        var vk = clean_(vRow.VLAN_ID);
+        if (vk) swVlanByKey[vk] = vRow;
+      }
     }
-  });
+    var newVlansBatch = [];
+    var updatedVlanRowsBatch = [];
+    var updatedVlanSeen = {};
+    var updatedVlans = 0;
+    var prunedVlans = 0;
+    var polledVlanIdSet = {};
 
-  if (newVlansBatch.length) {
-    appendObjectsBatch_(DB.VLAN, newVlansBatch);
-  }
-  if (isTrue_(payload.pruneUnusedDefaultVlans) && Object.keys(polledVlanIdSet).length > 0) {
-    var usedConnVlans = {};
-    readObjects_(DB.CONNECTIONS).forEach(function(c) {
-      if (isTrue_(c.IS_DELETED) || clean_(c.SWITCH_ID) !== clean_(sw.SWITCH_ID)) return;
-      [clean_(c.VLAN_ID), clean_(c.ALLOWED_VLANS), clean_(c.S_VLAN), clean_(c.C_VLAN)].join(",").split(/[^0-9]+/).forEach(function(tok) {
-        if (tok) usedConnVlans[String(parseInt(tok, 10) || tok)] = true;
+    polledVlans.forEach(function(vItem) {
+      if (!vItem || typeof vItem !== "object") return;
+      var vid = clean_(vItem.vlanId || vItem.id);
+      var vidNum = parseInt(vid, 10);
+      if (!vid || vid === "1" || (vidNum >= 1002 && vidNum <= 1005)) return;
+      polledVlanIdSet[String(parseInt(vid, 10) || vid)] = true;
+      var vName = clean_(vItem.vlanName || vItem.name) || ("VLAN " + vid);
+      var vMode = clean_(vItem.modeAllowed || vItem.mode) || "Trunk";
+      var existingV = swVlanByKey[vid] || swVlanByKey[String(vidNum)] || null;
+      if (existingV) {
+        var curVName = clean_(existingV.VLAN_NAME);
+        var shouldUpdateVName = vName && curVName !== vName && existingV._row &&
+          (!curVName || isDefaultAutoVlanName_(vid, curVName) || !isDefaultAutoVlanName_(vid, vName));
+        if (shouldUpdateVName) {
+          existingV.VLAN_NAME = vName;
+          var eVlpId = clean_(existingV.VLAN_POLICY_ID);
+          if (!updatedVlanSeen[eVlpId]) {
+            updatedVlanSeen[eVlpId] = true;
+            updatedVlanRowsBatch.push(existingV);
+          }
+          updatedVlans++;
+        }
+      } else {
+        maxVlpSeq++;
+        var newVPolicyId = formatSeqId("VLP", maxVlpSeq, 4);
+        var newVObj = {
+          VLAN_POLICY_ID: newVPolicyId,
+          SWITCH_ID: clean_(sw.SWITCH_ID),
+          VLAN_ID: parseInt(vid, 10) || vid,
+          VLAN_NAME: vName,
+          MODE_ALLOWED: vMode,
+          STATUS: clean_(vItem.status) || "Active"
+        };
+        newVlansBatch.push(newVObj);
+        swVlanByKey[vid] = newVObj;
+      }
+    });
+
+    if (updatedVlanRowsBatch.length > 0) {
+      writeObjectsBatch_(DB.VLAN, updatedVlanRowsBatch);
+    }
+    if (newVlansBatch.length) {
+      appendObjectsBatch_(DB.VLAN, newVlansBatch);
+    }
+    if (shouldPruneVlans && Object.keys(polledVlanIdSet).length > 0) {
+      var usedConnVlans = {};
+      readObjects_(DB.CONNECTIONS).forEach(function(c) {
+        if (isTrue_(c.IS_DELETED) || clean_(c.SWITCH_ID) !== clean_(sw.SWITCH_ID)) return;
+        [clean_(c.VLAN_ID), clean_(c.ALLOWED_VLANS), clean_(c.S_VLAN), clean_(c.C_VLAN)].join(",").split(/[^0-9]+/).forEach(function(tok) {
+          if (tok) usedConnVlans[String(parseInt(tok, 10) || tok)] = true;
+        });
       });
-    });
-    prunedVlans = deleteRowsPermanentByPredicate_(DB.VLAN, function(r) {
-      if (clean_(r.SWITCH_ID) !== clean_(sw.SWITCH_ID)) return false;
-      var k = String(parseInt(clean_(r.VLAN_ID), 10) || clean_(r.VLAN_ID));
-      if (!k || polledVlanIdSet[k] || usedConnVlans[k]) return false;
-      return isDefaultAutoVlanName_(k, r.VLAN_NAME);
-    });
-  }
-  if (updatedVlans > 0 || newVlansBatch.length > 0 || prunedVlans > 0) {
-    invalidateSheetCache_(DB.VLAN);
+      prunedVlans = deleteRowsPermanentByPredicate_(DB.VLAN, function(r) {
+        if (clean_(r.SWITCH_ID) !== clean_(sw.SWITCH_ID)) return false;
+        var k = String(parseInt(clean_(r.VLAN_ID), 10) || clean_(r.VLAN_ID));
+        if (!k || polledVlanIdSet[k] || usedConnVlans[k]) return false;
+        return isDefaultAutoVlanName_(k, r.VLAN_NAME);
+      });
+    }
+    if (updatedVlans > 0 || newVlansBatch.length > 0 || prunedVlans > 0) {
+      invalidateSheetCache_(DB.VLAN);
+    }
+  } else {
+    var newVlansBatch = [];
+    var updatedVlans = 0;
+    var prunedVlans = 0;
   }
 
   var inTel = (payload.telemetry && typeof payload.telemetry === "object") ? payload.telemetry : {};

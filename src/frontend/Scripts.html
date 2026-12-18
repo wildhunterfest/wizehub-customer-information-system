@@ -15170,6 +15170,7 @@ const VLAN_RANGES_2_4094 = [
 function getVlanDbFilterPayload() {
   return {
     domainKey: state.vlanDbDomainKey || '',
+    autoSelectDefaultDomain: !state.vlanDbDomainInitialized,
     search: document.getElementById('vlanDbSearch')?.value || '',
     status: document.getElementById('vlanDbStatusFilter')?.value || '',
     dcId: document.getElementById('vlanDbDcFilter')?.value || '',
@@ -15204,9 +15205,9 @@ function switchVlanDbSubTab(sub) {
     if (btn) btn.classList.toggle('active', t === state.vlanDbSubTab);
     if (panel) panel.classList.toggle('hidden', t !== state.vlanDbSubTab);
   });
-  if (state.vlanDbSubTab === 'map') {
-    renderVlanAvailabilityMap();
-  }
+  if (state.vlanDbSubTab === 'directory') renderVlanDirectoryTable();
+  else if (state.vlanDbSubTab === 'map') renderVlanAvailabilityMap();
+  else if (state.vlanDbSubTab === 'finder') renderVlanBookingsTable();
 }
 
 function setVlanDbGridRange(startNum) {
@@ -15216,18 +15217,9 @@ function setVlanDbGridRange(startNum) {
 
 async function loadVlanDatabaseView(silent) {
   try {
-    const payload = getVlanDbFilterPayload();
-    const data = await apiCall('apiGetVlanDatabaseOverview', payload);
+    const data = await apiCall('apiGetVlanDatabaseOverview', getVlanDbFilterPayload());
     state.vlanDbData = data || {};
-    // Pada kunjungan pertama, jika ada >1 daerah, otomatis pilih daerah pertama agar VLAN tiap area langsung terpisah rapi
-    if (!state.vlanDbDomainInitialized && (data.domains || []).length > 1 && (!payload.domainKey || payload.domainKey === 'ALL')) {
-      state.vlanDbDomainInitialized = true;
-      state.vlanDbDomainKey = data.domains[0].domainKey;
-      const scoped = await apiCall('apiGetVlanDatabaseOverview', getVlanDbFilterPayload());
-      state.vlanDbData = scoped || data;
-    } else {
-      state.vlanDbDomainInitialized = true;
-    }
+    state.vlanDbDomainInitialized = true;
     renderVlanDbView();
   } catch (err) {
     if (!silent) showToast(err.message, 'error');
@@ -15319,9 +15311,12 @@ function renderVlanDbView() {
     `;
   }
 
-  renderVlanDirectoryTable();
-  renderVlanAvailabilityMap();
-  renderVlanBookingsTable();
+  const activeSub = state.vlanDbSubTab || 'directory';
+  const cntEl = document.getElementById('vlanDbResultCount');
+  if (cntEl) cntEl.textContent = `${(data.items || []).length} VLAN tercatat dalam filter saat ini`;
+  if (activeSub === 'directory') renderVlanDirectoryTable();
+  else if (activeSub === 'map') renderVlanAvailabilityMap();
+  else if (activeSub === 'finder') renderVlanBookingsTable();
 }
 
 function renderVlanDirectoryTable() {
