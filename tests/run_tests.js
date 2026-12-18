@@ -5353,6 +5353,125 @@ function runTests() {
   assert.strictEqual(liveUptimeRes.lastChangeAt, expectedChangeIso);
   assert.ok(liveUptimeRes.portUptimeSeconds >= 7190 && liveUptimeRes.portUptimeSeconds <= 7300, 'apiPollPortLiveTraffic must compute portUptimeSeconds from lastChangeAt');
 
+  console.log('Stage 34: Router Gateway SNMP (MikroTik) & Live Ping/Router IP Availability Verification...');
+  const rtBox = createGasSandbox();
+  const rtAuth = bootstrapSuperAdminForTest(rtBox);
+  const rtTok = rtAuth.sessionToken;
+
+  rtBox.apiSaveUser(rtTok, {
+    name: 'IPAM Viewer Staff', email: 'ipamviewer@company.local', password: 'ViewerPass123!',
+    role: 'Staff', status: 'Active',
+    permissionsObj: { 'ipam:view': true, 'ipam:manage': false, 'sensitive:view_mgmt_ip': false }
+  });
+  const rtViewTok = rtBox.apiLogin('ipamviewer@company.local', 'ViewerPass123!').sessionToken;
+
+  const rtDc = rtBox.apiSaveDataCenter(rtTok, { dcCode: 'DC-RT-01', dcName: 'Demo Core POP', location: 'Bandung', status: 'Active' });
+  const rtParent = rtBox.apiSaveIpamSubnet(rtTok, {
+    cidr: '203.0.113.0/24', subnetName: 'Public Pool Core', vrf: 'Global Public',
+    role: 'POP Pool', dcId: rtDc.dcId, gateway: '203.0.113.1'
+  });
+  assert.strictEqual(rtParent.success, true);
+
+  const rtChildBusy = rtBox.apiSaveIpamSubnet(rtTok, {
+    cidr: '203.0.113.16/29', subnetName: 'Client Block Busy', vrf: 'Global Public',
+    role: 'Customer Assignment', status: 'Active', dcId: rtDc.dcId
+  });
+  assert.strictEqual(rtChildBusy.success, true);
+
+  const rtAddrBusy = rtBox.apiSaveIpamAddress(rtTok, {
+    ipAddress: '203.0.113.10', vrf: 'Global Public', status: 'Assigned',
+    rawClientName: 'PT Demo Link Nusantara', assignmentType: 'Customer Public'
+  });
+  assert.strictEqual(rtAddrBusy.success, true);
+
+  // Validation guards for apiSaveIpamRouter
+  assert.throws(() => rtBox.apiSaveIpamRouter(rtTok, { name: '', managementIp: '198.51.100.1', snmpCommunity: 'demo-ro' }), /wajib diisi/);
+  assert.throws(() => rtBox.apiSaveIpamRouter(rtTok, { name: 'RT-BAD-IP', managementIp: '999.999.1.1', snmpCommunity: 'demo-ro' }), /tidak valid/);
+  assert.throws(() => rtBox.apiSaveIpamRouter(rtTok, { name: 'RT-NO-COMM', managementIp: '198.51.100.2', snmpEnabled: true }), /SNMP Community/);
+  assert.throws(() => rtBox.apiSaveIpamRouter(rtViewTok, { name: 'RT-UNAUTH', managementIp: '198.51.100.3', snmpCommunity: 'demo-ro' }), /Akses ditolak|Forbidden|izin/i);
+
+  const rSaved = rtBox.apiSaveIpamRouter(rtTok, {
+    name: 'RT-CORE-DEMO-01',
+    vendor: 'MikroTik',
+    model: 'CCR2116-12G-4S+',
+    managementIp: '198.51.100.1',
+    snmpVersion: 'v2c',
+    snmpCommunity: 'demo-ro-secret',
+    role: 'Core / Gateway',
+    dcId: rtDc.dcId,
+    regionCode: 'BDG',
+    vrf: 'Global Public'
+  });
+  assert.strictEqual(rSaved.success, true);
+  assert.strictEqual(rSaved.router.managementIp, '198.51.100.1');
+  assert.strictEqual(rSaved.router.hasCommunity, true);
+  assert.strictEqual(rSaved.router.snmpCommunity, undefined);
+  assert.throws(() => rtBox.apiSaveIpamRouter(rtTok, {
+    name: 'RT-CORE-DEMO-01', managementIp: '198.51.100.99', snmpCommunity: 'demo-ro'
+  }), /sudah terdaftar/);
+
+  // Ingest MikroTik Router Gateway SNMP snapshot & check ARP enrichment + connectedSubnets inIpam flags
+  const rIngest = rtBox.apiIngestRouterGatewaySnapshot_({
+    routerId: rSaved.routerId,
+    sourceIp: '198.51.100.1',
+    snmpStatus: 'connected',
+    vendor: 'MikroTik',
+    model: 'CCR2116-12G-4S+',
+    sysName: 'RT-CORE-DEMO-01',
+    sysDescr: 'RouterOS CCR2116-12G-4S+',
+    softwareId: 'AB12-CD34',
+    uptimeSeconds: 123456,
+    interfaceIpCount: 2,
+    arpCount: 1,
+    routeCount: 14,
+    connectedSubnets: [
+      { cidr: '203.0.113.0/24', interfaceName: 'sfp-sfpplus1', gatewayIp: '203.0.113.1' },
+      { cidr: '198.51.100.64/28', interfaceName: 'vlan-210', gatewayIp: '198.51.100.65' }
+    ],
+    arpEntries: [
+      { ip: '203.0.113.10', mac: 'aa:bb:cc:44:55:66', interfaceName: 'sfp-sfpplus1' }
+    ]
+  }, 'SecretHook42!');
+  assert.strictEqual(rIngest.success, true);
+  assert.strictEqual(rIngest.updatedAddresses, 1);
+
+  const rtOvAdmin = rtBox.apiGetIpamOverview(rtTok, { subnetId: rtParent.subnetId });
+  assert.ok(rtOvAdmin.routerOptions.some(opt => opt.HOSTNAME === 'RT-CORE-DEMO-01'), 'Router Gateway must appear in IPAM routerOptions');
+  const enrichedAddr = rtOvAdmin.addresses.find(a => a.IP_ADDRESS === '203.0.113.10');
+  assert.ok(enrichedAddr && enrichedAddr.LIVE_STATUS === 'Online' && enrichedAddr.MAC_ADDRESS === 'AA:BB:CC:44:55:66' && enrichedAddr.GATEWAY_ROUTER === 'RT-CORE-DEMO-01');
+
+  const rtListAdmin = rtBox.apiGetIpamRouters(rtTok);
+  assert.strictEqual(rtListAdmin.summary.connected, 1);
+  assert.strictEqual(rtListAdmin.summary.totalArpEntries, 1);
+  assert.strictEqual(rtListAdmin.summary.totalRoutes, 14);
+  assert.strictEqual(rtListAdmin.routers[0].telemetry.softwareId, 'AB12-CD34');
+  assert.strictEqual(rtListAdmin.routers[0].telemetry.connectedSubnets[0].inIpam, true);
+  assert.strictEqual(rtListAdmin.routers[0].telemetry.connectedSubnets[1].inIpam, false);
+
+  const rtListViewer = rtBox.apiGetIpamRouters(rtViewTok);
+  assert.strictEqual(rtListViewer.routers[0].managementIp, 'Restricted');
+  assert.strictEqual(rtListViewer.routers[0].snmpCommunity, undefined);
+
+  // Live candidate verifier (GAS DB fallback mode): /29 free vs /32 free under /24 pool vs overlapping conflicts
+  const verifRes = rtBox.apiVerifyIpamCandidatesLive(rtViewTok, {
+    vrf: 'Global Public',
+    cidrs: ['203.0.113.24/29', '203.0.113.30/32', '203.0.113.8/29', '203.0.113.16/30']
+  });
+  assert.strictEqual(verifRes.success, true);
+  const byCidr = {};
+  verifRes.results.forEach(r => { byCidr[r.cidr] = r; });
+  assert.strictEqual(byCidr['203.0.113.24/29'].verdict, 'DB_ONLY_FREE');
+  assert.strictEqual(byCidr['203.0.113.24/29'].verifiedClean, true);
+  assert.strictEqual(byCidr['203.0.113.30/32'].verdict, 'DB_ONLY_FREE', 'Parent /24 POP Pool must NOT trigger false conflict on /32 candidate');
+  assert.strictEqual(byCidr['203.0.113.8/29'].verdict, 'DB_CONFLICT');
+  assert.strictEqual(byCidr['203.0.113.16/30'].verdict, 'DB_CONFLICT', 'Overlapping active /29 child block must flag /30 conflict');
+
+  // Cleanup delete + RBAC guard
+  assert.throws(() => rtBox.apiDeleteIpamRouter(rtViewTok, rSaved.routerId), /Akses ditolak|Forbidden|izin/i);
+  const delRt = rtBox.apiDeleteIpamRouter(rtTok, rSaved.routerId);
+  assert.strictEqual(delRt.success, true);
+  assert.strictEqual(rtBox.apiGetIpamRouters(rtTok).routers.length, 0);
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

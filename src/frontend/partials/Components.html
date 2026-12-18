@@ -1271,7 +1271,11 @@
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
             <label class="field-label">Alamat IP *</label>
-            <input id="ipAddrIp" class="field font-mono font-bold" required placeholder="203.0.113.10">
+            <div class="flex items-center gap-1.5">
+              <input id="ipAddrIp" class="field font-mono font-bold flex-1" required placeholder="203.0.113.10">
+              <button id="btnIpAddrVerifySingle" type="button" class="btn-secondary !py-2 !px-2.5 !text-[11px] shrink-0" onclick="verifySingleIpamAddrModalAction()" title="Uji Ping + cek ARP &amp; Route Router Gateway sebelum disimpan">Uji Ping</button>
+            </div>
+            <div id="ipAddrLiveVerifyResult" class="hidden mt-1.5 text-[10.5px] rounded-lg px-2.5 py-1.5 border"></div>
           </div>
           <div>
             <label class="field-label">Subnet Induk</label>
@@ -1664,6 +1668,120 @@
           <button type="button" class="btn-secondary" onclick="closeModal('ipamLinkModal')">Batal</button>
           <button id="btnSaveIpamLink" type="submit" class="btn-primary"><span class="ui-ico ui-ico-xs" data-ui-icon="check"></span><span>Tautkan</span></button>
         </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- IPAM ROUTER GATEWAY (MIKROTIK SNMP) MODAL -->
+<div id="ipamRouterModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('ipamRouterModal')">
+  <div class="modal-panel modal-lg">
+    <div class="modal-header flex items-start justify-between gap-3">
+      <div>
+        <div class="eyebrow mb-1">IPAM &middot; MikroTik &amp; Multi-Vendor Router Gateway</div>
+        <h2 id="ipRtTitle" class="font-display font-extrabold text-[17px]">Tambah Router Gateway (SNMP)</h2>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('ipamRouterModal')">×</button>
+    </div>
+    <form onsubmit="submitIpamRouter(event)">
+      <div class="p-5 space-y-3.5">
+        <input type="hidden" id="ipRtId">
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label" for="ipRtName">Identity / Hostname Router *</label>
+            <input id="ipRtName" class="field font-mono font-bold" required placeholder="RT-CORE-BDG-01" oninput="updateIpamRouterCliPreview()">
+          </div>
+          <div>
+            <label class="field-label" for="ipRtVendor">Vendor OS</label>
+            <select id="ipRtVendor" class="field" onchange="updateIpamRouterCliPreview()">
+              <option value="MikroTik">MikroTik RouterOS</option>
+              <option value="Cisco">Cisco IOS / IOS-XE / IOS-XR</option>
+              <option value="Huawei">Huawei VRP / NE Series</option>
+              <option value="Juniper">Juniper Junos</option>
+              <option value="FRR/VyOS">FRR / VyOS / Linux</option>
+              <option value="Generic">Lainnya (RFC MIB-2)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipRtRole">Peran Router</label>
+            <select id="ipRtRole" class="field">
+              <option value="Core / Gateway">Core / Gateway</option>
+              <option value="POP / Distribution">POP / Distribution</option>
+              <option value="PPPoE / BRAS">PPPoE / BRAS</option>
+              <option value="Border">Border (Audit BGP)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label" for="ipRtMgmtIp">IP Management SNMP *</label>
+            <input id="ipRtMgmtIp" class="field font-mono font-bold" required placeholder="198.51.100.1">
+          </div>
+          <div>
+            <label class="field-label" for="ipRtSnmpVer">Versi SNMP</label>
+            <select id="ipRtSnmpVer" class="field" onchange="updateIpamRouterCliPreview()">
+              <option value="v2c">SNMP v2c (Disarankan MikroTik)</option>
+              <option value="v1">SNMP v1</option>
+              <option value="auto">Auto (v2c lalu fallback v1)</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipRtSnmpComm">SNMP Community (Read-Only) *</label>
+            <input id="ipRtSnmpComm" class="field font-mono" placeholder="cis-ro-monit" oninput="updateIpamRouterCliPreview()">
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div>
+            <label class="field-label" for="ipRtModel">Model Hardware</label>
+            <input id="ipRtModel" class="field" placeholder="CCR2116 / CHR">
+          </div>
+          <div>
+            <label class="field-label" for="ipRtDcId">Data Center / POP</label>
+            <select id="ipRtDcId" class="field" onchange="updateIpamRouterCliPreview()">
+              <option value="">— Opsional —</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label" for="ipRtRegion">Region</label>
+            <input id="ipRtRegion" class="field uppercase font-mono" placeholder="BDG">
+          </div>
+          <div>
+            <label class="field-label" for="ipRtVrf">VRF / Routing Scope</label>
+            <select id="ipRtVrf" class="field">
+              <option>Global Public</option>
+              <option>Customer DIA</option>
+              <option>Backbone PTP</option>
+              <option>Management / OOB</option>
+              <option>CGNAT / PPPoE Pool</option>
+              <option>Private / Internal</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
+          <div>
+            <label class="field-label" for="ipRtNotes">Catatan</label>
+            <input id="ipRtNotes" class="field" placeholder="Gateway pelanggan VLAN 210..299...">
+          </div>
+          <label class="flex items-center gap-2 text-[12px] text-slate-700 pt-4 cursor-pointer">
+            <input id="ipRtSnmpEnabled" type="checkbox" checked>
+            <span>Aktifkan polling SNMP (Gateway IP + ARP + Route Table)</span>
+          </label>
+        </div>
+
+        <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold text-slate-700">Template Konfigurasi SNMP Read-Only untuk Router</span>
+            <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[10.5px]" onclick="copyIpamRouterCliSetup()">Salin CLI</button>
+          </div>
+          <pre id="ipRtCliPreview" class="ipam-cli-pre text-[11px]"></pre>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('ipamRouterModal')">Batal</button>
+        <button id="ipRtSubmitBtn" type="submit" class="btn-primary">Simpan &amp; Uji Koneksi</button>
       </div>
     </form>
   </div>

@@ -96,6 +96,8 @@ const state = {
   capacityTab: 'alerts',
   ipamLastProvSnippet: '',
   ipamData: null,
+  ipamRoutersData: null,
+  ipamProvVerifyMap: {},
   ipamSelectedSubnetId: '',
   ipamSelectedDetail: null,
   ipamFilterTimer: null,
@@ -11197,7 +11199,7 @@ function ipamLiveBadgeHtml(liveStatus, mac) {
 
 function switchIpamTab(tab) {
   state.ipamTab = tab || 'subnets';
-  ['subnets', 'slash', 'provisioner', 'addresses', 'reconcile', 'audit', 'logs', 'import'].forEach(t => {
+  ['subnets', 'slash', 'provisioner', 'addresses', 'reconcile', 'audit', 'routers', 'logs', 'import'].forEach(t => {
     const btn = document.getElementById('ipamTab-' + t);
     const panel = document.getElementById('ipamPanel-' + t);
     if (btn) btn.classList.toggle('active', t === state.ipamTab);
@@ -11207,6 +11209,7 @@ function switchIpamTab(tab) {
   if (filterBar) filterBar.classList.toggle('hidden', state.ipamTab !== 'subnets' && state.ipamTab !== 'addresses');
   if (state.ipamTab === 'logs') loadIpamAuditLogs();
   if (state.ipamTab === 'slash') loadIpamSlashView();
+  if (state.ipamTab === 'routers') loadIpamRoutersView();
   if (state.ipamTab === 'provisioner') {
     const provEnt = document.getElementById('ipProvEntity');
     if (provEnt && state.ipamEntity) provEnt.value = state.ipamEntity;
@@ -11341,7 +11344,7 @@ function populateIpamFiltersAndDropdowns(data) {
     provDc.innerHTML = '<option value="">Semua POP</option>' + dcOpts;
     provDc.value = prev;
   }
-  ['ipSubDc', 'ipAddrDc'].forEach(id => {
+  ['ipSubDc', 'ipAddrDc', 'ipRtDcId'].forEach(id => {
     const el = document.getElementById(id);
     if (el) {
       const prev = el.value;
@@ -11819,6 +11822,37 @@ function renderIpamSubnetInspector(detail) {
     }
   }
 
+  const liveBannerEl = document.getElementById('ipamInspectorLiveBanner');
+  if (liveBannerEl) {
+    const scanInfo = state.ipamLastSubnetScan && state.ipamLastSubnetScan.subnetId === sub.SUBNET_ID
+      ? state.ipamLastSubnetScan
+      : null;
+    if (scanInfo) {
+      liveBannerEl.classList.remove('hidden');
+      const freeTxt = scanInfo.confirmedFreeCount !== undefined && scanInfo.confirmedFreeCount !== null
+        ? `<span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-700 font-bold">Confirmed Free: ${Number(scanInfo.confirmedFreeCount)} IP</span>`
+        : '';
+      const onlineTxt = scanInfo.onlineCount !== undefined
+        ? `<span class="px-2 py-0.5 rounded-full bg-sky-100 text-sky-700 font-bold">Online Ping: ${Number(scanInfo.onlineCount || 0)}</span>`
+        : '';
+      const arpTxt = scanInfo.arpCount !== undefined
+        ? `<span class="px-2 py-0.5 rounded-full bg-indigo-100 text-indigo-700 font-bold">ARP Active: ${Number(scanInfo.arpCount || 0)}</span>`
+        : '';
+      const tsTxt = scanInfo.scannedAt ? `<span class="text-[10.5px] text-slate-400 font-mono">${escapeHtml(scanInfo.scannedAt)}</span>` : '';
+      liveBannerEl.innerHTML = `
+        <div class="rounded-xl bg-slate-50 border border-slate-200 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-bold text-slate-700 inline-flex items-center gap-1">${uiIcon('radar', 'ui-ico-xs')}<span>Hasil Live Scan (Ping &amp; ARP):</span></span>
+            ${onlineTxt}${arpTxt}${freeTxt}
+          </div>
+          ${tsTxt}
+        </div>`;
+    } else {
+      liveBannerEl.classList.add('hidden');
+      liveBannerEl.innerHTML = '';
+    }
+  }
+
   // Free block carve chips
   const fbEl = document.getElementById('ipamInspectorFreeBlocks');
   if (fbEl) {
@@ -12098,6 +12132,8 @@ function openIpamAddressModal(prefill = null) {
   document.getElementById('ipAddrGwIface').value = p.GATEWAY_INTERFACE || '';
   document.getElementById('ipAddrDesc').value = p.DESCRIPTION || '';
   document.getElementById('ipAddrNotes').value = p.NOTES || '';
+  const vBox = document.getElementById('ipAddrLiveVerifyResult');
+  if (vBox) { vBox.classList.add('hidden'); vBox.innerHTML = ''; }
   openModal('ipamAddressModal');
 }
 
@@ -12572,6 +12608,164 @@ function selectIpamProvSlash(prefixLen) {
   loadIpamProvisioner();
 }
 
+function renderIpamProvCandidateCardHtml(c, idx, qty, canManage) {
+  const v = (state.ipamProvVerifyMap && state.ipamProvVerifyMap[c.cidr]) || null;
+  let verifyHtml = '';
+  if (v) {
+    if (v.verdict === 'VERIFIED_FREE') {
+      verifyHtml = `<div class="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded-md border border-emerald-200 bg-emerald-50 text-emerald-700 text-[10.5px] font-bold">
+        <span class="status-dot green"></span>
+        <span>Terverifikasi Kosong (0 Ping &middot; 0 ARP &middot; 0 Route${v.routersChecked ? ' dari ' + v.routersChecked + ' Router' : ''})</span>
+      </div>`;
+    } else if (v.verdict === 'DB_ONLY_FREE') {
+      verifyHtml = `<div class="mt-1.5 inline-flex flex-wrap items-center gap-1.5 px-2 py-0.5 rounded-md border border-slate-200 bg-slate-100 text-slate-600 text-[10.5px] font-semibold">
+        <span>Kosong di DB CIS (Ping &amp; SNMP Router live aktif di Node.js)</span>
+      </div>`;
+    } else {
+      const reasons = [];
+      if (v.pingAlive && v.pingAlive.length) {
+        reasons.push(`Ping Online (${v.pingAlive.slice(0, 3).map(x => escapeHtml(x.ip) + (x.rttMs != null ? ' ' + x.rttMs + 'ms' : '')).join(', ')})`);
+      }
+      if (v.arpHits && v.arpHits.length) {
+        reasons.push(`ARP Router (${v.arpHits.slice(0, 3).map(x => escapeHtml(x.ip) + (x.mac ? ' ' + escapeHtml(x.mac) : '')).join(', ')})`);
+      }
+      if (v.routeHits && v.routeHits.length) {
+        reasons.push(`Route Router (${v.routeHits.slice(0, 2).map(x => escapeHtml(x.cidr) + ' @ ' + escapeHtml(x.routerName)).join(', ')})`);
+      }
+      if (v.dbConflicts && v.dbConflicts.length) {
+        reasons.push(`Konflik DB (${v.dbConflicts.slice(0, 2).map(escapeHtml).join(', ')})`);
+      }
+      verifyHtml = `<div class="mt-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[10.5px] text-rose-700 font-semibold">
+        <span class="status-dot red mr-1"></span>Terdeteksi Dipakai: ${reasons.join(' &middot; ') || 'Konflik IP'}
+      </div>`;
+    }
+  }
+  return `
+    <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div class="flex items-start gap-2.5 min-w-0">
+        ${canManage ? `<input type="checkbox" class="ip-prov-cand-cb mt-1" value="${escapeHtml(c.cidr)}" ${idx < qty ? 'checked' : ''}>` : ''}
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${ipamSlashPillHtml(c.prefixLen)}
+            <span class="font-mono font-extrabold text-[14px] text-ink">${escapeHtml(c.cidr)}</span>
+            ${ipamEntityBadgeHtml(c.ownerEntity, c.ownerEntity)}
+            ${c.regionCode ? `<span class="badge badge-gray font-mono !text-[9.5px]">${escapeHtml(c.regionCode)}</span>` : ''}
+            <span class="badge badge-green !text-[9.5px]">${escapeHtml(c.strategy)}</span>
+          </div>
+          <div class="text-[11px] text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
+            ${c.gateway ? `<span>GW: <b>${escapeHtml(c.gateway)}</b></span>` : ''}
+            <span>Usable: ${escapeHtml(c.firstUsable)}${c.lastUsable && c.lastUsable !== c.firstUsable ? ' &ndash; ' + escapeHtml(c.lastUsable) : ''} (${c.usableHosts})</span>
+            ${c.prefixLen <= 30 ? `<span class="text-slate-400">Bcast: ${escapeHtml(c.broadcastIp)}</span>` : ''}
+          </div>
+          <div class="text-[10.5px] text-slate-400 mt-0.5">
+            Pool Induk: <span class="font-mono">${escapeHtml(c.parentCidr)}</span> (${c.parentUtilPct}% terutilisasi)
+            ${c.dcLabel ? ' &middot; POP ' + escapeHtml(c.dcLabel) : ''}
+            ${c.gatewayRouter ? ' &middot; ' + escapeHtml(c.gatewayRouter) : ''}
+            ${c.vlanId ? ' &middot; VLAN ' + escapeHtml(c.vlanId) : ''}
+          </div>
+          ${verifyHtml}
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+        <button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px]" onclick="verifyIpamProvCandidatesLiveAction(['${escapeHtml(c.cidr)}'])" title="Uji Ping + ARP/Route Router untuk kandidat ini">Uji Ping</button>
+        ${canManage ? `
+          <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px]" onclick="submitIpamProvisionAction(['${escapeHtml(c.cidr)}'], 'Reserved')">Reservasi</button>
+          <button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px]" onclick="submitIpamProvisionAction(['${escapeHtml(c.cidr)}'], 'Active')">Alokasikan</button>` : ''}
+      </div>
+    </div>`;
+}
+
+function renderIpamProvCandidatesList() {
+  const candEl = document.getElementById('ipamProvCandidates');
+  if (!candEl || !state.ipamProvData) return;
+  const res = state.ipamProvData;
+  const qty = Math.max(1, Math.min(10, parseInt(valueOf('ipProvQty'), 10) || 1));
+  const canManage = !!state.permissions['ipam:manage'];
+  const cands = res.candidates || [];
+  candEl.innerHTML = cands.length
+    ? cands.map((c, idx) => renderIpamProvCandidateCardHtml(c, idx, qty, canManage)).join('')
+    : `<div class="rounded-xl bg-amber-50 border border-amber-200 p-4 text-[12px] text-amber-800">${escapeHtml(res.message || 'Tidak ada prefix tersedia pada filter pool ini.')}</div>`;
+}
+
+async function verifyIpamProvCandidatesLiveAction(explicitCidrs = null) {
+  const cands = (state.ipamProvData && state.ipamProvData.candidates) || [];
+  const targets = (Array.isArray(explicitCidrs) && explicitCidrs.length)
+    ? explicitCidrs
+    : cands.slice(0, 6).map(c => c.cidr);
+  if (!targets.length) {
+    showToast('Belum ada kandidat prefix untuk diuji.', 'warning');
+    return;
+  }
+  const sumEl = document.getElementById('ipamProvVerifySummary');
+  setBtnLoading('btnIpProvVerifyPing', true, 'Menguji Ping & Router...');
+  try {
+    const res = await apiCall('apiVerifyIpamCandidatesLive', {
+      cidrs: targets,
+      vrf: valueOf('ipProvVrf') || 'Global Public',
+      dcId: valueOf('ipProvDc') || ''
+    });
+    if (!state.ipamProvVerifyMap) state.ipamProvVerifyMap = {};
+    (res.results || []).forEach(r => {
+      state.ipamProvVerifyMap[r.cidr] = Object.assign({ routersChecked: res.routersChecked || 0 }, r);
+    });
+    renderIpamProvCandidatesList();
+
+    if (sumEl) {
+      const cleanCnt = (res.results || []).filter(r => r.verdict === 'VERIFIED_FREE' || r.verdict === 'DB_ONLY_FREE').length;
+      const busyCnt = (res.results || []).filter(r => r.verdict === 'IN_USE_LIVE' || r.verdict === 'DB_CONFLICT').length;
+      sumEl.classList.remove('hidden');
+      sumEl.innerHTML = `<div class="rounded-xl border ${busyCnt > 0 ? 'border-amber-300 bg-amber-50 text-amber-900' : 'border-emerald-200 bg-emerald-50 text-emerald-800'} px-3.5 py-2 text-[11.5px] flex flex-wrap items-center justify-between gap-2">
+        <span><b>Hasil Uji Live:</b> ${cleanCnt} kandidat bebas &middot; ${busyCnt} kandidat terdeteksi aktif/konflik &middot; ${res.routersChecked || 0} Router Gateway diperiksa (${res.pingEnabled ? 'ICMP Ping + SNMP ARP/Route' : 'DB Mode'}).</span>
+      </div>`;
+    }
+    showToast(res.message || 'Verifikasi live selesai.');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpProvVerifyPing', false, 'Uji Ping & Router SNMP');
+  }
+}
+
+async function verifySingleIpamAddrModalAction() {
+  const ip = valueOf('ipAddrIp');
+  const box = document.getElementById('ipAddrLiveVerifyResult');
+  if (!ip) {
+    showToast('Masukkan alamat IP terlebih dahulu.', 'warning');
+    return;
+  }
+  setBtnLoading('btnIpAddrVerifySingle', true, 'Uji...');
+  try {
+    const res = await apiCall('apiVerifyIpamCandidatesLive', {
+      ipAddress: ip,
+      vrf: valueOf('ipAddrVrf') || 'Global Public',
+      dcId: valueOf('ipAddrDc') || ''
+    });
+    const item = (res.results && res.results[0]) || null;
+    if (box && item) {
+      box.classList.remove('hidden');
+      if (item.verdict === 'VERIFIED_FREE') {
+        box.className = 'mt-1.5 text-[10.5px] rounded-lg px-2.5 py-1.5 border border-emerald-200 bg-emerald-50 text-emerald-700 font-semibold';
+        box.textContent = `KOSONG & AMAN: 0 Ping reply, 0 ARP, 0 Route (${res.routersChecked || 0} Router diperiksa).`;
+      } else if (item.verdict === 'DB_ONLY_FREE') {
+        box.className = 'mt-1.5 text-[10.5px] rounded-lg px-2.5 py-1.5 border border-slate-200 bg-slate-50 text-slate-600 font-semibold';
+        box.textContent = 'Bebas di database CIS (Ping/SNMP live berjalan pada server on-premise Node.js).';
+      } else {
+        const parts = [];
+        if (item.pingAlive && item.pingAlive.length) parts.push(`Ping Online (${item.pingAlive[0].rttMs ?? '-'} ms)`);
+        if (item.arpHits && item.arpHits.length) parts.push(`ARP: ${item.arpHits[0].mac || item.arpHits[0].ip} (${item.arpHits[0].routerName || 'Router'})`);
+        if (item.routeHits && item.routeHits.length) parts.push(`Route: ${item.routeHits[0].cidr} @ ${item.routeHits[0].routerName}`);
+        if (item.dbConflicts && item.dbConflicts.length) parts.push(`DB: ${item.dbConflicts[0]}`);
+        box.className = 'mt-1.5 text-[10.5px] rounded-lg px-2.5 py-1.5 border border-rose-200 bg-rose-50 text-rose-700 font-semibold';
+        box.textContent = `PERINGATAN TERDETEKSI: ${parts.join(' · ')}`;
+      }
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnIpAddrVerifySingle', false, 'Uji Ping');
+  }
+}
+
 async function loadIpamProvisioner() {
   const matEl = document.getElementById('ipamProvMatrix');
   const candEl = document.getElementById('ipamProvCandidates');
@@ -12590,6 +12784,9 @@ async function loadIpamProvisioner() {
       strategy: valueOf('ipProvStrategy') || 'best-fit'
     });
     state.ipamProvData = res;
+    state.ipamProvVerifyMap = {};
+    const sumEl = document.getElementById('ipamProvVerifySummary');
+    if (sumEl) { sumEl.classList.add('hidden'); sumEl.innerHTML = ''; }
 
     const poolPill = document.getElementById('ipamProvPoolCountPill');
     if (poolPill) poolPill.textContent = `${res.scannedSlash24Pools || 0} pool /24 dipindai`;
@@ -12614,43 +12811,293 @@ async function loadIpamProvisioner() {
     if (titleEl) titleEl.textContent = `Kandidat Prefix /${res.selectedPrefixLen} Tersedia (${res.availableForSelected || 0} available)`;
     if (subEl) subEl.textContent = res.message || '';
 
-    const canManage = !!state.permissions['ipam:manage'];
-    const cands = res.candidates || [];
-    candEl.innerHTML = cands.length
-      ? cands.map((c, idx) => `
-          <div class="rounded-xl border border-slate-200 bg-slate-50/60 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div class="flex items-start gap-2.5 min-w-0">
-              ${canManage ? `<input type="checkbox" class="ip-prov-cand-cb mt-1" value="${escapeHtml(c.cidr)}" ${idx < qty ? 'checked' : ''}>` : ''}
-              <div class="min-w-0">
-                <div class="flex flex-wrap items-center gap-1.5">
-                  ${ipamSlashPillHtml(c.prefixLen)}
-                  <span class="font-mono font-extrabold text-[14px] text-ink">${escapeHtml(c.cidr)}</span>
-                  ${ipamEntityBadgeHtml(c.ownerEntity, c.ownerEntity)}
-                  ${c.regionCode ? `<span class="badge badge-gray font-mono !text-[9.5px]">${escapeHtml(c.regionCode)}</span>` : ''}
-                  <span class="badge badge-green !text-[9.5px]">${escapeHtml(c.strategy)}</span>
-                </div>
-                <div class="text-[11px] text-slate-600 mt-1 flex flex-wrap gap-x-3 gap-y-0.5 font-mono">
-                  ${c.gateway ? `<span>GW: <b>${escapeHtml(c.gateway)}</b></span>` : ''}
-                  <span>Usable: ${escapeHtml(c.firstUsable)}${c.lastUsable && c.lastUsable !== c.firstUsable ? ' &ndash; ' + escapeHtml(c.lastUsable) : ''} (${c.usableHosts})</span>
-                  ${c.prefixLen <= 30 ? `<span class="text-slate-400">Bcast: ${escapeHtml(c.broadcastIp)}</span>` : ''}
-                </div>
-                <div class="text-[10.5px] text-slate-400 mt-0.5">
-                  Pool Induk: <span class="font-mono">${escapeHtml(c.parentCidr)}</span> (${c.parentUtilPct}% terutilisasi)
-                  ${c.dcLabel ? ' &middot; POP ' + escapeHtml(c.dcLabel) : ''}
-                  ${c.gatewayRouter ? ' &middot; ' + escapeHtml(c.gatewayRouter) : ''}
-                  ${c.vlanId ? ' &middot; VLAN ' + escapeHtml(c.vlanId) : ''}
-                </div>
-              </div>
-            </div>
-            ${canManage ? `
-              <div class="flex items-center gap-1.5 shrink-0">
-                <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px]" onclick="submitIpamProvisionAction(['${escapeHtml(c.cidr)}'], 'Reserved')">Reservasi</button>
-                <button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px]" onclick="submitIpamProvisionAction(['${escapeHtml(c.cidr)}'], 'Active')">Alokasikan</button>
-              </div>` : ''}
-          </div>`).join('')
-      : `<div class="rounded-xl bg-amber-50 border border-amber-200 p-4 text-[12px] text-amber-800">${escapeHtml(res.message || 'Tidak ada prefix tersedia pada filter pool ini.')}</div>`;
+    renderIpamProvCandidatesList();
   } catch (err) {
     candEl.innerHTML = `<div class="p-3 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/**************** IPAM ROUTER GATEWAY (MIKROTIK SNMP) ****************/
+
+async function loadIpamRoutersView() {
+  const listEl = document.getElementById('ipamRoutersList');
+  if (!listEl) return;
+  listEl.innerHTML = '<div class="card p-5 xl:col-span-2"><div class="skeleton h-20"></div></div>';
+  try {
+    const res = await apiCall('apiGetIpamRouters');
+    state.ipamRoutersData = res;
+    renderIpamRoutersPanel(res);
+  } catch (err) {
+    listEl.innerHTML = `<div class="card p-5 text-xs text-rose-600 xl:col-span-2">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderIpamRoutersPanel(res) {
+  const s = (res && res.summary) || {};
+  const routers = (res && res.routers) || [];
+  const kConn = document.getElementById('ipamRouterKpiConnected');
+  const kIfs = document.getElementById('ipamRouterKpiIfs');
+  const kArp = document.getElementById('ipamRouterKpiArp');
+  const kRoutes = document.getElementById('ipamRouterKpiRoutes');
+  const badge = document.getElementById('ipamTabRoutersBadge');
+
+  if (kConn) kConn.textContent = `${s.connected || 0} / ${s.total || 0}`;
+  if (kIfs) kIfs.textContent = String(s.totalInterfaceIps || 0);
+  if (kArp) kArp.textContent = String(s.totalArpEntries || 0);
+  if (kRoutes) kRoutes.textContent = String(s.totalRoutes || 0);
+  if (badge) {
+    badge.textContent = `${s.connected || 0}/${s.total || 0}`;
+    badge.classList.toggle('hidden', !(s.total > 0));
+    badge.className = `ml-1 badge ${(s.disconnected || 0) > 0 ? 'badge-red' : 'badge-green'} !py-0 !px-1.5 !text-[10px]`;
+  }
+
+  const listEl = document.getElementById('ipamRoutersList');
+  if (!listEl) return;
+  const canManage = !!state.permissions['ipam:manage'];
+  if (!routers.length) {
+    listEl.innerHTML = `<div class="card empty-state xl:col-span-2 space-y-2.5">
+      <div class="font-bold text-slate-600">Belum ada Router Gateway MikroTik / L3 yang ditautkan ke IPAM.</div>
+      <div class="text-[11.5px] text-slate-400 max-w-lg mx-auto">Tambahkan router gateway (CCR/CHR/Core/PPPoE BRAS) dengan SNMP v2c read-only agar IPAM bisa menarik tabel ARP, IP Interface, dan Route aktif untuk memastikan IP available benar-benar kosong.</div>
+      ${canManage ? '<div><button type="button" class="btn-primary !py-1.5 !text-[12px]" onclick="openIpamRouterModal()">+ Tambah Router Gateway</button></div>' : ''}
+    </div>`;
+    return;
+  }
+
+  listEl.innerHTML = routers.map(rt => {
+    const tel = rt.telemetry || {};
+    const stBadge = rt.snmpStatus === 'connected'
+      ? '<span class="badge badge-green"><span class="status-dot green mr-1"></span>SNMP Connected</span>'
+      : ((rt.snmpStatus === 'disconnected' || rt.snmpStatus === 'auth_error' || rt.snmpStatus === 'error')
+          ? `<span class="badge badge-red"><span class="status-dot red mr-1"></span>${escapeHtml(rt.snmpLabel || 'Disconnected')}</span>`
+          : `<span class="badge badge-blue">${escapeHtml(rt.snmpLabel || 'Pending')}</span>`);
+    const connSubs = Array.isArray(tel.connectedSubnets) ? tel.connectedSubnets : [];
+    const missingSubs = connSubs.filter(cs => !cs.inIpam);
+    const upStr = tel.uptimeSeconds > 0
+      ? (typeof formatPortUptimeSeconds === 'function' ? formatPortUptimeSeconds(tel.uptimeSeconds) : `${Math.floor(tel.uptimeSeconds / 3600)}h`)
+      : '';
+
+    return `<div class="card p-4 space-y-3">
+      <div class="flex flex-wrap items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-display font-bold text-[14.5px] text-ink">${escapeHtml(rt.name)}</span>
+            ${stBadge}
+            <span class="badge badge-purple !text-[10px]">${escapeHtml(rt.vendor)}</span>
+            <span class="badge badge-gray !text-[10px]">${escapeHtml(rt.role)}</span>
+          </div>
+          <div class="text-[11px] text-slate-500 mt-0.5 font-mono">
+            IP: <b>${escapeHtml(rt.managementIp || '—')}</b> &middot; SNMP ${escapeHtml(rt.snmpVersion || 'v2c')}
+            ${rt.model ? ' &middot; ' + escapeHtml(rt.model) : ''}
+            ${tel.softwareId ? ' &middot; ID: ' + escapeHtml(tel.softwareId) : ''}
+            ${upStr ? ' &middot; Up ' + escapeHtml(upStr) : ''}
+          </div>
+          <div class="text-[10.5px] text-slate-400 mt-0.5">
+            VRF: ${escapeHtml(rt.vrf)}
+            ${rt.dcLabel ? ' &middot; POP ' + escapeHtml(rt.dcLabel) : ''}
+            ${rt.regionCode ? ' &middot; ' + escapeHtml(rt.regionCode) : ''}
+            ${rt.lastSyncedAt ? ' &middot; Sync ' + escapeHtml(formatDate(rt.lastSyncedAt)) : ''}
+          </div>
+        </div>
+        ${canManage ? `
+          <div class="flex items-center gap-1 shrink-0">
+            <button type="button" class="btn-secondary !py-1 !px-2 !text-[10.5px] text-emerald-700" onclick="syncIpamRouterAction('${escapeHtml(rt.routerId)}', this)">↻ Sync</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px]" onclick="openIpamRouterModal('${escapeHtml(rt.routerId)}')">Edit</button>
+            <button type="button" class="btn-ghost !py-1 !px-2 !text-[10.5px] text-rose-600" onclick="deleteIpamRouterPrompt('${escapeHtml(rt.routerId)}')">Hapus</button>
+          </div>` : ''}
+      </div>
+
+      ${rt.lastError ? `<div class="rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-[11px] text-rose-700"><b>Kendala SNMP:</b> ${escapeHtml(rt.lastError)}</div>` : ''}
+
+      <div class="grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-lg bg-slate-50 border border-slate-200 p-2">
+          <div class="text-[9.5px] font-bold uppercase text-slate-400">Interface IP</div>
+          <div class="font-display font-extrabold text-[16px] text-ink">${Number(tel.interfaceIpCount || 0)}</div>
+        </div>
+        <div class="rounded-lg bg-slate-50 border border-slate-200 p-2">
+          <div class="text-[9.5px] font-bold uppercase text-slate-400">ARP Live</div>
+          <div class="font-display font-extrabold text-[16px] text-brand">${Number(tel.arpCount || 0)}</div>
+        </div>
+        <div class="rounded-lg bg-slate-50 border border-slate-200 p-2">
+          <div class="text-[9.5px] font-bold uppercase text-slate-400">Active Routes</div>
+          <div class="font-display font-extrabold text-[16px] text-indigo-700">${Number(tel.routeCount || 0)}</div>
+        </div>
+      </div>
+
+      ${connSubs.length ? `
+        <div class="border-t border-slate-100 pt-2.5 space-y-1.5">
+          <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Subnet Interface Router (${connSubs.length})${missingSubs.length ? ` &middot; <span class="text-amber-600">${missingSubs.length} belum masuk IPAM</span>` : ''}
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            ${connSubs.slice(0, 10).map(cs => cs.inIpam
+              ? `<button type="button" class="badge badge-green hover:opacity-80 cursor-pointer font-mono" onclick="switchIpamTab('subnets');inspectIpamSubnet('${escapeHtml(cs.subnetId)}')">${escapeHtml(cs.cidr)} (GW ${escapeHtml(cs.ip)})</button>`
+              : (canManage
+                  ? `<button type="button" class="badge badge-yellow hover:opacity-80 cursor-pointer font-mono" title="Klik untuk mendaftarkan subnet ini ke IPAM CIS" onclick="quickAddSubnetFromRouter('${escapeHtml(cs.cidr)}','${escapeHtml(cs.ip)}','${escapeHtml(rt.name)}','${escapeHtml(rt.vrf)}','${escapeHtml(rt.dcId)}','${escapeHtml(rt.regionCode)}')">+ ${escapeHtml(cs.cidr)}</button>`
+                  : `<span class="badge badge-gray font-mono">${escapeHtml(cs.cidr)}</span>`)
+            ).join('')}
+          </div>
+        </div>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function quickAddSubnetFromRouter(cidr, gwIp, routerName, vrf, dcId, regionCode) {
+  openIpamSubnetModal({
+    CIDR: cidr,
+    GATEWAY: gwIp,
+    GATEWAY_ROUTER: routerName,
+    VRF: vrf || 'Global Public',
+    DC_ID: dcId || '',
+    REGION_CODE: regionCode || '',
+    ROLE: 'POP Pool',
+    SUBNET_NAME: 'Gateway ' + routerName
+  });
+}
+
+function updateIpamRouterCliPreview() {
+  const pre = document.getElementById('ipRtCliPreview');
+  if (!pre) return;
+  const vendor = String(valueOf('ipRtVendor') || 'MikroTik');
+  const comm = valueOf('ipRtSnmpComm') || 'cis-ro-monit';
+  const name = valueOf('ipRtName') || 'RT-CORE-01';
+  const dcSel = document.getElementById('ipRtDcId');
+  const dcLoc = (dcSel && dcSel.selectedIndex > 0) ? dcSel.options[dcSel.selectedIndex].text.split('—')[0].trim() : 'POP-GATEWAY';
+  if (vendor === 'MikroTik') {
+    pre.textContent = [
+      `# Konfigurasi MikroTik RouterOS (SNMP Read-Only untuk CIS IPAM - ${name})`,
+      `/snmp/set enabled=yes contact="NOC" location="${dcLoc}"`,
+      `/snmp/community/add name="${comm}" addresses=0.0.0.0/0 security=none read-access=yes write-access=no`,
+      `# Disarankan persempit addresses=<IP_SERVER_CIS>/32 pada firewall/community & izinkan UDP 161`
+    ].join('\n');
+  } else if (vendor === 'Huawei') {
+    pre.textContent = [
+      `snmp-agent`,
+      `snmp-agent sys-info version v2c`,
+      `snmp-agent community read cipher ${comm}`
+    ].join('\n');
+  } else {
+    pre.textContent = [
+      `snmp-server community ${comm} RO`,
+      `snmp-server location ${dcLoc}`
+    ].join('\n');
+  }
+}
+
+function copyIpamRouterCliSetup() {
+  const txt = document.getElementById('ipRtCliPreview')?.textContent || '';
+  if (!txt) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => showToast('Script CLI router disalin.')).catch(() => {});
+  }
+}
+
+function openIpamRouterModal(routerId = '') {
+  const list = (state.ipamRoutersData && state.ipamRoutersData.routers) || [];
+  const rt = routerId ? list.find(x => x.routerId === routerId) : null;
+  document.getElementById('ipRtId').value = rt?.routerId || '';
+  document.getElementById('ipRtTitle').textContent = rt ? `Edit Router ${rt.name}` : 'Tambah Router Gateway (SNMP)';
+  document.getElementById('ipRtName').value = rt?.name || '';
+  document.getElementById('ipRtVendor').value = rt?.vendor || 'MikroTik';
+  document.getElementById('ipRtModel').value = rt?.model || '';
+  document.getElementById('ipRtRole').value = rt?.role || 'Core / Gateway';
+  document.getElementById('ipRtMgmtIp').value = (rt && rt.managementIp && rt.managementIp !== 'Restricted') ? rt.managementIp : '';
+  document.getElementById('ipRtSnmpVer').value = rt?.snmpVersion || 'v2c';
+  document.getElementById('ipRtSnmpComm').value = '';
+  document.getElementById('ipRtSnmpComm').placeholder = rt && rt.hasCommunity ? '(biarkan kosong jika tetap)' : 'cis-ro-monit';
+  document.getElementById('ipRtDcId').value = rt?.dcId || '';
+  document.getElementById('ipRtRegion').value = rt?.regionCode || '';
+  document.getElementById('ipRtVrf').value = rt?.vrf || 'Global Public';
+  document.getElementById('ipRtNotes').value = rt?.notes || '';
+  document.getElementById('ipRtSnmpEnabled').checked = rt ? !!rt.snmpEnabled : true;
+  updateIpamRouterCliPreview();
+  openModal('ipamRouterModal');
+}
+
+async function submitIpamRouter(e) {
+  e.preventDefault();
+  setBtnLoading('ipRtSubmitBtn', true, 'Menyimpan & Uji SNMP...');
+  try {
+    const res = await apiCall('apiSaveIpamRouter', {
+      routerId: valueOf('ipRtId'),
+      name: valueOf('ipRtName'),
+      vendor: valueOf('ipRtVendor'),
+      model: valueOf('ipRtModel'),
+      role: valueOf('ipRtRole'),
+      managementIp: valueOf('ipRtMgmtIp'),
+      snmpVersion: valueOf('ipRtSnmpVer'),
+      snmpCommunity: valueOf('ipRtSnmpComm'),
+      dcId: valueOf('ipRtDcId'),
+      regionCode: valueOf('ipRtRegion'),
+      vrf: valueOf('ipRtVrf'),
+      notes: valueOf('ipRtNotes'),
+      snmpEnabled: !!document.getElementById('ipRtSnmpEnabled')?.checked
+    });
+    closeModal('ipamRouterModal');
+    showToast(res.message);
+    if (res.routerId) {
+      await apiCall('apiSyncIpamRouterSnmp', res.routerId).catch(() => {});
+    }
+    await loadIpamRoutersView();
+    loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('ipRtSubmitBtn', false, 'Simpan & Uji Koneksi');
+  }
+}
+
+async function syncIpamRouterAction(routerId, btnEl) {
+  if (!routerId) return;
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = 'Syncing...'; }
+  try {
+    const res = await apiCall('apiSyncIpamRouterSnmp', routerId);
+    showToast(res.message, res.success ? 'success' : 'warning');
+    await loadIpamRoutersView();
+  } catch (err) {
+    showToast(err.message, 'error');
+    await loadIpamRoutersView().catch(() => {});
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = '↻ Sync'; }
+  }
+}
+
+async function syncAllIpamRoutersAction() {
+  const list = (state.ipamRoutersData && state.ipamRoutersData.routers) || [];
+  if (!list.length) {
+    showToast('Belum ada Router Gateway terdaftar.', 'warning');
+    return;
+  }
+  setBtnLoading('btnSyncAllIpamRouters', true, 'Sinkronisasi...');
+  try {
+    let ok = 0;
+    for (const rt of list) {
+      try {
+        const r = await apiCall('apiSyncIpamRouterSnmp', rt.routerId);
+        if (r && r.success) ok++;
+      } catch (_e) {}
+    }
+    showToast(`Sync SNMP Router Gateway selesai (${ok}/${list.length} berhasil).`);
+    await loadIpamRoutersView();
+  } finally {
+    setBtnLoading('btnSyncAllIpamRouters', false, 'Sync Semua Router');
+  }
+}
+
+async function deleteIpamRouterPrompt(routerId) {
+  const ok = await showConfirm({
+    title: 'Hapus Router Gateway ini?',
+    message: 'Riwayat IP di IPAM tidak akan dihapus, namun koneksi SNMP ke router ini akan diputus.',
+    confirmText: 'Hapus',
+    danger: true
+  });
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiDeleteIpamRouter', routerId);
+    showToast(res.message);
+    await loadIpamRoutersView();
+    loadIpamView();
+  } catch (err) {
+    showToast(err.message, 'error');
   }
 }
 
@@ -13294,18 +13741,31 @@ async function syncIpamFromCisAction() {
 }
 
 async function triggerIpamSubnetScanAction() {
-  if (!state.ipamSelectedSubnetId) return;
+  const targetSubnetId = state.ipamSelectedSubnetId;
+  if (!targetSubnetId) return;
   setBtnLoading('btnIpamScanSubnet', true, 'Memindai Ping & ARP...');
   try {
-    const res = await apiCall('apiTriggerIpamSubnetScan', state.ipamSelectedSubnetId, 'both');
-    showToast(res.message, res.success ? 'success' : 'warning');
+    const res = await apiCall('apiTriggerIpamSubnetScan', targetSubnetId, 'both');
+    if (res && res.success) {
+      state.ipamLastSubnetScan = {
+        subnetId: targetSubnetId,
+        onlineCount: res.onlineCount,
+        arpCount: res.arpCount,
+        confirmedFreeCount: res.confirmedFreeCount,
+        scannedAt: new Date().toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      };
+    }
+    const freeNote = (res && res.confirmedFreeCount !== undefined && res.confirmedFreeCount !== null && !String(res.message || '').includes('kosong'))
+      ? ` (${res.confirmedFreeCount} IP kosong terkonfirmasi)`
+      : '';
+    showToast((res.message || 'Scan selesai') + freeNote, res.success ? 'success' : 'warning');
     if (res.success) {
       await loadIpamView();
     }
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
-    setBtnLoading('btnIpamScanSubnet', false, 'Scan Live (Ping & ARP)');
+    setBtnLoading('btnIpamScanSubnet', false, 'ARP/Ping Scan');
   }
 }
 

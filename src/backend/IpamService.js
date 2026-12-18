@@ -1656,14 +1656,33 @@ function apiGetIpamOverview(sessionToken, filters) {
     onlineCount: activeScopeAddrs.filter(function(a) { return clean_(a.LIVE_STATUS) === "Online"; }).length
   };
 
-  var routerOptions = switches.map(function(sw) {
-    return {
-      SWITCH_ID: clean_(sw.SWITCH_ID),
-      HOSTNAME: clean_(sw.HOSTNAME),
-      VENDOR: clean_(sw.VENDOR),
-      MODEL: clean_(sw.MODEL)
-    };
-  }).filter(function(x) { return x.HOSTNAME; }).sort(function(a, b) { return a.HOSTNAME.localeCompare(b.HOSTNAME); });
+  var routerOptions = [];
+  var seenRouterHost = {};
+  (typeof readIpamRoutersRaw_ === "function" ? readIpamRoutersRaw_() : []).forEach(function(rt) {
+    var rName = clean_(rt.name);
+    if (rName && !seenRouterHost[rName.toUpperCase()]) {
+      seenRouterHost[rName.toUpperCase()] = true;
+      routerOptions.push({
+        ROUTER_ID: clean_(rt.routerId),
+        HOSTNAME: rName,
+        VENDOR: clean_(rt.vendor) || "MikroTik",
+        MODEL: clean_(rt.model) || clean_(rt.role) || "Router Gateway"
+      });
+    }
+  });
+  switches.forEach(function(sw) {
+    var sName = clean_(sw.HOSTNAME);
+    if (sName && !seenRouterHost[sName.toUpperCase()]) {
+      seenRouterHost[sName.toUpperCase()] = true;
+      routerOptions.push({
+        SWITCH_ID: clean_(sw.SWITCH_ID),
+        HOSTNAME: sName,
+        VENDOR: clean_(sw.VENDOR),
+        MODEL: clean_(sw.MODEL)
+      });
+    }
+  });
+  routerOptions.sort(function(a, b) { return a.HOSTNAME.localeCompare(b.HOSTNAME); });
 
   var slashAnalytics = computeIpamSlashAnalytics_(activeScopeSubnets, activeScopeAddrs);
 
@@ -6060,4 +6079,418 @@ function apiProvisionFreeIpBlocks(sessionToken, payload) {
         provisioned.map(function(p) { return p.cidr; }).join(", ") + ") dengan status " + statusFinal + "."
     };
   });
+}
+
+/**************** ROUTER GATEWAY (MIKROTIK SNMP) & PRE-ALLOCATION PING VERIFIER ****************/
+
+var IPAM_ROUTERS_SETTING_KEY = "IPAM_GATEWAY_ROUTERS_JSON";
+
+function readIpamRoutersRaw_() {
+  var map = getSettingsMap_();
+  var raw = map[IPAM_ROUTERS_SETTING_KEY] || "[]";
+  var parsed = parseJsonSafe_(raw, []);
+  return Array.isArray(parsed) ? parsed : [];
+}
+
+function saveIpamRoutersRaw_(list, actor) {
+  var cleanList = Array.isArray(list) ? list : [];
+  upsertSetting_(IPAM_ROUTERS_SETTING_KEY, JSON.stringify(cleanList), actor || "SYSTEM");
+  if (typeof invalidateSheetCache_ === "function") invalidateSheetCache_(DB.SETTINGS);
+}
+
+function computeIpamRouterSnmpHealth_(rt) {
+  if (!rt) return { state: "pending", active: false, label: "Belum Aktif" };
+  var hasIp = clean_(rt.managementIp) !== "";
+  var hasComm = clean_(rt.snmpCommunity) !== "";
+  var enabled = rt.snmpEnabled === undefined ? (hasIp && hasComm) : isTrue_(rt.snmpEnabled);
+  if (!enabled || !hasIp || !hasComm) {
+    return { state: "unconfigured", active: false, label: "SNMP Nonaktif" };
+  }
+  var st = clean_(rt.snmpStatus).toLowerCase() || "pending";
+  if (st === "connected") return { state: "connected", active: true, label: "SNMP Connected" };
+  if (st === "auth_error") return { state: "auth_error", active: true, label: "Auth / Community Error" };
+  if (st === "disconnected") return { state: "disconnected", active: true, label: "SNMP Disconnected" };
+  if (st === "error") return { state: "error", active: true, label: "SNMP Error" };
+  return { state: "pending", active: true, label: "Menunggu Sync" };
+}
+
+function sanitizeIpamRouterForAuth_(auth, rt) {
+  var canViewMgmt = !!(auth && (auth.permissions["ipam:manage"] || auth.permissions["sensitive:view_mgmt_ip"]));
+  var health = computeIpamRouterSnmpHealth_(rt);
+  var copy = {
+    routerId: clean_(rt.routerId),
+    name: clean_(rt.name),
+    vendor: clean_(rt.vendor) || "MikroTik",
+    model: clean_(rt.model),
+    role: clean_(rt.role) || "Core / Gateway",
+    dcId: clean_(rt.dcId),
+    regionCode: clean_(rt.regionCode),
+    vrf: clean_(rt.vrf) || "Global Public",
+    snmpEnabled: rt.snmpEnabled === undefined ? true : isTrue_(rt.snmpEnabled),
+    snmpVersion: clean_(rt.snmpVersion) || "v2c",
+    hasCommunity: clean_(rt.snmpCommunity) !== "",
+    managementIp: canViewMgmt ? clean_(rt.managementIp) : (clean_(rt.managementIp) ? "Restricted" : ""),
+    notes: clean_(rt.notes),
+    snmpStatus: health.state,
+    snmpLabel: health.label,
+    lastSyncedAt: clean_(rt.lastSyncedAt),
+    lastError: clean_(rt.lastError),
+    telemetry: rt.telemetry && typeof rt.telemetry === "object" ? rt.telemetry : null,
+    createdAt: clean_(rt.createdAt),
+    updatedAt: clean_(rt.updatedAt)
+  };
+  return copy;
+}
+
+function apiGetIpamRouters(sessionToken) {
+  var auth = requireAuth_(sessionToken, "ipam:view");
+  ensureIpamTablesReady_();
+  var raw = readIpamRoutersRaw_();
+  var activeSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
+  var subnetCidrSet = {};
+  activeSubnets.forEach(function(s) {
+    if (clean_(s.CIDR)) subnetCidrSet[clean_(s.CIDR)] = clean_(s.SUBNET_ID);
+  });
+  var dcMap = {};
+  readObjects_(DB.DC).forEach(function(d) { dcMap[clean_(d.DC_ID)] = d; });
+
+  var connected = 0;
+  var disconnected = 0;
+  var pending = 0;
+  var totalIfIps = 0;
+  var totalArp = 0;
+  var totalRoutes = 0;
+
+  var routers = raw.map(function(rt) {
+    var out = sanitizeIpamRouterForAuth_(auth, rt);
+    var dc = out.dcId ? dcMap[out.dcId] : null;
+    out.dcLabel = dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "";
+    if (out.snmpStatus === "connected") connected++;
+    else if (out.snmpStatus === "disconnected" || out.snmpStatus === "auth_error" || out.snmpStatus === "error") disconnected++;
+    else pending++;
+
+    var tel = out.telemetry || {};
+    totalIfIps += Number(tel.interfaceIpCount || 0);
+    totalArp += Number(tel.arpCount || 0);
+    totalRoutes += Number(tel.routeCount || 0);
+
+    // Annotate connected subnets whether they already exist in CIS IPAM
+    if (Array.isArray(tel.connectedSubnets)) {
+      tel.connectedSubnets = tel.connectedSubnets.map(function(cs) {
+        var cStr = clean_(cs.cidr);
+        return Object.assign({}, cs, {
+          inIpam: !!subnetCidrSet[cStr],
+          subnetId: subnetCidrSet[cStr] || ""
+        });
+      });
+    }
+    return out;
+  });
+
+  return {
+    success: true,
+    summary: {
+      total: routers.length,
+      connected: connected,
+      disconnected: disconnected,
+      pending: pending,
+      totalInterfaceIps: totalIfIps,
+      totalArpEntries: totalArp,
+      totalRoutes: totalRoutes
+    },
+    routers: routers
+  };
+}
+
+function apiSaveIpamRouter(sessionToken, payload) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  payload = payload || {};
+
+  return withLock_(function() {
+    var list = readIpamRoutersRaw_();
+    var routerId = clean_(payload.routerId);
+    var name = clean_(payload.name || payload.hostname);
+    var mgmtIpRaw = clean_(payload.managementIp);
+    var mgmtHostOnly = mgmtIpRaw.split(":")[0];
+    if (!name) throw new Error("Nama / Identity Router Gateway wajib diisi.");
+    if (!mgmtIpRaw || !isValidIpv4WithOptionalPort_(mgmtIpRaw)) {
+      throw new Error("IP SNMP Management Router tidak valid (gunakan IPv4 atau IPv4:port).");
+    }
+
+    var dup = list.find(function(r) {
+      return clean_(r.routerId) !== routerId &&
+        (clean_(r.name).toLowerCase() === name.toLowerCase() || clean_(r.managementIp).split(":")[0] === mgmtHostOnly);
+    });
+    if (dup) throw new Error("Router Gateway dengan nama atau IP yang sama sudah terdaftar (" + dup.name + ").");
+
+    var existingIdx = routerId ? list.findIndex(function(r) { return clean_(r.routerId) === routerId; }) : -1;
+    var existing = existingIdx >= 0 ? list[existingIdx] : null;
+    var comm = clean_(payload.snmpCommunity) || (existing ? clean_(existing.snmpCommunity) : "");
+    var snmpEnabled = payload.snmpEnabled === undefined ? true : isTrue_(payload.snmpEnabled);
+    if (snmpEnabled && !comm) {
+      throw new Error("SNMP Community read-only wajib diisi agar CIS dapat menarik ARP & Route table MikroTik.");
+    }
+
+    var verRaw = clean_(payload.snmpVersion).toLowerCase();
+    var snmpVersion = ["v1", "v2c", "auto"].indexOf(verRaw) !== -1 ? verRaw : "v2c";
+    var nowIso = new Date().toISOString();
+
+    if (!routerId || !existing) {
+      var maxSeq = 0;
+      list.forEach(function(r) {
+        var m = clean_(r.routerId).match(/^RTG-(\d+)$/i);
+        if (m) maxSeq = Math.max(maxSeq, parseInt(m[1], 10));
+      });
+      var nextNum = String(maxSeq + 1);
+      while (nextNum.length < 4) nextNum = "0" + nextNum;
+      routerId = "RTG-" + nextNum;
+    }
+
+    var rec = {
+      routerId: routerId,
+      name: name,
+      vendor: clean_(payload.vendor) || (existing && clean_(existing.vendor)) || "MikroTik",
+      model: clean_(payload.model) || (existing && clean_(existing.model)) || "",
+      managementIp: mgmtIpRaw,
+      snmpEnabled: snmpEnabled,
+      snmpVersion: snmpVersion,
+      snmpCommunity: comm,
+      role: clean_(payload.role) || (existing && clean_(existing.role)) || "Core / Gateway",
+      dcId: clean_(payload.dcId),
+      regionCode: clean_(payload.regionCode).toUpperCase(),
+      vrf: clean_(payload.vrf) || "Global Public",
+      notes: clean_(payload.notes),
+      snmpStatus: snmpEnabled ? (existing ? clean_(existing.snmpStatus) || "pending" : "pending") : "unconfigured",
+      lastSyncedAt: existing ? clean_(existing.lastSyncedAt) : "",
+      lastError: existing ? clean_(existing.lastError) : "",
+      telemetry: existing && existing.telemetry ? existing.telemetry : null,
+      createdAt: existing ? clean_(existing.createdAt) : nowIso,
+      updatedAt: nowIso
+    };
+
+    if (existingIdx >= 0) list[existingIdx] = rec;
+    else list.push(rec);
+    saveIpamRoutersRaw_(list, auth.actor);
+
+    logAction_(auth.actor, existing ? "UPDATE" : "CREATE", "IPAM_ROUTER", routerId,
+      (existing ? "Perbarui" : "Tambah") + " Router Gateway " + name + " (" + rec.vendor + " · SNMP " + snmpVersion + ")");
+
+    return {
+      success: true,
+      routerId: routerId,
+      router: sanitizeIpamRouterForAuth_(auth, rec),
+      message: "Router Gateway " + name + " berhasil disimpan."
+    };
+  });
+}
+
+function isValidIpv4WithOptionalPort_(raw) {
+  var parts = clean_(raw).split(":");
+  if (parts.length > 2) return false;
+  if (parts.length === 2 && !/^\d{1,5}$/.test(parts[1])) return false;
+  return parseIpOrCidr_(parts[0]) !== null;
+}
+
+function apiDeleteIpamRouter(sessionToken, routerId) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  var targetId = clean_(routerId);
+  if (!targetId) throw new Error("routerId wajib diisi.");
+
+  return withLock_(function() {
+    var list = readIpamRoutersRaw_();
+    var idx = list.findIndex(function(r) { return clean_(r.routerId) === targetId; });
+    if (idx < 0) throw new Error("Router Gateway tidak ditemukan.");
+    var removed = list.splice(idx, 1)[0];
+    saveIpamRoutersRaw_(list, auth.actor);
+    logAction_(auth.actor, "DELETE", "IPAM_ROUTER", targetId, "Hapus Router Gateway " + clean_(removed.name));
+    return { success: true, message: "Router Gateway " + clean_(removed.name) + " berhasil dihapus." };
+  });
+}
+
+function apiIngestRouterGatewaySnapshot_(payload, providedSecret) {
+  ensureIpamTablesReady_();
+  payload = payload || {};
+  var expectedSecret = "";
+  try {
+    expectedSecret = clean_(PropertiesService.getScriptProperties().getProperty("SNMP_TRAP_WEBHOOK_SECRET"));
+  } catch (_e) {}
+  if (expectedSecret && clean_(providedSecret) !== expectedSecret) {
+    throw new Error("Akses ditolak: secret webhook tidak valid.");
+  }
+
+  return withLock_(function() {
+    var list = readIpamRoutersRaw_();
+    var routerId = clean_(payload.routerId);
+    var srcIp = clean_(payload.sourceIp).split(":")[0];
+    var idx = routerId
+      ? list.findIndex(function(r) { return clean_(r.routerId) === routerId; })
+      : list.findIndex(function(r) { return clean_(r.managementIp).split(":")[0] === srcIp; });
+    if (idx < 0) throw new Error("Router Gateway tidak ditemukan untuk ingestion snapshot.");
+
+    var rt = list[idx];
+    var now = new Date();
+    var nowIso = now.toISOString();
+    var statusIn = clean_(payload.snmpStatus).toLowerCase() || (clean_(payload.error) ? "disconnected" : "connected");
+
+    rt.snmpStatus = statusIn;
+    rt.lastSyncedAt = nowIso;
+    rt.updatedAt = nowIso;
+    if (statusIn === "connected") {
+      rt.lastError = "";
+      if (clean_(payload.model)) rt.model = clean_(payload.model);
+      if (clean_(payload.vendor)) rt.vendor = clean_(payload.vendor);
+      rt.telemetry = {
+        sysName: clean_(payload.sysName) || rt.name,
+        sysDescr: clean_(payload.sysDescr),
+        softwareId: clean_(payload.softwareId),
+        uptimeSeconds: Number(payload.uptimeSeconds || 0),
+        interfaceIpCount: Number(payload.interfaceIpCount || 0),
+        arpCount: Number(payload.arpCount || 0),
+        routeCount: Number(payload.routeCount || 0),
+        connectedSubnets: Array.isArray(payload.connectedSubnets) ? payload.connectedSubnets.slice(0, 80) : [],
+        sampleRoutes: Array.isArray(payload.sampleRoutes) ? payload.sampleRoutes.slice(0, 100) : []
+      };
+    } else {
+      rt.lastError = clean_(payload.error || payload.reason) || "SNMP tidak merespons.";
+    }
+    list[idx] = rt;
+    saveIpamRoutersRaw_(list, "ROUTER_SNMP");
+
+    // Enrich matching active IPAM addresses in the router's VRF with ARP & live Online status
+    var arpList = Array.isArray(payload.arpEntries) ? payload.arpEntries : [];
+    var updatedAddrs = 0;
+    if (statusIn === "connected" && arpList.length > 0) {
+      var vrf = clean_(rt.vrf) || "Global Public";
+      var addrMap = {};
+      readObjects_(DB.IPAM_ADDRESSES).forEach(function(a) {
+        if (!isTrue_(a.IS_DELETED) && clean_(a.VRF) === vrf) {
+          addrMap[clean_(a.IP_ADDRESS)] = a;
+        }
+      });
+      arpList.forEach(function(ar) {
+        var ip = clean_(ar.ip);
+        var rec = addrMap[ip];
+        if (!rec) return;
+        var mac = clean_(ar.mac).toUpperCase();
+        var patch = {
+          LIVE_STATUS: "Online",
+          LAST_SEEN_AT: nowIso,
+          UPDATED_AT: now,
+          UPDATED_BY: "ROUTER_SNMP"
+        };
+        if (mac) patch.MAC_ADDRESS = mac;
+        if (!clean_(rec.GATEWAY_ROUTER)) patch.GATEWAY_ROUTER = rt.name;
+        updateRowById_(DB.IPAM_ADDRESSES, "IP_RECORD_ID", rec.IP_RECORD_ID, patch);
+        updatedAddrs++;
+      });
+    }
+
+    return {
+      success: true,
+      routerId: rt.routerId,
+      snmpStatus: rt.snmpStatus,
+      updatedAddresses: updatedAddrs,
+      message: rt.snmpStatus === "connected"
+        ? ("Sync " + rt.name + " berhasil: " + Number((rt.telemetry && rt.telemetry.interfaceIpCount) || 0) + " Gateway IP, " + Number((rt.telemetry && rt.telemetry.arpCount) || 0) + " ARP, " + Number((rt.telemetry && rt.telemetry.routeCount) || 0) + " Route.")
+        : ("Sync " + rt.name + " gagal: " + rt.lastError)
+    };
+  });
+}
+
+function apiSyncIpamRouterSnmp(sessionToken, routerId) {
+  var auth = requireAuth_(sessionToken, "ipam:manage");
+  ensureIpamTablesReady_();
+  var rid = clean_(routerId);
+  if (typeof __wizehubSyncIpamRouterSnmp === "function") {
+    return __wizehubSyncIpamRouterSnmp(rid, auth.actor);
+  }
+  return {
+    success: false,
+    unsupportedRuntime: true,
+    message: "Sinkronisasi SNMP Router Gateway langsung hanya tersedia pada server on-premise Node.js (branch nodejs-sql)."
+  };
+}
+
+function apiVerifyIpamCandidatesLive(sessionToken, payload) {
+  var auth = requireAuth_(sessionToken, "ipam:view");
+  ensureIpamTablesReady_();
+  payload = payload || {};
+  var cidrs = [];
+  if (clean_(payload.ipAddress)) cidrs.push(clean_(payload.ipAddress).indexOf("/") !== -1 ? clean_(payload.ipAddress) : (clean_(payload.ipAddress) + "/32"));
+  if (Array.isArray(payload.cidrs)) {
+    payload.cidrs.forEach(function(c) {
+      var s = clean_(c);
+      if (s && cidrs.indexOf(s) === -1) cidrs.push(s);
+    });
+  }
+  cidrs = cidrs.slice(0, 12);
+  if (!cidrs.length) throw new Error("Minimal satu IP atau prefix CIDR harus disertakan untuk verifikasi live.");
+
+  if (typeof __wizehubVerifyIpamCandidates === "function") {
+    return __wizehubVerifyIpamCandidates({
+      cidrs: cidrs,
+      vrf: clean_(payload.vrf) || "Global Public",
+      dcId: clean_(payload.dcId),
+      routerIds: Array.isArray(payload.routerIds) ? payload.routerIds : []
+    }, auth.actor);
+  }
+
+  // Fallback pengecekan murni terhadap database CIS saat tidak berada di runtime Node.js on-premise
+  var vrfTarget = clean_(payload.vrf || "Global Public").toLowerCase();
+  var allSubnets = readObjects_(DB.IPAM_SUBNETS).filter(function(s) { return !isTrue_(s.IS_DELETED); });
+  var allAddrs = readObjects_(DB.IPAM_ADDRESSES).filter(function(a) { return !isTrue_(a.IS_DELETED); });
+  var results = cidrs.map(function(cidrStr) {
+    var parsed = parseIpOrCidr_(cidrStr);
+    if (!parsed || parsed.version !== 4) {
+      return { cidr: cidrStr, valid: false, verdict: "INVALID", dbConflicts: ["Format CIDR IPv4 tidak valid."], pingAlive: [], arpHits: [], routeHits: [] };
+    }
+    var nStart = parsed.networkInt;
+    var nEnd = parsed.broadcastInt;
+    var dbConf = [];
+    allSubnets.forEach(function(s) {
+      if (Number(s.IP_VERSION) !== 4) return;
+      if (vrfTarget && (clean_(s.VRF) || "Global Public").toLowerCase() !== vrfTarget) return;
+      var sA = Number(s.NETWORK_INT);
+      var sB = Number(s.BROADCAST_INT);
+      var sPref = Number(s.PREFIX_LEN);
+      var sRole = clean_(s.ROLE);
+      var isParentPool = (sA <= nStart && sB >= nEnd && sPref < parsed.prefixLen) &&
+        !clean_(s.CUSTOMER_ID) &&
+        (/^(aggregate|pop\s*pool|dynamic\s*pool|container)$/i.test(sRole) || sPref <= 24);
+      if (sA <= nEnd && sB >= nStart && !isParentPool) {
+        if (!IPAM_FREE_KEYWORDS_RE_.test(clean_(s.STATUS)) && clean_(s.STATUS) !== "Deprecated") {
+          dbConf.push(clean_(s.CIDR) + " (" + clean_(s.STATUS) + ")");
+        }
+      }
+    });
+    allAddrs.forEach(function(a) {
+      if (Number(a.IP_VERSION) !== 4) return;
+      if (vrfTarget && (clean_(a.VRF) || "Global Public").toLowerCase() !== vrfTarget) return;
+      var aInt = Number(a.IP_INT);
+      if (aInt >= nStart && aInt <= nEnd && !IPAM_FREE_KEYWORDS_RE_.test(clean_(a.STATUS)) && clean_(a.STATUS) !== "Deprecated") {
+        dbConf.push(clean_(a.IP_ADDRESS) + " (" + clean_(a.STATUS) + ")");
+      }
+    });
+    return {
+      cidr: parsed.cidr,
+      valid: true,
+      liveSupported: false,
+      verifiedClean: dbConf.length === 0,
+      verdict: dbConf.length > 0 ? "DB_CONFLICT" : "DB_ONLY_FREE",
+      dbConflicts: dbConf.slice(0, 10),
+      pingAlive: [],
+      arpHits: [],
+      routeHits: []
+    };
+  });
+  return {
+    success: true,
+    liveSupported: false,
+    routersChecked: 0,
+    pingEnabled: false,
+    results: results,
+    message: "Verifikasi Ping & Router SNMP live aktif pada server on-premise Node.js; hasil di atas diverifikasi terhadap DB CIS."
+  };
 }
