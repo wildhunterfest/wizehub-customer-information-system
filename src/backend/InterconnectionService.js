@@ -371,6 +371,12 @@ function addInterconnectionInternal_(auth, data, allowIncompleteDraft) {
   if (!allowIncompleteDraft && !evalRes.valid) {
     throw new Error(evalRes.issues.map(function(i) { return i.message; }).join(" | "));
   }
+  if (typeof getBookingConflictForVlanList_ === "function") {
+    var bConflicts = getBookingConflictForVlanList_(evalRes.expandedVlans, customer);
+    if (bConflicts.length > 0) {
+      throw new Error("VLAN " + bConflicts[0].vlanId + " sedang dibooking untuk " + bConflicts[0].customerName + " (" + bConflicts[0].bookingId + "). Lepaskan booking terlebih dahulu.");
+    }
+  }
 
   if (portRes.pendingPortRow) {
     appendObject_(DB.PORT, portRes.pendingPortRow);
@@ -380,6 +386,9 @@ function addInterconnectionInternal_(auth, data, allowIncompleteDraft) {
   }
 
   appendObject_(DB.CONNECTIONS, conn);
+  if (typeof activateVlanBookingsForConnection_ === "function") {
+    activateVlanBookingsForConnection_(conn, customer, maps, auth.actor);
+  }
   syncPortAssignmentStatus_(conn.PORT_ID);
   validateCustomer_(customerId);
   logAction_(auth.actor, "CREATE", "INTERCONNECTION", connId, "Menambahkan interkoneksi " + conn.KETERANGAN_DATA_CENTER + " untuk " + customerId);
@@ -451,6 +460,12 @@ function updateInterconnectionInternal_(auth, connectionId, data, allowIncomplet
   if (!allowIncompleteDraft && !evalRes.valid) {
     throw new Error(evalRes.issues.map(function(i) { return i.message; }).join(" | "));
   }
+  if (typeof getBookingConflictForVlanList_ === "function") {
+    var bConflictsUpd = getBookingConflictForVlanList_(evalRes.expandedVlans, customer);
+    if (bConflictsUpd.length > 0) {
+      throw new Error("VLAN " + bConflictsUpd[0].vlanId + " sedang dibooking untuk " + bConflictsUpd[0].customerName + " (" + bConflictsUpd[0].bookingId + "). Lepaskan booking terlebih dahulu.");
+    }
+  }
 
   if (portRes.pendingPortRow) {
     appendObject_(DB.PORT, portRes.pendingPortRow);
@@ -462,6 +477,9 @@ function updateInterconnectionInternal_(auth, connectionId, data, allowIncomplet
   conn.UPDATED_AT = new Date();
   conn.UPDATED_BY = auth.actor;
   writeObject_(DB.CONNECTIONS, conn._row, conn);
+  if (typeof activateVlanBookingsForConnection_ === "function") {
+    activateVlanBookingsForConnection_(conn, customer, maps, auth.actor);
+  }
 
   if (previousPortId && previousPortId !== clean_(conn.PORT_ID)) {
     syncPortAssignmentStatus_(previousPortId);

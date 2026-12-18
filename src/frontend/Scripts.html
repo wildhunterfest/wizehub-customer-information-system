@@ -98,6 +98,10 @@ const state = {
   ipamData: null,
   ipamRoutersData: null,
   ipamProvVerifyMap: {},
+  vlanDbData: null,
+  vlanDbSubTab: 'directory',
+  vlanDbGridStart: 2,
+  vlanDbSearchTimer: null,
   ipamSelectedSubnetId: '',
   ipamSelectedDetail: null,
   ipamFilterTimer: null,
@@ -2730,7 +2734,7 @@ function createSearchableCombo(containerId, hiddenInputId, placeholder, items, o
 
 function switchConnectionTab(tab) {
   state.activeConnectionTab = tab || 'list';
-  ['list', 'inventory', 'topology'].forEach(t => {
+  ['list', 'inventory', 'topology', 'vlans'].forEach(t => {
     const tabBtn = document.getElementById('connTab-' + t);
     const panelEl = document.getElementById('connPanel-' + t);
     if (tabBtn) tabBtn.classList.toggle('active', t === state.activeConnectionTab);
@@ -2742,6 +2746,9 @@ function switchConnectionTab(tab) {
   } else if (state.activeConnectionTab === 'topology') {
     stopDcInventoryAutoRefresh();
     loadNetworkTopologyView();
+  } else if (state.activeConnectionTab === 'vlans') {
+    stopDcInventoryAutoRefresh();
+    loadVlanDatabaseView();
   } else {
     loadDcInventoryView();
     startDcInventoryAutoRefresh();
@@ -3913,6 +3920,42 @@ function startPortPreviewLivePolling(switchId, portId) {
         }
       }
 
+      if (res.ifAlias !== undefined) {
+        const cleanAlias = String(res.ifAlias || '').trim();
+        const descLbl = pop.querySelector('[data-live-desc-lbl="1"]');
+        const descVal = pop.querySelector('[data-live-desc="1"]');
+        const liveGrid = pop.querySelector('[data-live-meta-grid="1"]');
+        if (cleanAlias) {
+          if (descLbl) descLbl.classList.remove('hidden');
+          if (descVal) {
+            descVal.textContent = cleanAlias;
+            descVal.classList.remove('hidden');
+          }
+          if (liveGrid) liveGrid.classList.remove('hidden');
+          const cachedAliasTarget = state.portPreviewCache && state.portPreviewCache[portId];
+          if (cachedAliasTarget) {
+            cachedAliasTarget.portDescription = cleanAlias;
+            cachedAliasTarget.displayDescription = cleanAlias;
+          }
+        }
+      }
+
+      if (res.operStatus) {
+        const stPill = pop.querySelector('[data-live-status="1"]');
+        const isOpDown = String(res.operStatus).toLowerCase() === 'down';
+        if (stPill) {
+          stPill.classList.remove('st-up', 'st-down', 'st-empty');
+          if (isOpDown) {
+            stPill.classList.add('st-down');
+            stPill.textContent = 'DOWN';
+          } else {
+            stPill.classList.add('st-up');
+            const cachedSt = state.portPreviewCache && state.portPreviewCache[portId];
+            stPill.textContent = (cachedSt && cachedSt.isOccupied) ? 'UP · TERISI' : 'UP · AKTIF';
+          }
+        }
+      }
+
       const nowTime = new Date().toLocaleTimeString('id-ID', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
       setLiveBadge('live', res.waitingDelta ? `LIVE · mengukur...` : `LIVE · ${nowTime}`);
       positionPortPreviewPopover();
@@ -4012,13 +4055,15 @@ function openPortPreviewPopover(ev, portId) {
 
   // Bagian 1: Cukup Deskripsi Port (& Bonding bila LAG), tanpa baris Pelanggan & Peran
   const metaRows = [];
-  if (cached.portDescription) {
-    metaRows.push(`<div class="port-preview-lbl">Deskripsi</div><div class="port-preview-val strong">${escapeHtml(cached.portDescription)}</div>`);
+  if (cached.portDescription || cached.isSnmpLive) {
+    const descHid = cached.portDescription ? '' : ' hidden';
+    metaRows.push(`<div class="port-preview-lbl${descHid}" data-live-desc-lbl="1">Deskripsi</div><div class="port-preview-val strong${descHid}" data-live-desc="1">${escapeHtml(cached.portDescription || '')}</div>`);
   }
   if (cached.lagText) {
     metaRows.push(`<div class="port-preview-lbl">Bonding</div><div class="port-preview-val font-mono text-[11px]">${escapeHtml(cached.lagText)}</div>`);
   }
-  const metaHtml = metaRows.length ? `<div class="port-preview-grid">${metaRows.join('')}</div>` : '';
+  const metaGridHid = (!cached.portDescription && !cached.lagText) ? ' hidden' : '';
+  const metaHtml = metaRows.length ? `<div class="port-preview-grid${metaGridHid}" data-live-meta-grid="1">${metaRows.join('')}</div>` : '';
 
   // Bagian 2: Telemetri Live (Traffic, Uptime Port, Optik SFP, CRC Error, LLDP, MAC)
   const telRows = [];
@@ -4097,7 +4142,7 @@ function openPortPreviewPopover(ev, portId) {
         </span>
         <span class="port-preview-title">${escapeHtml(cached.portName)}</span>
         <span class="port-preview-chip rate">${escapeHtml(cached.portType)}</span>
-        <span class="port-preview-chip ${stCls}">${escapeHtml(cached.statusBadgeText)}</span>
+        <span class="port-preview-chip ${stCls}" data-live-status="1">${escapeHtml(cached.statusBadgeText)}</span>
       </div>
       <button type="button" class="port-preview-close" title="Tutup (Esc)" aria-label="Tutup preview" onclick="closePortPreviewPopover()">×</button>
     </div>
@@ -13249,6 +13294,10 @@ const CIS_REST_API_ENDPOINTS = [
   { method: 'GET', path: '/api/v1/inventory/ports', scope: 'inventory:read', desc: 'Pengecekan global seluruh port switch lintas perangkat (filter: switchId, status, role, vlanId, isLag, occupied)' },
   { method: 'GET', path: '/api/v1/inventory/switches/{switchId}/ports', scope: 'inventory:read', desc: 'Daftar port fisik, LAG/Bonding, VLAN, rate, dan metrik SNMP perangkat tertentu' },
   { method: 'GET', path: '/api/v1/inventory/vlans', scope: 'inventory:read', desc: 'Daftar VLAN policy (filter: switchId, vlanId)' },
+  { method: 'GET', path: '/api/v1/vlans', scope: 'interconnections:read', desc: 'Database VLAN Global (2-4094): ketersediaan, switch pemakai, client CIS, & daftar booking' },
+  { method: 'GET', path: '/api/v1/vlans/availability?count=5', scope: 'interconnections:read', desc: 'Cek ketersediaan 1 VLAN (?checkVlan=3061) atau cari kandidat VLAN kosong global' },
+  { method: 'POST', path: '/api/v1/vlans/bookings', scope: 'ipam:write', desc: 'Booking / reservasi VLAN global sebelum instalasi di switch (auto-aktivasi via SNMP)' },
+  { method: 'POST', path: '/api/v1/vlans/sync', scope: 'ipam:write', desc: 'Tarik pembaruan daftar & keanggotaan port VLAN terbaru dari seluruh switch SNMP' },
   { method: 'GET', path: '/api/v1/inventory/snmp/status', scope: 'inventory:read', desc: 'Audit SNMP menyeluruh: switch offline, port pelanggan aktif down, optic DDM warning, CRC error & port aktif belum tertagih' },
   { method: 'GET', path: '/api/v1/inventory/snmp/traps', scope: 'inventory:read', desc: 'Feed event & SNMP Trap log perangkat switch (filter: switchId, category, search, limit)' },
   { method: 'GET', path: '/api/v1/ipam/dashboard', scope: 'ipam:read', desc: 'Ringkasan dashboard IPAM multi-entitas & agregasi blok CIDR' },
@@ -15149,6 +15198,658 @@ const WizeHubKineticField = (function() {
     }
   };
 })();
+
+/**************** VLAN DATABASE GLOBAL (2-4094, SWITCH SYNC & BOOKING) ****************/
+
+const VLAN_RANGES_2_4094 = [
+  { start: 2, end: 500, label: '2–500' },
+  { start: 501, end: 1000, label: '501–1000' },
+  { start: 1001, end: 1500, label: '1001–1500' },
+  { start: 1501, end: 2000, label: '1501–2000' },
+  { start: 2001, end: 2500, label: '2001–2500' },
+  { start: 2501, end: 3000, label: '2501–3000' },
+  { start: 3001, end: 3500, label: '3001–3500' },
+  { start: 3501, end: 4094, label: '3501–4094' }
+];
+
+function getVlanDbFilterPayload() {
+  return {
+    search: document.getElementById('vlanDbSearch')?.value || '',
+    status: document.getElementById('vlanDbStatusFilter')?.value || '',
+    dcId: document.getElementById('vlanDbDcFilter')?.value || '',
+    switchId: document.getElementById('vlanDbSwFilter')?.value || ''
+  };
+}
+
+function onVlanDbFilterChange(immediate) {
+  clearTimeout(state.vlanDbSearchTimer);
+  if (immediate) {
+    loadVlanDatabaseView();
+    return;
+  }
+  state.vlanDbSearchTimer = setTimeout(() => loadVlanDatabaseView(), 240);
+}
+
+function switchVlanDbSubTab(sub) {
+  state.vlanDbSubTab = sub || 'directory';
+  ['directory', 'map', 'finder'].forEach(t => {
+    const btn = document.getElementById('vlanSub-' + t);
+    const panel = document.getElementById('vlanSubPanel-' + t);
+    if (btn) btn.classList.toggle('active', t === state.vlanDbSubTab);
+    if (panel) panel.classList.toggle('hidden', t !== state.vlanDbSubTab);
+  });
+  if (state.vlanDbSubTab === 'map') {
+    renderVlanAvailabilityMap();
+  }
+}
+
+function setVlanDbGridRange(startNum) {
+  state.vlanDbGridStart = Number(startNum || 2);
+  renderVlanAvailabilityMap();
+}
+
+async function loadVlanDatabaseView(silent) {
+  try {
+    const data = await apiCall('apiGetVlanDatabaseOverview', getVlanDbFilterPayload());
+    state.vlanDbData = data || {};
+    renderVlanDbView();
+  } catch (err) {
+    if (!silent) showToast(err.message, 'error');
+  }
+}
+
+function renderVlanDbView() {
+  const data = state.vlanDbData || {};
+  const k = data.kpis || {};
+  const sideBadge = document.getElementById('sidebarVlanBadge');
+  if (sideBadge && k.availableCount !== undefined) {
+    sideBadge.textContent = `${k.availableCount} free`;
+  }
+
+  const freshEl = document.getElementById('vlanSyncFreshness');
+  if (freshEl) {
+    freshEl.textContent = k.lastSnmpSyncAt
+      ? `· Terakhir SNMP Switch: ${formatDateTime(k.lastSnmpSyncAt)} (${k.switchesSyncedCount || 0}/${k.totalSwitchesCount || 0} switch)`
+      : `· ${k.switchesSyncedCount || 0}/${k.totalSwitchesCount || 0} switch SNMP`;
+  }
+
+  // Hydrate filter dropdowns preserving current selection
+  const dcSel = document.getElementById('vlanDbDcFilter');
+  if (dcSel && data.filterOptions?.dataCenters) {
+    const prevDc = dcSel.value;
+    dcSel.innerHTML = '<option value="">Semua Data Center</option>' +
+      data.filterOptions.dataCenters.map(d => `<option value="${escapeHtml(d.dcId)}">${escapeHtml(d.dcCode || d.dcName)}</option>`).join('');
+    if (prevDc) dcSel.value = prevDc;
+  }
+  const swSel = document.getElementById('vlanDbSwFilter');
+  if (swSel && data.filterOptions?.switches) {
+    const prevSw = swSel.value;
+    swSel.innerHTML = '<option value="">Semua Switch</option>' +
+      data.filterOptions.switches.map(s => `<option value="${escapeHtml(s.switchId)}">${escapeHtml(s.hostname)}${s.dcCode ? ' · ' + escapeHtml(s.dcCode) : ''}</option>`).join('');
+    if (prevSw) swSel.value = prevSw;
+  }
+
+  const kpiWrap = document.getElementById('vlanKpiStrip');
+  if (kpiWrap) {
+    const usedTotal = (k.clientUsedCount || 0) + (k.unmatchedSwitchCount || 0);
+    const infraIdleTotal = (k.infraCount || 0) + (k.idleSwitchCount || 0) + (k.reservedCount || 0);
+    const issueTotal = (k.conflictCount || 0) + (k.zombieCount || 0);
+    kpiWrap.innerHTML = `
+      <div class="card p-3.5"><div class="eyebrow">Pool Global</div><div class="font-display text-[22px] font-extrabold mt-1">${k.totalPool || 4093}</div><div class="text-[10px] text-slate-400">Range VLAN 2–4094</div></div>
+      <div class="card p-3.5"><div class="eyebrow text-emerald-700">Available Global</div><div class="font-display text-[22px] font-extrabold text-emerald-700 mt-1">${k.availableCount || 0}</div><div class="text-[10px] text-slate-400">Siap langsung dipakai</div></div>
+      <div class="card p-3.5"><div class="eyebrow text-blue-700">Dipakai Client</div><div class="font-display text-[22px] font-extrabold text-blue-700 mt-1">${usedTotal}</div><div class="text-[10px] text-slate-400">${k.clientUsedCount || 0} tertaut · ${k.unmatchedSwitchCount || 0} switch raw</div></div>
+      <div class="card p-3.5"><div class="eyebrow text-amber-700">Booking Aktif</div><div class="font-display text-[22px] font-extrabold text-amber-600 mt-1">${k.bookedCount || 0}</div><div class="text-[10px] text-slate-400">Auto-aktif saat SNMP terbaca</div></div>
+      <div class="card p-3.5"><div class="eyebrow text-violet-700">Infra / Idle / Res</div><div class="font-display text-[22px] font-extrabold text-violet-700 mt-1">${infraIdleTotal}</div><div class="text-[10px] text-slate-400">${k.infraCount || 0} infra · ${k.idleSwitchCount || 0} idle · ${k.reservedCount || 0} res</div></div>
+      <div class="card p-3.5"><div class="eyebrow ${issueTotal > 0 ? 'text-rose-700' : 'text-slate-500'}">Konflik / Zombie</div><div class="font-display text-[22px] font-extrabold ${issueTotal > 0 ? 'text-rose-700' : 'text-slate-500'} mt-1">${issueTotal}</div><div class="text-[10px] text-slate-400">${k.conflictCount || 0} konflik · ${k.zombieCount || 0} zombie</div></div>
+    `;
+  }
+
+  renderVlanDirectoryTable();
+  renderVlanAvailabilityMap();
+  renderVlanBookingsTable();
+}
+
+function renderVlanDirectoryTable() {
+  const data = state.vlanDbData || {};
+  const items = data.items || [];
+  const cntEl = document.getElementById('vlanDbResultCount');
+  if (cntEl) cntEl.textContent = `${items.length} VLAN tercatat dalam filter saat ini`;
+
+  const wrap = document.getElementById('vlanDirectoryTable');
+  if (!wrap) return;
+  if (!items.length) {
+    wrap.innerHTML = `<div class="empty-state">Tidak ada VLAN aktif/tercatat yang cocok dengan filter saat ini. Cek sub-tab <b>Peta Ketersediaan (2–4094)</b> atau klik <b>Sync VLAN dari Switch SNMP</b>.</div>`;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>VLAN ID</th>
+          <th>Status</th>
+          <th>Nama VLAN Switch &amp; Client</th>
+          <th>Switch &amp; Port Pemakai</th>
+          <th>Uplink Carry &amp; MAC</th>
+          <th class="text-right">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items.slice(0, 300).map(it => {
+          const clientBits = [];
+          (it.clients || []).forEach(c => {
+            const stCls = c.isTerminated ? 'text-rose-600' : 'text-ink';
+            clientBits.push(`<div class="font-semibold text-[11.5px] ${stCls}">${c.customerId ? `<button type="button" class="hover:underline text-left" onclick="openCustomerDetail('${escapeHtml(c.customerId)}')">${escapeHtml(c.customerName)}</button>` : escapeHtml(c.customerName)} <span class="text-[9.5px] text-slate-400 font-normal">(${escapeHtml(c.source || 'CIS')})</span></div>`);
+          });
+          if (!clientBits.length) {
+            clientBits.push(`<div class="text-[11.5px] font-medium text-slate-600">${escapeHtml(it.primaryLabel || '-')}</div>`);
+          }
+          const swNames = (it.switchVlanNames || []).filter(Boolean);
+          const swNameHtml = swNames.length ? `<div class="text-[10px] font-mono text-slate-400 mt-0.5">Switch Name: ${escapeHtml(swNames.slice(0, 2).join(', '))}</div>` : '';
+
+          const portRows = [];
+          (it.edgeBindings || []).slice(0, 3).forEach(eb => {
+            const isUp = String(eb.operStatus || '').toLowerCase() === 'up';
+            portRows.push(`<div class="text-[11px] flex items-center gap-1.5"><span class="status-dot ${isUp ? 'green' : 'red'}"></span><span class="font-mono font-bold text-ink">${escapeHtml(eb.switchHostname)}</span><span class="text-slate-400">&rarr;</span><span class="font-mono text-brand">${escapeHtml(eb.portName)}</span>${eb.vlanMode ? `<span class="badge badge-gray !text-[9px]">${escapeHtml(eb.vlanMode)}</span>` : ''}</div>`);
+          });
+          if ((it.edgeBindings || []).length > 3) {
+            portRows.push(`<div class="text-[10px] text-slate-400">+${it.edgeBindings.length - 3} port lainnya...</div>`);
+          }
+          if (!portRows.length && (it.infraBindings || []).length) {
+            const ib0 = it.infraBindings[0];
+            portRows.push(`<div class="text-[11px] font-mono text-violet-700">${escapeHtml(ib0.switchHostname)} &rarr; ${escapeHtml(ib0.portName)}</div>`);
+          }
+          if (!portRows.length && (it.bookings || []).length) {
+            const b0 = it.bookings[0];
+            portRows.push(`<div class="text-[11px] text-amber-700">Booking ${escapeHtml(b0.bookingId)}${b0.ticketNo ? ' · ' + escapeHtml(b0.ticketNo) : ''}</div>`);
+          }
+          if (!portRows.length && (it.switchPolicies || []).length) {
+            portRows.push(`<div class="text-[10.5px] font-mono text-slate-500">${escapeHtml(it.switchPolicies.slice(0, 2).map(p => p.switchHostname).join(', '))}</div>`);
+          }
+
+          const firstUnlinked = (it.edgeBindings || []).find(eb => !eb.customerId);
+          return `
+            <tr>
+              <td><button type="button" class="font-mono font-extrabold text-[13px] text-brand hover:underline" onclick="openVlanDetailModal(${it.vlanId})">${it.vlanId}</button></td>
+              <td><span class="badge ${escapeHtml(it.badgeClass || 'badge-gray')}">${escapeHtml(it.statusLabel)}</span></td>
+              <td>${clientBits.join('')}${swNameHtml}${it.conflictReason ? `<div class="text-[10px] text-rose-600 mt-0.5">${escapeHtml(it.conflictReason)}</div>` : ''}</td>
+              <td class="space-y-0.5">${portRows.join('') || '<span class="text-slate-400 text-[11px]">—</span>'}</td>
+              <td class="text-[11px] text-slate-500">
+                ${it.carryUplinkCount ? `<div class="font-mono text-[10.5px]">${it.carryUplinkCount} uplink carry</div>` : '<div>0 carry</div>'}
+                <div class="font-mono text-[10px] ${it.totalMacCount > 0 ? 'text-emerald-700 font-bold' : 'text-slate-400'}">${it.totalMacCount || 0} MAC live</div>
+              </td>
+              <td class="text-right whitespace-nowrap">
+                <button type="button" class="btn-ghost !py-1 !px-2 text-[11px]" onclick="openVlanDetailModal(${it.vlanId})">Detail</button>
+                ${firstUnlinked ? `<button type="button" class="btn-secondary !py-1 !px-2 text-[11px] permission-conn-manage" onclick="openVlanLinkModal(${it.vlanId}, '${escapeHtml(firstUnlinked.switchId)}', '${escapeHtml(firstUnlinked.portId)}', '${escapeHtml(firstUnlinked.switchHostname)}', '${escapeHtml(firstUnlinked.portName)}')">Tautkan</button>` : ''}
+              </td>
+            </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+}
+
+function renderVlanAvailabilityMap() {
+  const data = state.vlanDbData || {};
+  const compact = data.compactNonAvailable || {};
+  const pillsWrap = document.getElementById('vlanRangePills');
+  const activeStart = Number(state.vlanDbGridStart || 2);
+  if (pillsWrap) {
+    pillsWrap.innerHTML = VLAN_RANGES_2_4094.map(r => `
+      <button type="button" class="tab-pill !py-1 !px-2.5 !text-[11px] font-mono ${r.start === activeStart ? 'active' : ''}" onclick="setVlanDbGridRange(${r.start})">${escapeHtml(r.label)}</button>
+    `).join('');
+  }
+
+  const gridEl = document.getElementById('vlanAvailabilityGrid');
+  if (!gridEl) return;
+  const activeRange = VLAN_RANGES_2_4094.find(r => r.start === activeStart) || VLAN_RANGES_2_4094[0];
+  const onlyOcc = !!document.getElementById('vlanMapOnlyOccupied')?.checked;
+  const tiles = [];
+
+  for (let vid = activeRange.start; vid <= activeRange.end; vid++) {
+    const info = compact[vid] || null;
+    const stKey = info ? info.k : 'AVAILABLE';
+    if (onlyOcc && stKey === 'AVAILABLE') continue;
+    const subTxt = info ? info.l : 'Bebas';
+    const titleTxt = info ? `VLAN ${vid} · ${stKey} — ${info.l}` : `VLAN ${vid} · Available Global (Klik untuk Booking / Pakai)`;
+    tiles.push(`<button type="button" class="vlan-tile st-${escapeHtml(stKey)}" title="${escapeHtml(titleTxt)}" onclick="openVlanDetailModal(${vid})"><span>${vid}</span><span class="vlan-tile-sub">${escapeHtml(subTxt)}</span></button>`);
+  }
+
+  gridEl.innerHTML = tiles.length
+    ? tiles.join('')
+    : '<div class="col-span-full empty-state">Tidak ada VLAN terisi pada rentang ini.</div>';
+}
+
+function renderVlanBookingsTable() {
+  const wrap = document.getElementById('vlanBookingsTable');
+  if (!wrap) return;
+  const bookings = (state.vlanDbData && state.vlanDbData.bookings) || [];
+  if (!bookings.length) {
+    wrap.innerHTML = `<div class="empty-state">Belum ada Booking VLAN tercatat. Gunakan pencari VLAN kosong atau klik <b>Booking VLAN Baru</b>.</div>`;
+    return;
+  }
+
+  wrap.innerHTML = `
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Booking ID</th>
+          <th>VLAN</th>
+          <th>Status</th>
+          <th>Client / Keperluan</th>
+          <th>Detail &amp; Switch Terdeteksi</th>
+          <th class="text-right">Aksi</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${bookings.map(b => {
+          const stBadge = b.status === 'Booked'
+            ? '<span class="badge badge-amber">Booked</span>'
+            : (b.status === 'Activated'
+              ? '<span class="badge badge-green">Activated (Live)</span>'
+              : `<span class="badge badge-gray">${escapeHtml(b.status)}</span>`);
+          const actMeta = b.activatedSwitchName
+            ? `<div class="text-[10.5px] text-emerald-700 font-semibold">Aktif di ${escapeHtml(b.activatedSwitchName)}${b.activatedPortName ? ' · ' + escapeHtml(b.activatedPortName) : ''}</div>`
+            : '';
+          return `
+            <tr>
+              <td class="font-mono font-bold text-[11.5px]">${escapeHtml(b.bookingId)}</td>
+              <td><button type="button" class="font-mono font-extrabold text-brand hover:underline" onclick="openVlanDetailModal(${Number(b.vlanId)})">${escapeHtml(b.vlanId)}</button> <span class="badge badge-gray !text-[9px]">${escapeHtml(b.vlanMode || 'Access')}</span></td>
+              <td>${stBadge}</td>
+              <td><div class="font-semibold text-[12px]">${escapeHtml(b.customerName || '-')}</div><div class="text-[10px] text-slate-400 font-mono">${escapeHtml(b.vlanName || '')}${b.ticketNo ? ' · ' + escapeHtml(b.ticketNo) : ''}</div></td>
+              <td class="text-[11px] text-slate-500">${actMeta}<div>${escapeHtml(b.notes || '—')}${b.expiresAt ? ' · Exp: ' + escapeHtml(b.expiresAt) : ''}</div></td>
+              <td class="text-right whitespace-nowrap">
+                ${b.status === 'Booked' ? `<button type="button" class="btn-secondary !py-1 !px-2 text-[11px] permission-conn-manage" onclick="releaseVlanBookingAction('${escapeHtml(b.bookingId)}', 'release')">Lepaskan</button>` : ''}
+                <button type="button" class="btn-ghost !py-1 !px-2 text-[11px] text-rose-600 permission-conn-manage" onclick="releaseVlanBookingAction('${escapeHtml(b.bookingId)}', 'delete')">Hapus</button>
+              </td>
+            </tr>`;
+        }).join('')}
+      </tbody>
+    </table>`;
+}
+
+async function checkSingleVlanInstant(forcedVid) {
+  const inputEl = document.getElementById('vlanQuickCheckInput');
+  const box = document.getElementById('vlanQuickCheckResult');
+  const vid = Number(forcedVid !== undefined ? forcedVid : (inputEl ? inputEl.value : ''));
+  if (!vid || vid < 1 || vid > 4094) {
+    showToast('Masukkan angka VLAN valid (1–4094).', 'warning');
+    return;
+  }
+  try {
+    const det = await apiCall('apiGetVlanDetail', vid);
+    if (!box) return;
+    box.classList.remove('hidden');
+    if (det.isGloballyFree) {
+      box.className = 'rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[11.5px] flex flex-wrap items-center justify-between gap-2';
+      box.innerHTML = `
+        <div><b class="text-emerald-800 font-mono">VLAN ${vid} — TERSEDIA GLOBAL (BEBAS)</b> <span class="text-emerald-700">· Tidak dipakai switch, client, maupun booking aktif mana pun.</span></div>
+        <div class="flex gap-1.5">
+          <button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="openVlanBookingModal(${vid})">Booking VLAN ${vid}</button>
+          <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="useFreeVlanForConnection(${vid})">+ Pasang ke Interkoneksi</button>
+        </div>`;
+    } else {
+      const cliTxt = (det.clients || []).map(c => c.customerName).filter(Boolean).join(', ') || det.primaryLabel || '-';
+      box.className = 'rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11.5px] flex flex-wrap items-center justify-between gap-2';
+      box.innerHTML = `
+        <div><b class="text-rose-800 font-mono">VLAN ${vid} — ${escapeHtml(det.statusLabel)}</b> <span class="text-rose-700">· ${escapeHtml(cliTxt)} (${(det.edgeBindings || []).length} port edge · ${det.carryUplinkCount || 0} carry uplink)</span></div>
+        <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px]" onclick="openVlanDetailModal(${vid})">Lihat Detail</button>`;
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function runVlanFinderAction() {
+  const rangeStart = Number(document.getElementById('vfRangeStart')?.value || 2);
+  const rangeEnd = Number(document.getElementById('vfRangeEnd')?.value || 4094);
+  const count = Number(document.getElementById('vfCount')?.value || 5);
+  const contiguous = !!document.getElementById('vfContiguous')?.checked;
+  const wrap = document.getElementById('vlanFinderResults');
+
+  setBtnLoading('btnRunVlanFinder', true, 'Mencari...');
+  try {
+    const res = await apiCall('apiFindAvailableVlans', { rangeStart, rangeEnd, count, contiguous });
+    if (!wrap) return;
+    wrap.classList.remove('hidden');
+    if (contiguous && (res.blocks || []).length) {
+      wrap.innerHTML = `
+        <div class="text-[11.5px] font-bold text-emerald-800">Ditemukan ${res.blocks.length} blok VLAN berurutan (${count} VLAN/blok) yang bebas global:</div>
+        <div class="flex flex-wrap gap-2">
+          ${res.blocks.map(b => `
+            <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 flex items-center gap-2.5 text-[11.5px]">
+              <span class="font-mono font-extrabold text-emerald-900">VLAN ${escapeHtml(b.spec)}</span>
+              <button type="button" class="btn-primary !py-0.5 !px-2 !text-[10.5px] permission-conn-manage" onclick="openVlanBookingModal('${escapeHtml(b.spec)}')">Booking Blok</button>
+            </div>`).join('')}
+        </div>`;
+    } else if ((res.candidates || []).length) {
+      const topSpec = res.candidates.slice(0, count).join(',');
+      wrap.innerHTML = `
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-[11.5px] font-bold text-emerald-800">Kandidat VLAN Bebas Global pada rentang ${res.rangeStart}–${res.rangeEnd} (${res.globalAvailableCount} total available):</div>
+          ${count > 1 ? `<button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="openVlanBookingModal('${escapeHtml(topSpec)}')">Booking ${count} Teratas sekaligus</button>` : ''}
+        </div>
+        <div class="flex flex-wrap gap-1.5">
+          ${res.candidates.map(v => `
+            <button type="button" class="px-2.5 py-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 font-mono font-bold text-[11.5px] text-emerald-800" onclick="openVlanDetailModal(${v})">+ ${v}</button>
+          `).join('')}
+        </div>`;
+    } else {
+      wrap.innerHTML = `<div class="text-[12px] text-rose-700 font-semibold">Tidak ditemukan VLAN kosong sesuai kriteria di rentang ${rangeStart}–${rangeEnd}.</div>`;
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnRunVlanFinder', false, 'Cari VLAN Kosong');
+  }
+}
+
+async function openVlanDetailModal(vlanId) {
+  const titleEl = document.getElementById('vlanDetTitle');
+  const subEl = document.getElementById('vlanDetSubtitle');
+  const bodyEl = document.getElementById('vlanDetBody');
+  const footEl = document.getElementById('vlanDetFooter');
+  if (!bodyEl) return;
+
+  titleEl.textContent = `VLAN ${vlanId}`;
+  subEl.textContent = 'Memeriksa status global pada seluruh switch...';
+  bodyEl.innerHTML = '<div class="skeleton h-20"></div>';
+  footEl.innerHTML = '<button type="button" class="btn-secondary" onclick="closeModal(\'vlanDetailModal\')">Tutup</button>';
+  openModal('vlanDetailModal');
+
+  try {
+    const det = await apiCall('apiGetVlanDetail', Number(vlanId));
+    subEl.innerHTML = `<span class="badge ${escapeHtml(det.badgeClass || 'badge-gray')}">${escapeHtml(det.statusLabel)}</span> &middot; <span>${escapeHtml(det.primaryLabel || '')}</span>`;
+
+    const sections = [];
+    if (det.conflictReason) {
+      sections.push(`<div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11.5px] text-rose-800 font-semibold">${escapeHtml(det.conflictReason)}</div>`);
+    }
+
+    if ((det.clients || []).length) {
+      sections.push(`
+        <div>
+          <div class="eyebrow mb-1.5">Client Pemakai VLAN ${det.vlanId}</div>
+          <div class="space-y-1.5">
+            ${det.clients.map(c => `
+              <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                <div><b>${escapeHtml(c.customerName)}</b> ${c.customerId ? `<span class="font-mono text-[10px] text-slate-400">(${escapeHtml(c.customerId)})</span>` : ''}</div>
+                <div class="flex items-center gap-1.5"><span class="badge badge-gray">${escapeHtml(c.source || 'CIS')}</span><span class="badge ${c.isTerminated ? 'badge-red' : 'badge-green'}">${escapeHtml(c.status || 'Active')}</span></div>
+              </div>`).join('')}
+          </div>
+        </div>`);
+    }
+
+    if ((det.edgeBindings || []).length) {
+      sections.push(`
+        <div>
+          <div class="eyebrow mb-1.5">Port Edge / Client pada Switch (${det.edgeBindings.length})</div>
+          <div class="table-wrap border border-slate-200 rounded-xl overflow-hidden">
+            <table class="data-table !text-[11px]">
+              <thead><tr><th>Switch</th><th>Port</th><th>Status</th><th>Mode</th><th>Deskripsi Switch / Client</th><th>Aksi</th></tr></thead>
+              <tbody>
+                ${det.edgeBindings.map(eb => `
+                  <tr>
+                    <td class="font-mono font-bold">${escapeHtml(eb.switchHostname)}</td>
+                    <td class="font-mono text-brand">${escapeHtml(eb.portName)}</td>
+                    <td><span class="status-dot ${String(eb.operStatus).toLowerCase() === 'up' ? 'green' : 'red'}"></span> ${escapeHtml(eb.operStatus)}</td>
+                    <td>${escapeHtml(eb.vlanMode || '-')}</td>
+                    <td>${escapeHtml(eb.customerName || eb.portDescription || '-')}</td>
+                    <td>${!eb.customerId ? `<button type="button" class="btn-secondary !py-0.5 !px-2 !text-[10px] permission-conn-manage" onclick="closeModal('vlanDetailModal');openVlanLinkModal(${det.vlanId}, '${escapeHtml(eb.switchId)}', '${escapeHtml(eb.portId)}', '${escapeHtml(eb.switchHostname)}', '${escapeHtml(eb.portName)}')">Tautkan Client</button>` : '<span class="text-emerald-700 font-semibold">Linked</span>'}</td>
+                  </tr>`).join('')}
+              </tbody>
+            </table>
+          </div>
+        </div>`);
+    }
+
+    if ((det.infraBindings || []).length) {
+      sections.push(`
+        <div>
+          <div class="eyebrow mb-1.5">Port Infrastruktur (${det.infraBindings.length})</div>
+          <div class="space-y-1 text-[11px]">
+            ${det.infraBindings.map(ib => `<div class="rounded-lg border border-violet-200 bg-violet-50/70 px-3 py-1.5 font-mono">${escapeHtml(ib.switchHostname)} &rarr; ${escapeHtml(ib.portName)} · ${escapeHtml(ib.portDescription)}</div>`).join('')}
+          </div>
+        </div>`);
+    }
+
+    if ((det.carryUplinks || []).length) {
+      sections.push(`
+        <div>
+          <div class="eyebrow mb-1.5">Jalur Uplink / Trunk Backbone Pembawa VLAN Ini (${det.carryUplinks.length})</div>
+          <div class="flex flex-wrap gap-1.5">
+            ${det.carryUplinks.slice(0, 16).map(cr => `<span class="px-2 py-1 rounded-md border border-slate-200 bg-slate-50 font-mono text-[10.5px]">${escapeHtml(cr.switchHostname)}:${escapeHtml(cr.portName)}${cr.lldpNeighbor ? ' &harr; ' + escapeHtml(cr.lldpNeighbor) : ''}</span>`).join('')}
+          </div>
+        </div>`);
+    }
+
+    if ((det.liveMacs || []).length) {
+      sections.push(`
+        <div>
+          <div class="eyebrow mb-1.5">MAC Address Aktif pada VLAN ${det.vlanId} (${det.liveMacs.length})</div>
+          <div class="flex flex-wrap gap-1.5">
+            ${det.liveMacs.slice(0, 20).map(m => `<span class="px-2 py-0.5 rounded border border-emerald-200 bg-emerald-50 font-mono text-[10px]">${escapeHtml(m.mac)} <span class="text-slate-400">(${escapeHtml(m.switchHostname)} ${escapeHtml(m.portName)})</span></span>`).join('')}
+          </div>
+        </div>`);
+    }
+
+    if (det.isGloballyFree) {
+      sections.push(`<div class="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-[12px] text-emerald-800"><b>VLAN ${det.vlanId} belum terpakai di switch mana pun</b> (0 Client, 0 Port Edge, 0 Booking Aktif). Anda bisa langsung mem-booking atau memasangnya ke pelanggan.</div>`);
+    }
+
+    bodyEl.innerHTML = sections.join('');
+    footEl.innerHTML = `
+      <div class="flex flex-wrap gap-2">
+        ${det.isGloballyFree ? `<button type="button" class="btn-primary permission-conn-manage" onclick="closeModal('vlanDetailModal');openVlanBookingModal(${det.vlanId})">Booking VLAN ${det.vlanId}</button>` : ''}
+        ${det.isGloballyFree ? `<button type="button" class="btn-secondary permission-conn-manage" onclick="closeModal('vlanDetailModal');useFreeVlanForConnection(${det.vlanId})">+ Pasang ke Interkoneksi</button>` : ''}
+      </div>
+      <button type="button" class="btn-secondary" onclick="closeModal('vlanDetailModal')">Tutup</button>`;
+    applyRoleVisibility();
+  } catch (err) {
+    bodyEl.innerHTML = `<div class="text-rose-700 text-[12px]">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function openVlanBookingModal(presetSpec) {
+  await preloadLookups();
+  document.getElementById('vlanBookingForm')?.reset();
+  document.getElementById('vbBookingId').value = '';
+  document.getElementById('vlanBookingModalTitle').textContent = 'Booking VLAN Baru';
+  document.getElementById('vbVlanSpec').value = presetSpec !== undefined && presetSpec !== null ? String(presetSpec) : '';
+
+  const custSel = document.getElementById('vbCustomerId');
+  if (custSel) {
+    const opts = await apiCall('apiGetLocalLoopCustomerOptions').catch(() => []);
+    state._vlanCustOptions = opts || [];
+    custSel.innerHTML = '<option value="">— Pilih Pelanggan CIS / Input Manual di Bawah —</option>' +
+      (opts || []).map(c => `<option value="${escapeHtml(c.CUSTOMER_ID)}">${escapeHtml(c.COMPANY_NAME || c.CUSTOMER_NAME)} (${escapeHtml(c.CUSTOMER_ID)})</option>`).join('');
+  }
+  const swSel = document.getElementById('vbTargetSwitchId');
+  if (swSel) {
+    const sws = (state.masterBundle && state.masterBundle.switches) || [];
+    swSel.innerHTML = '<option value="">Semua / Belum Ditentukan</option>' +
+      sws.map(s => `<option value="${escapeHtml(s.SWITCH_ID)}">${escapeHtml(s.HOSTNAME)}</option>`).join('');
+  }
+  openModal('vlanBookingModal');
+}
+
+function onVbCustomerSelectChange() {
+  const cid = document.getElementById('vbCustomerId')?.value || '';
+  if (!cid) return;
+  const hit = (state._vlanCustOptions || []).find(c => c.CUSTOMER_ID === cid);
+  if (hit) {
+    const nmEl = document.getElementById('vbCustomerName');
+    const vnEl = document.getElementById('vbVlanName');
+    if (nmEl && !nmEl.value) nmEl.value = hit.COMPANY_NAME || hit.CUSTOMER_NAME || '';
+    if (vnEl && !vnEl.value) vnEl.value = String(hit.COMPANY_NAME || hit.CUSTOMER_NAME || '').toUpperCase().replace(/[^A-Z0-9]+/g, '-').slice(0, 28);
+  }
+}
+
+async function autoPickFreeVlanIntoBookingModal() {
+  try {
+    const res = await apiCall('apiFindAvailableVlans', { count: 1 });
+    if (res && res.candidates && res.candidates.length) {
+      document.getElementById('vbVlanSpec').value = String(res.candidates[0]);
+      showToast(`VLAN kosong global ${res.candidates[0]} dipilih.`);
+    } else {
+      showToast('Tidak ditemukan VLAN kosong.', 'warning');
+    }
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function submitVlanBooking(e) {
+  if (e) e.preventDefault();
+  setBtnLoading('btnSaveVlanBooking', true, 'Menyimpan...');
+  try {
+    const payload = {
+      bookingId: document.getElementById('vbBookingId')?.value || '',
+      vlanSpec: document.getElementById('vbVlanSpec')?.value || '',
+      vlanMode: document.getElementById('vbVlanMode')?.value || 'Access',
+      customerId: document.getElementById('vbCustomerId')?.value || '',
+      customerName: document.getElementById('vbCustomerName')?.value || '',
+      vlanName: document.getElementById('vbVlanName')?.value || '',
+      targetSwitchId: document.getElementById('vbTargetSwitchId')?.value || '',
+      ticketNo: document.getElementById('vbTicketNo')?.value || '',
+      expiresAt: document.getElementById('vbExpiresAt')?.value || '',
+      notes: document.getElementById('vbNotes')?.value || ''
+    };
+    const res = await apiCall('apiSaveVlanBooking', payload);
+    closeModal('vlanBookingModal');
+    showToast(res.message || 'Booking VLAN disimpan.');
+    await loadVlanDatabaseView(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveVlanBooking', false, 'Simpan Booking VLAN');
+  }
+}
+
+async function releaseVlanBookingAction(bookingId, mode) {
+  const ok = await showConfirmDialog(
+    mode === 'delete' ? 'Hapus Booking VLAN?' : 'Lepaskan Booking VLAN?',
+    mode === 'delete' ? 'Riwayat booking akan dihapus permanen.' : 'VLAN akan dikembalikan ke status Available (Bebas Global).',
+    '',
+    mode === 'delete' ? 'Hapus' : 'Lepaskan'
+  );
+  if (!ok) return;
+  try {
+    const res = await apiCall('apiReleaseVlanBooking', bookingId, mode);
+    showToast(res.message || 'Berhasil.');
+    await loadVlanDatabaseView(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function openVlanLinkModal(vlanId, switchId, portId, swHost, portName) {
+  document.getElementById('vlSwitchId').value = switchId || '';
+  document.getElementById('vlPortId').value = portId || '';
+  document.getElementById('vlVlanId').value = String(vlanId || '');
+  document.getElementById('vlLinkVlanLbl').textContent = String(vlanId || '-');
+  document.getElementById('vlLinkPortSub').textContent = `${swHost || switchId} · Port ${portName || portId}`;
+  const opts = await apiCall('apiGetLocalLoopCustomerOptions').catch(() => []);
+  const sel = document.getElementById('vlCustomerId');
+  if (sel) {
+    sel.innerHTML = '<option value="">— Pilih Pelanggan —</option>' +
+      (opts || []).map(c => `<option value="${escapeHtml(c.CUSTOMER_ID)}">${escapeHtml(c.COMPANY_NAME || c.CUSTOMER_NAME)} (${escapeHtml(c.CUSTOMER_ID)})</option>`).join('');
+  }
+  openModal('vlanLinkClientModal');
+}
+
+async function submitVlanLinkClient(e) {
+  if (e) e.preventDefault();
+  setBtnLoading('btnSaveVlanLink', true, 'Menyimpan...');
+  try {
+    const res = await apiCall('apiLinkVlanUsageToCustomer', {
+      switchId: document.getElementById('vlSwitchId')?.value || '',
+      portId: document.getElementById('vlPortId')?.value || '',
+      vlanId: document.getElementById('vlVlanId')?.value || '',
+      customerId: document.getElementById('vlCustomerId')?.value || '',
+      vlanMode: document.getElementById('vlVlanMode')?.value || 'Access',
+      notes: document.getElementById('vlNotes')?.value || ''
+    });
+    closeModal('vlanLinkClientModal');
+    showToast(res.message || 'VLAN ditautkan.');
+    await loadVlanDatabaseView(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveVlanLink', false, 'Tautkan ke Pelanggan');
+  }
+}
+
+async function markVlanUsageAsInfraAction() {
+  try {
+    const res = await apiCall('apiLinkVlanUsageToCustomer', {
+      switchId: document.getElementById('vlSwitchId')?.value || '',
+      portId: document.getElementById('vlPortId')?.value || '',
+      vlanId: document.getElementById('vlVlanId')?.value || '',
+      markAsInfra: true
+    });
+    closeModal('vlanLinkClientModal');
+    showToast(res.message || 'Ditandai sebagai Infrastruktur.');
+    await loadVlanDatabaseView(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function syncAllSwitchVlansNow() {
+  setBtnLoading('btnVlanSyncSnmp', true, 'Menarik dari Switch...');
+  try {
+    const res = await apiCall('apiSyncVlansFromAllSwitches');
+    showToast(res?.message || 'Sinkronisasi VLAN Switch SNMP selesai.');
+    await preloadLookups(true);
+    await loadVlanDatabaseView(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnVlanSyncSnmp', false, 'Sync VLAN dari Switch SNMP');
+  }
+}
+
+async function useFreeVlanForConnection(vlanId) {
+  await openConnectionModal(null, '');
+  const modeSel = document.getElementById('cVlanMode');
+  if (modeSel && !modeSel.value) {
+    modeSel.value = 'Access';
+    renderVlanFieldsForPrefix('c');
+  }
+  const vIn = document.getElementById('cVlanId');
+  const alIn = document.getElementById('cAllowedVlans');
+  if (vIn) vIn.value = String(vlanId);
+  if (modeSel?.value === 'Trunk' && alIn) alIn.value = String(vlanId);
+  updateModalConnSummary();
+}
+
+async function pickFreeVlanIntoConnectionModal() {
+  try {
+    const res = await apiCall('apiFindAvailableVlans', { count: 1 });
+    if (!res || !res.candidates || !res.candidates.length) {
+      showToast('Tidak ada VLAN kosong global tersedia.', 'warning');
+      return;
+    }
+    const vid = String(res.candidates[0]);
+    const modeSel = document.getElementById('cVlanMode');
+    if (modeSel && !modeSel.value) {
+      modeSel.value = 'Access';
+      renderVlanFieldsForPrefix('c');
+    }
+    const mode = modeSel ? modeSel.value : 'Access';
+    if (mode === 'Trunk') {
+      document.getElementById('cAllowedVlans').value = vid;
+    } else if (mode === 'Hybrid') {
+      document.getElementById('cHybridVlanId').value = vid;
+    } else {
+      document.getElementById('cVlanId').value = vid;
+    }
+    updateModalConnSummary();
+    showToast(`VLAN kosong global ${vid} dimasukkan ke form.`);
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
 
 document.addEventListener('keydown', ev => {
   if ((ev.ctrlKey || ev.metaKey) && String(ev.key || '').toLowerCase() === 'k') {

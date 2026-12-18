@@ -152,6 +152,10 @@
             <button class="nav-item" data-view="connections" data-sub="topology" onclick="openConnectionsSub('topology')">
               <span class="nav-icon"><span class="ui-ico" data-ui-icon="share-2"></span></span><span>Topology Map</span>
             </button>
+            <button class="nav-item" data-view="connections" data-sub="vlans" onclick="openConnectionsSub('vlans')">
+              <span class="nav-icon"><span class="ui-ico" data-ui-icon="hash"></span></span><span>VLAN Database</span>
+              <span id="sidebarVlanBadge" class="ml-auto text-[10px] text-emerald-700 font-bold"></span>
+            </button>
             <button class="nav-item" data-view="ipam" onclick="switchView('ipam')">
               <span class="nav-icon"><span class="ui-ico" data-ui-icon="network"></span></span><span>IPAM (IP Management)</span>
               <span id="sidebarIpamBadge" class="ml-auto text-[10px] text-brand font-bold"></span>

@@ -12,11 +12,12 @@
     </div>
   </div>
 
-  <!-- SUB-TABS: CONNECTIONS vs DATA CENTER INVENTORY vs TOPOLOGY MAP -->
+  <!-- SUB-TABS: CONNECTIONS vs DATA CENTER INVENTORY vs TOPOLOGY MAP vs VLAN DATABASE -->
   <div class="flex flex-wrap items-center gap-2 mb-4">
     <button class="tab-pill active" id="connTab-list" onclick="switchConnectionTab('list')">Connections</button>
     <button class="tab-pill" id="connTab-inventory" onclick="switchConnectionTab('inventory')">Data Center Inventory</button>
     <button class="tab-pill" id="connTab-topology" onclick="switchConnectionTab('topology')">Network Topology Map</button>
+    <button class="tab-pill" id="connTab-vlans" onclick="switchConnectionTab('vlans')">VLAN Database</button>
   </div>
 
   <!-- TAB 1: CONNECTIONS -->
@@ -74,6 +75,7 @@
         <div class="text-[11px] text-slate-500">Tambah &amp; kelola Data Center beserta parameter di dalamnya (Rack, Switch, Port, dan VLAN Policy) secara langsung.</div>
       </div>
       <div class="flex flex-wrap gap-2">
+        <button class="btn-secondary" onclick="switchConnectionTab('vlans')"><span class="ui-ico ui-ico-sm" data-ui-icon="hash"></span><span>VLAN Database</span></button>
         <button class="btn-secondary" onclick="openSnmpAuditCenter()"><span class="ui-ico ui-ico-sm" data-ui-icon="activity"></span><span>Log &amp; Audit SNMP</span></button>
         <button class="btn-secondary permission-master-manage" onclick="switchView('settings'); switchSettingsTab('master');"><span class="ui-ico ui-ico-sm" data-ui-icon="database"></span><span>Kelola Master Data</span></button>
         <button class="btn-secondary" onclick="loadDcInventoryView()"><span class="ui-ico ui-ico-sm" data-ui-icon="refresh-cw"></span><span>Refresh</span></button>
@@ -188,6 +190,155 @@
       <div id="topoLinksTableWrap" class="table-wrap"></div>
     </div>
   </div>
+
+  <!-- TAB 4: GLOBAL VLAN DATABASE (2-4094 AVAILABILITY, SWITCH SYNC & BOOKING) -->
+  <div id="connPanel-vlans" class="hidden space-y-4">
+    <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="font-display font-bold text-[14.5px] text-ink">Database VLAN Global (Range 2–4094 · Lintas Semua Switch)</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Cek ketersediaan VLAN kosong secara global, telusuri pemakai client dari SNMP switch, cari VLAN kosong, &amp; booking VLAN dengan auto-aktivasi real-time. <span id="vlanSyncFreshness" class="font-mono text-slate-400"></span></div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button type="button" id="btnVlanSyncSnmp" class="btn-secondary !py-1.5 !text-[11.5px] permission-conn-manage" onclick="syncAllSwitchVlansNow()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Sync VLAN dari Switch SNMP</span>
+        </button>
+        <button type="button" class="btn-primary !py-1.5 !text-[11.5px] permission-conn-manage" onclick="openVlanBookingModal()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Booking VLAN</span>
+        </button>
+      </div>
+    </div>
+
+    <div id="vlanKpiStrip" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"></div>
+
+    <!-- QUICK INSTANT CHECK + FILTERS -->
+    <div class="card p-4 space-y-3">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+        <div class="md:col-span-4">
+          <label class="field-label">Cari VLAN ID, Client, Switch, atau Port</label>
+          <input id="vlanDbSearch" type="search" class="field" placeholder="Ketik mis. 3061, nama client, SW-..." oninput="onVlanDbFilterChange()">
+        </div>
+        <div class="md:col-span-2">
+          <label class="field-label">Filter Status</label>
+          <select id="vlanDbStatusFilter" class="field" onchange="onVlanDbFilterChange(true)">
+            <option value="">Semua Terpakai / Aktif</option>
+            <option value="CLIENT_USED">Used · Client</option>
+            <option value="BOOKED">Booked</option>
+            <option value="UNMATCHED_SWITCH">Switch (Belum Taut)</option>
+            <option value="INFRA">Infra / Uplink</option>
+            <option value="IDLE_SWITCH">Idle Switch</option>
+            <option value="ZOMBIE">Zombie (Non-Aktif)</option>
+            <option value="CONFLICT">Konflik / Duplikat</option>
+            <option value="RESERVED">Reserved Sistem</option>
+          </select>
+        </div>
+        <div class="md:col-span-2">
+          <label class="field-label">Filter Data Center</label>
+          <select id="vlanDbDcFilter" class="field" onchange="onVlanDbFilterChange(true)">
+            <option value="">Semua Data Center</option>
+          </select>
+        </div>
+        <div class="md:col-span-2">
+          <label class="field-label">Filter Switch</label>
+          <select id="vlanDbSwFilter" class="field" onchange="onVlanDbFilterChange(true)">
+            <option value="">Semua Switch</option>
+          </select>
+        </div>
+        <div class="md:col-span-2">
+          <label class="field-label">Cek 1 VLAN Instan</label>
+          <div class="flex gap-1.5">
+            <input id="vlanQuickCheckInput" class="field font-mono" inputmode="numeric" placeholder="2-4094" onkeydown="if(event.key==='Enter'){event.preventDefault();checkSingleVlanInstant();}">
+            <button type="button" class="btn-secondary !px-2.5 shrink-0" onclick="checkSingleVlanInstant()">Cek</button>
+          </div>
+        </div>
+      </div>
+      <div id="vlanQuickCheckResult" class="hidden rounded-xl border px-3.5 py-2.5 text-[11.5px]"></div>
+    </div>
+
+    <!-- INTERNAL SUB-TABS -->
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" class="tab-pill active" id="vlanSub-directory" onclick="switchVlanDbSubTab('directory')">Direktori VLAN &amp; Client</button>
+        <button type="button" class="tab-pill" id="vlanSub-map" onclick="switchVlanDbSubTab('map')">Peta Ketersediaan (2–4094)</button>
+        <button type="button" class="tab-pill" id="vlanSub-finder" onclick="switchVlanDbSubTab('finder')">Cari VLAN Kosong &amp; Booking</button>
+      </div>
+      <span id="vlanDbResultCount" class="text-[11px] font-semibold text-slate-500">Memuat...</span>
+    </div>
+
+    <!-- SUB-TAB 1: DIREKTORI VLAN & CLIENT -->
+    <div id="vlanSubPanel-directory" class="card overflow-hidden">
+      <div id="vlanDirectoryTable" class="table-wrap"></div>
+    </div>
+
+    <!-- SUB-TAB 2: PETA KETERSEDIAAN 2-4094 -->
+    <div id="vlanSubPanel-map" class="hidden space-y-3">
+      <div class="card p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div id="vlanRangePills" class="flex flex-wrap items-center gap-1.5"></div>
+          <label class="inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
+            <input type="checkbox" id="vlanMapOnlyOccupied" onchange="renderVlanAvailabilityMap()">
+            <span>Sembunyikan VLAN Kosong</span>
+          </label>
+        </div>
+        <div class="flex flex-wrap items-center gap-3 text-[10.5px] text-slate-500 pt-2 border-t border-slate-100">
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-AVAILABLE"></span>Available (Bebas)</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-CLIENT_USED"></span>Used Client</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-BOOKED"></span>Booked</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-UNMATCHED_SWITCH"></span>Switch Belum Taut</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-INFRA"></span>Infra / Uplink</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-IDLE_SWITCH"></span>Idle Switch</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-ZOMBIE"></span>Zombie</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-CONFLICT"></span>Konflik</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-RESERVED"></span>Reserved</span>
+        </div>
+        <div id="vlanAvailabilityGrid" class="vlan-grid pt-1"></div>
+      </div>
+    </div>
+
+    <!-- SUB-TAB 3: FINDER & BOOKINGS -->
+    <div id="vlanSubPanel-finder" class="hidden space-y-4">
+      <div class="card p-5 space-y-4">
+        <div>
+          <div class="font-display font-bold text-[14px] text-ink">Pencari VLAN Kosong Global (Otomatis Anti-Bentrok)</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">Mencari kandidat VLAN bebas di seluruh switch (2–4094), mengecualikan VLAN terpakai switch, Reserved, &amp; Booking aktif.</div>
+        </div>
+        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end">
+          <div>
+            <label class="field-label">Dari VLAN</label>
+            <input id="vfRangeStart" type="number" min="2" max="4094" value="2" class="field font-mono">
+          </div>
+          <div>
+            <label class="field-label">Sampai VLAN</label>
+            <input id="vfRangeEnd" type="number" min="2" max="4094" value="4094" class="field font-mono">
+          </div>
+          <div>
+            <label class="field-label">Jumlah VLAN</label>
+            <input id="vfCount" type="number" min="1" max="30" value="5" class="field font-mono">
+          </div>
+          <div class="pb-1">
+            <label class="inline-flex items-center gap-2 text-[11.5px] font-semibold text-slate-700 cursor-pointer">
+              <input type="checkbox" id="vfContiguous">
+              <span>Harus Berurutan</span>
+            </label>
+          </div>
+          <div>
+            <button type="button" id="btnRunVlanFinder" class="btn-primary w-full" onclick="runVlanFinderAction()">Cari VLAN Kosong</button>
+          </div>
+        </div>
+        <div id="vlanFinderResults" class="hidden pt-2 border-t border-slate-100 space-y-2.5"></div>
+      </div>
+
+      <div class="card overflow-hidden">
+        <div class="px-5 py-3.5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div class="font-display font-bold text-[13.5px]">Daftar Booking VLAN &amp; Auto-Aktivasi Real-Time</div>
+            <div class="text-[10.5px] text-slate-400">Status <b>Booked</b> otomatis berubah menjadi <b>Activated</b> saat switch SNMP mendeteksi VLAN tersebut terpasang aktif.</div>
+          </div>
+          <button type="button" class="btn-secondary !py-1.5 permission-conn-manage" onclick="openVlanBookingModal()">＋ Booking VLAN Baru</button>
+        </div>
+        <div id="vlanBookingsTable" class="table-wrap"></div>
+      </div>
+    </div>
+  </div>
 </section>
 
 <!-- CONNECTION MODAL WITH SEARCHABLE CASCADING DROPDOWNS -->
@@ -264,7 +415,10 @@
               </select>
             </div>
             <div>
-              <label class="field-label">Pilih VLAN (Preset / Master)</label>
+              <div class="flex items-center justify-between gap-2 mb-[5px]">
+                <label class="field-label !mb-0">Pilih VLAN (Preset / Master)</label>
+                <button type="button" class="text-[10.5px] font-bold text-brand hover:underline" onclick="pickFreeVlanIntoConnectionModal()">Cari VLAN Kosong</button>
+              </div>
               <select id="cVlanPresetSelect" class="field" disabled onchange="onVlanPresetSelectChange('c')">
                 <option value="">— Pilih VLAN dari Switch/Master —</option>
               </select>
@@ -322,6 +476,148 @@
       <div class="modal-footer flex justify-end gap-2">
         <button type="button" class="btn-secondary" onclick="closeModal('connectionModal')">Cancel</button>
         <button id="saveConnectionButton" type="submit" class="btn-primary">Simpan Interkoneksi</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL: DETAIL & INSPEKSI VLAN -->
+<div id="vlanDetailModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('vlanDetailModal')">
+  <div class="modal-panel !max-w-3xl">
+    <div class="modal-header flex items-start justify-between gap-4">
+      <div>
+        <div class="eyebrow mb-1">VLAN Database Inspector</div>
+        <h2 id="vlanDetTitle" class="font-display font-extrabold text-[18px]">VLAN Detail</h2>
+        <div id="vlanDetSubtitle" class="text-[11px] text-slate-500 mt-0.5">—</div>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('vlanDetailModal')">×</button>
+    </div>
+    <div id="vlanDetBody" class="p-5 sm:p-6 space-y-4 max-h-[75vh] overflow-y-auto"></div>
+    <div id="vlanDetFooter" class="modal-footer flex flex-wrap justify-between gap-2"></div>
+  </div>
+</div>
+
+<!-- MODAL: BOOKING VLAN BARU / EDIT -->
+<div id="vlanBookingModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('vlanBookingModal')">
+  <div class="modal-panel">
+    <div class="modal-header flex items-start justify-between gap-4">
+      <div>
+        <div class="eyebrow mb-1">Reservasi VLAN Global (2–4094)</div>
+        <h2 id="vlanBookingModalTitle" class="font-display font-extrabold text-[17px]">Booking VLAN Baru</h2>
+        <p class="text-[10.5px] text-slate-400 mt-0.5">Kunci VLAN sementara sebelum instalasi di switch. Otomatis menjadi Activated saat terbaca SNMP switch.</p>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('vlanBookingModal')">×</button>
+    </div>
+    <form id="vlanBookingForm" onsubmit="submitVlanBooking(event)">
+      <div class="p-5 sm:p-6 space-y-4">
+        <input type="hidden" id="vbBookingId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <div class="flex items-center justify-between gap-2 mb-[5px]">
+              <label class="field-label !mb-0">VLAN ID / Range *</label>
+              <button type="button" id="btnVbAutoPick" class="text-[10.5px] font-bold text-brand hover:underline" onclick="autoPickFreeVlanIntoBookingModal()">Ambil VLAN Kosong</button>
+            </div>
+            <input id="vbVlanSpec" class="field font-mono" required placeholder="Contoh: 350 atau 350-352">
+          </div>
+          <div>
+            <label class="field-label">Mode VLAN Rencana</label>
+            <select id="vbVlanMode" class="field">
+              <option>Access</option>
+              <option>Trunk</option>
+              <option>Hybrid</option>
+              <option>QinQ</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Pelanggan CIS (Opsional)</label>
+          <select id="vbCustomerId" class="field" onchange="onVbCustomerSelectChange()">
+            <option value="">— Pilih Pelanggan CIS / Input Manual di Bawah —</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Nama Client / Keperluan *</label>
+            <input id="vbCustomerName" class="field" required placeholder="Mis. PT Contoh / Layanan Metro">
+          </div>
+          <div>
+            <label class="field-label">Nama VLAN Rencana (Switch)</label>
+            <input id="vbVlanName" class="field" placeholder="Mis. METRO-PT-CONTOH">
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div>
+            <label class="field-label">Target Switch (Opsional)</label>
+            <select id="vbTargetSwitchId" class="field">
+              <option value="">Semua / Belum Ditentukan</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">No. Tiket / WO</label>
+            <input id="vbTicketNo" class="field" placeholder="WO-2026-...">
+          </div>
+          <div>
+            <label class="field-label">Batas Kadaluarsa Booking</label>
+            <input id="vbExpiresAt" type="date" class="field">
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Catatan Teknisi / Request Client</label>
+          <textarea id="vbNotes" class="field min-h-[70px]" placeholder="Mis. Request khusus dari client atau alokasi persiapan instalasi..."></textarea>
+        </div>
+      </div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('vlanBookingModal')">Batal</button>
+        <button id="btnSaveVlanBooking" type="submit" class="btn-primary">Simpan Booking VLAN</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL: TAUTKAN VLAN SWITCH KE PELANGGAN / INFRA -->
+<div id="vlanLinkClientModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('vlanLinkClientModal')">
+  <div class="modal-panel">
+    <div class="modal-header flex items-start justify-between gap-4">
+      <div>
+        <div class="eyebrow mb-1">Rekonsiliasi Switch &rarr; CIS</div>
+        <h2 class="font-display font-extrabold text-[17px]">Tautkan VLAN <span id="vlLinkVlanLbl">-</span></h2>
+        <p id="vlLinkPortSub" class="text-[10.5px] text-slate-400 mt-0.5">—</p>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('vlanLinkClientModal')">×</button>
+    </div>
+    <form id="vlanLinkClientForm" onsubmit="submitVlanLinkClient(event)">
+      <div class="p-5 sm:p-6 space-y-4">
+        <input type="hidden" id="vlSwitchId">
+        <input type="hidden" id="vlPortId">
+        <input type="hidden" id="vlVlanId">
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label class="field-label">Pelanggan CIS *</label>
+            <select id="vlCustomerId" class="field" required>
+              <option value="">— Pilih Pelanggan —</option>
+            </select>
+          </div>
+          <div>
+            <label class="field-label">VLAN Mode</label>
+            <select id="vlVlanMode" class="field">
+              <option>Access</option>
+              <option>Trunk</option>
+              <option>Hybrid</option>
+              <option>QinQ</option>
+            </select>
+          </div>
+        </div>
+        <div>
+          <label class="field-label">Catatan (Opsional)</label>
+          <input id="vlNotes" class="field" placeholder="Ditautkan dari Database VLAN">
+        </div>
+      </div>
+      <div class="modal-footer flex flex-wrap justify-between gap-2">
+        <button type="button" class="btn-secondary" onclick="markVlanUsageAsInfraAction()">Tandai Port Infrastruktur</button>
+        <div class="flex gap-2">
+          <button type="button" class="btn-secondary" onclick="closeModal('vlanLinkClientModal')">Batal</button>
+          <button id="btnSaveVlanLink" type="submit" class="btn-primary">Tautkan ke Pelanggan</button>
+        </div>
       </div>
     </form>
   </div>
