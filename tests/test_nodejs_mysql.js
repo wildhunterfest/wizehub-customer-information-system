@@ -7,7 +7,7 @@ const { WizeHubRuntime, loadConfigHeaders } = require('../lib/gasRuntime');
 const { buildStandaloneHtml } = require('../lib/htmlRenderer');
 const { SnmpTrapReceiver } = require('../lib/snmpTrapReceiver');
 const { SnmpPoller } = require('../lib/snmpPoller');
-const { IpamScanner } = require('../lib/ipamScanner');
+const { IpamScanner, pingSingleIpv4Detailed } = require('../lib/ipamScanner');
 const {
   encodeSnmpV2TrapPacket,
   decodeSnmpPduPacket,
@@ -1491,6 +1491,150 @@ async function run() {
             assert.strictEqual(capApiRes.status, 200);
             const capJson = JSON.parse(capApiRes.body).result;
             assert.ok(capJson.summary && Array.isArray(capJson.alerts) && Array.isArray(capJson.switchCapacity) && Array.isArray(capJson.linkCapacity) && Array.isArray(capJson.ipamCapacity) && Array.isArray(capJson.ipamEntitySummary));
+
+            console.log('17. Testing MikroTik Router Gateway SNMP (UDP ipAddrTable + ARP + Bounded Routes), REST v1 & Live Ping/Router Verification...');
+            const pingLocal = await pingSingleIpv4Detailed('127.0.0.1', 600);
+            assert.strictEqual(pingLocal.alive, true, 'pingSingleIpv4Detailed must detect live loopback TTL reply');
+
+            const rtMib = [
+              { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'RouterOS CCR2116-12G-4S+ v7.14.2' },
+              { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.14988.1' },
+              { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 8640000 },
+              { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'RT-GATEWAY-MOCK-01' },
+              { oid: '1.3.6.1.2.1.31.1.1.1.1.1', type: 'octet', value: 'sfp-sfpplus1' },
+              { oid: '1.3.6.1.2.1.31.1.1.1.1.2', type: 'octet', value: 'ether2-wan' },
+              { oid: '1.3.6.1.2.1.4.20.1.2.198.51.100.129', type: 'int', value: 2 },
+              { oid: '1.3.6.1.2.1.4.20.1.2.203.0.113.1', type: 'int', value: 1 },
+              { oid: '1.3.6.1.2.1.4.20.1.3.198.51.100.129', type: 'ipaddress', value: '255.255.255.240' },
+              { oid: '1.3.6.1.2.1.4.20.1.3.203.0.113.1', type: 'ipaddress', value: '255.255.255.0' },
+              { oid: '1.3.6.1.2.1.4.22.1.2.1.203.0.113.42', type: 'octet', value: Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0x00, 0x42]) },
+              { oid: '1.3.6.1.2.1.4.24.4.1.4.203.0.113.24.255.255.255.248.0.198.51.100.2', type: 'ipaddress', value: '198.51.100.2' },
+              { oid: '1.3.6.1.4.1.14988.1.1.4.1.0', type: 'octet', value: 'MT77-DEMO' }
+            ].sort((a, b) => oidCmp(a.oid, b.oid));
+
+            let rtAgentClosed = false;
+            const rtAgent = dgram.createSocket('udp4');
+            rtAgent.on('message', (msg, rinfo) => {
+              try {
+                const reqPdu = decodeSnmpPduPacket(msg);
+                if (reqPdu.community !== 'mt-gw-ro') {
+                  if (reqPdu.community === 'bad-auth-comm') {
+                    rtAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, errorStatus: 16, varbinds: reqPdu.varbinds }), rinfo.port, rinfo.address);
+                  }
+                  return;
+                }
+                if (reqPdu.pduTag === 0xA0) {
+                  const outVbs = (reqPdu.varbinds || []).map(vb => {
+                    const hit = rtMib.find(item => item.oid === vb.oid);
+                    return hit || { oid: vb.oid, type: 'noSuchObject' };
+                  });
+                  rtAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+                  return;
+                }
+                const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+                const outVbs = [];
+                let cursor = startOid;
+                for (let i = 0; i < 10; i++) {
+                  const nextEntry = rtMib.find(item => oidCmp(item.oid, cursor) > 0);
+                  if (!nextEntry) { outVbs.push({ oid: cursor, type: 'endOfMibView' }); break; }
+                  outVbs.push(nextEntry);
+                  cursor = nextEntry.oid;
+                }
+                rtAgent.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+              } catch (_e) {}
+            });
+            await new Promise(resolve => rtAgent.bind(0, '127.0.0.1', resolve));
+            const rtPort = rtAgent.address().port;
+            let savedRtId = '';
+            try {
+              // RBAC checks on new endpoints
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/ipam/routers`, 'GET')).status, 401);
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/ipam/routers`, 'GET', null, limHdr)).status, 403);
+              assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/ipam/verify-live`, 'POST', { cidrs: ['203.0.113.64/29'] }, limHdr)).status, 403);
+
+              // Save MikroTik Router Gateway via REST API v1
+              const saveRtRes = await httpRequest(`${baseUrl}/api/v1/ipam/routers`, 'POST', {
+                name: 'RT-GATEWAY-MOCK-01',
+                vendor: 'MikroTik',
+                managementIp: `127.0.0.1:${rtPort}`,
+                snmpVersion: 'v2c',
+                snmpCommunity: 'mt-gw-ro',
+                role: 'Core / Gateway',
+                vrf: 'Global Public'
+              }, bearerHdr);
+              assert.strictEqual(saveRtRes.status, 201);
+              const saveRtJson = JSON.parse(saveRtRes.body).result;
+              savedRtId = saveRtJson.routerId;
+              assert.ok(savedRtId && saveRtJson.router && saveRtJson.router.snmpCommunity === undefined);
+
+              // Real UDP SNMP sync of MikroTik Router Gateway
+              const syncRtRes = await httpRequest(`${baseUrl}/api/v1/ipam/routers/${savedRtId}/sync`, 'POST', {}, bearerHdr);
+              assert.strictEqual(syncRtRes.status, 200);
+              const syncRtJson = JSON.parse(syncRtRes.body).result;
+              assert.strictEqual(syncRtJson.success, true);
+              assert.strictEqual(syncRtJson.snmpStatus, 'connected');
+              assert.strictEqual(syncRtJson.softwareId, 'MT77-DEMO');
+              assert.strictEqual(syncRtJson.interfaceIpCount, 2);
+              assert.strictEqual(syncRtJson.arpCount, 1);
+              assert.strictEqual(syncRtJson.routeCount, 1);
+
+              // GET /api/v1/ipam/routers with Admin Bearer vs Sanitized API Key (allowMgmtIp = false)
+              const listRtAdmin = JSON.parse((await httpRequest(`${baseUrl}/api/v1/ipam/routers`, 'GET', null, bearerHdr)).body).result;
+              assert.strictEqual(listRtAdmin.summary.connected, 1);
+              const rtAdminObj = listRtAdmin.routers.find(r => r.routerId === savedRtId);
+              assert.ok(rtAdminObj && rtAdminObj.model === 'CCR2116-12G-4S+ v7.14.2' && rtAdminObj.managementIp === `127.0.0.1:${rtPort}`);
+              const sub203Info = rtAdminObj.telemetry.connectedSubnets.find(s => s.cidr === '203.0.113.0/24');
+              const sub198Info = rtAdminObj.telemetry.connectedSubnets.find(s => s.cidr === '198.51.100.128/28');
+              assert.strictEqual(sub203Info.inIpam, true, 'Connected subnet 203.0.113.0/24 already in IPAM must be marked inIpam=true');
+              assert.strictEqual(sub198Info.inIpam, false, 'Unregistered router subnet 198.51.100.128/28 must be flagged inIpam=false');
+
+              const listRtSanitized = JSON.parse((await httpRequest(`${baseUrl}/api/v1/ipam/routers`, 'GET', null, fullKeyHdr)).body).result;
+              const rtKeyObj = listRtSanitized.routers.find(r => r.routerId === savedRtId);
+              assert.strictEqual(rtKeyObj.managementIp, 'Restricted', 'API Key without allowMgmtIp must mask Router Gateway managementIp');
+              assert.strictEqual(rtKeyObj.snmpCommunity, undefined);
+
+              // Live Candidate Verification via /api/v1/ipam/verify-live
+              const verifyRes = await httpRequest(`${baseUrl}/api/v1/ipam/verify-live`, 'POST', {
+                vrf: 'Global Public',
+                cidrs: ['203.0.113.64/29', '203.0.113.40/29', '203.0.113.24/29', '203.0.113.0/29']
+              }, fullKeyHdr);
+              assert.strictEqual(verifyRes.status, 200);
+              const verifyJson = JSON.parse(verifyRes.body).result;
+              assert.strictEqual(verifyJson.routersChecked, 1);
+              const vMap = {};
+              verifyJson.results.forEach(item => { vMap[item.cidr] = item; });
+              assert.strictEqual(vMap['203.0.113.64/29'].verdict, 'VERIFIED_FREE');
+              assert.strictEqual(vMap['203.0.113.64/29'].verifiedClean, true);
+              assert.strictEqual(vMap['203.0.113.40/29'].verdict, 'IN_USE_LIVE');
+              assert.ok(vMap['203.0.113.40/29'].arpHits.some(a => a.ip === '203.0.113.42' && a.mac === 'CA:FE:BA:BE:00:42'));
+              assert.strictEqual(vMap['203.0.113.24/29'].verdict, 'IN_USE_LIVE');
+              assert.ok(vMap['203.0.113.24/29'].routeHits.some(r => r.cidr === '203.0.113.24/29' && r.type === 'route'));
+              assert.strictEqual(vMap['203.0.113.0/29'].verdict, 'IN_USE_LIVE');
+              assert.ok(vMap['203.0.113.0/29'].routeHits.some(r => r.cidr === '203.0.113.1/32' && r.type === 'interface'));
+
+              // Subnet Inspector scanSubnet picks up Router Gateway ARP + reports confirmedFreeCount
+              const ov203 = await runtime2.callRpc('apiGetIpamOverview', [token, { search: '203.0.113.0/24' }]);
+              const sub203Obj = (ov203.subnets || []).find(s => s.CIDR === '203.0.113.0/24');
+              assert.ok(sub203Obj, '203.0.113.0/24 subnet must exist from seeded CLI test');
+              const scan203Res = await runtime2.callRpc('apiTriggerIpamSubnetScan', [token, sub203Obj.SUBNET_ID, 'arp']);
+              assert.strictEqual(scan203Res.success, true);
+              assert.ok(scan203Res.arpCount >= 1, 'scanSubnet must ingest ARP entry 203.0.113.42 from Router Gateway');
+              assert.ok(scan203Res.confirmedFreeCount >= 200, 'scanSubnet must report confirmedFreeCount');
+
+              // Close UDP socket -> sync must gracefully transition router health to disconnected
+              await new Promise(resolve => rtAgent.close(() => { rtAgentClosed = true; resolve(); }));
+              const discSync = JSON.parse((await httpRequest(`${baseUrl}/api/v1/ipam/routers/${savedRtId}/sync`, 'POST', {}, bearerHdr)).body).result;
+              assert.strictEqual(discSync.success, false);
+              assert.strictEqual(discSync.snmpStatus, 'disconnected');
+
+              // Cleanup delete via REST API v1
+              const delRtRes = await httpRequest(`${baseUrl}/api/v1/ipam/routers/${savedRtId}`, 'DELETE', null, bearerHdr);
+              assert.strictEqual(delRtRes.status, 200);
+            } finally {
+              if (!rtAgentClosed) {
+                try { await new Promise(resolve => rtAgent.close(resolve)); } catch (_e) {}
+              }
+            }
           } finally {
             try { await new Promise(resolve => arpAgent.close(resolve)); } catch (_e) {}
           }

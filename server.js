@@ -226,6 +226,12 @@ async function startServer() {
     enablePing: process.env.IPAM_PING_ENABLED !== 'false'
   });
   runtime.setIpamScanner(ipamScanner);
+  if (process.env.SNMP_POLL_ENABLED !== 'false') {
+    ipamScanner.startRouterSync({
+      intervalMs: Number(process.env.ROUTER_SYNC_INTERVAL_SECONDS || 120) * 1000,
+      syncOnStart: process.env.SNMP_POLL_ON_START !== 'false'
+    });
+  }
 
   const app = createApp(runtime, pool, { snmpReceiver, snmpPoller, ipamScanner });
   const host = process.env.HOST || '127.0.0.1';
@@ -240,6 +246,9 @@ async function startServer() {
     console.log(`[WizeHub CIS] ${signal} received, shutting down gracefully...`);
     if (snmpPoller) {
       try { snmpPoller.stop(); } catch (e) {}
+    }
+    if (ipamScanner) {
+      try { ipamScanner.stop(); } catch (e) {}
     }
     if (snmpReceiver) {
       try { await snmpReceiver.stop(); } catch (e) {}
