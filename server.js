@@ -1,5 +1,6 @@
 require('dotenv').config();
 const path = require('path');
+const zlib = require('zlib');
 const express = require('express');
 const mysql = require('mysql2/promise');
 const { WizeHubRuntime } = require('./lib/gasRuntime');
@@ -45,6 +46,26 @@ function createApp(runtime, pool, opts = {}) {
   }
 
   const cachedHtml = buildStandaloneHtml(rootDir);
+  const cachedHtmlGzip = zlib.gzipSync(cachedHtml, { level: 6 });
+
+  function sendJsonCompressed(req, res, payload, statusCode = 200) {
+    const raw = JSON.stringify(payload);
+    const ae = String((req.headers && req.headers['accept-encoding']) || '');
+    if (raw.length >= 2048 && /\bgzip\b/i.test(ae)) {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Vary', 'Accept-Encoding');
+      zlib.gzip(raw, { level: 4 }, (err, gz) => {
+        if (err || res.headersSent) {
+          if (!res.headersSent) res.status(statusCode).send(raw);
+          return;
+        }
+        res.setHeader('Content-Encoding', 'gzip');
+        res.status(statusCode).send(gz);
+      });
+      return;
+    }
+    res.status(statusCode).json(payload);
+  }
 
   app.get('/health', async (_req, res) => {
     try {
@@ -136,7 +157,7 @@ function createApp(runtime, pool, opts = {}) {
     const args = req.body && Array.isArray(req.body.args) ? req.body.args : [];
     try {
       const result = await runtime.callRpc(fn, args);
-      res.json({ ok: true, result });
+      sendJsonCompressed(req, res, { ok: true, result }, 200);
     } catch (err) {
       const status = mapErrorStatus(err);
       res.status(status).json({
@@ -146,9 +167,14 @@ function createApp(runtime, pool, opts = {}) {
     }
   });
 
-  app.get('/', (_req, res) => {
+  app.get('/', (req, res) => {
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.send(cachedHtmlGzip);
+    }
     res.send(cachedHtml);
   });
 
