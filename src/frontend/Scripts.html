@@ -13249,8 +13249,8 @@ const CIS_REST_API_ENDPOINTS = [
   { method: 'GET', path: '/api/v1/inventory/ports', scope: 'inventory:read', desc: 'Pengecekan global seluruh port switch lintas perangkat (filter: switchId, status, role, vlanId, isLag, occupied)' },
   { method: 'GET', path: '/api/v1/inventory/switches/{switchId}/ports', scope: 'inventory:read', desc: 'Daftar port fisik, LAG/Bonding, VLAN, rate, dan metrik SNMP perangkat tertentu' },
   { method: 'GET', path: '/api/v1/inventory/vlans', scope: 'inventory:read', desc: 'Daftar VLAN policy (filter: switchId, vlanId)' },
-  { method: 'GET', path: '/api/v1/vlans', scope: 'interconnections:read', desc: 'Database VLAN Global (2-4094): ketersediaan, switch pemakai, client CIS, & daftar booking' },
-  { method: 'GET', path: '/api/v1/vlans/availability?count=5', scope: 'interconnections:read', desc: 'Cek ketersediaan 1 VLAN (?checkVlan=3061) atau cari kandidat VLAN kosong global' },
+  { method: 'GET', path: '/api/v1/vlans?domainKey=JKT', scope: 'interconnections:read', desc: 'Database VLAN per Daerah/L2 Domain (2-4094): ketersediaan, pemakai client, carrier trunk & booking' },
+  { method: 'GET', path: '/api/v1/vlans/availability?domainKey=JKT&count=5', scope: 'interconnections:read', desc: 'Cek ketersediaan VLAN per region (?checkVlan=3061&domainKey=JKT) atau multi-region (?domainKey=JKT,BDG)' },
   { method: 'POST', path: '/api/v1/vlans/bookings', scope: 'ipam:write', desc: 'Booking / reservasi VLAN global sebelum instalasi di switch (auto-aktivasi via SNMP)' },
   { method: 'POST', path: '/api/v1/vlans/sync', scope: 'ipam:write', desc: 'Tarik pembaruan daftar & keanggotaan port VLAN terbaru dari seluruh switch SNMP' },
   { method: 'GET', path: '/api/v1/inventory/snmp/status', scope: 'inventory:read', desc: 'Audit SNMP menyeluruh: switch offline, port pelanggan aktif down, optic DDM warning, CRC error & port aktif belum tertagih' },
@@ -15169,11 +15169,22 @@ const VLAN_RANGES_2_4094 = [
 
 function getVlanDbFilterPayload() {
   return {
+    domainKey: state.vlanDbDomainKey || '',
     search: document.getElementById('vlanDbSearch')?.value || '',
     status: document.getElementById('vlanDbStatusFilter')?.value || '',
     dcId: document.getElementById('vlanDbDcFilter')?.value || '',
     switchId: document.getElementById('vlanDbSwFilter')?.value || ''
   };
+}
+
+function selectVlanRegion(domainKey) {
+  state.vlanDbDomainKey = domainKey || 'ALL';
+  state.vlanDbDomainInitialized = true;
+  const dcEl = document.getElementById('vlanDbDcFilter');
+  const swEl = document.getElementById('vlanDbSwFilter');
+  if (dcEl) dcEl.value = '';
+  if (swEl) swEl.value = '';
+  loadVlanDatabaseView();
 }
 
 function onVlanDbFilterChange(immediate) {
@@ -15205,8 +15216,18 @@ function setVlanDbGridRange(startNum) {
 
 async function loadVlanDatabaseView(silent) {
   try {
-    const data = await apiCall('apiGetVlanDatabaseOverview', getVlanDbFilterPayload());
+    const payload = getVlanDbFilterPayload();
+    const data = await apiCall('apiGetVlanDatabaseOverview', payload);
     state.vlanDbData = data || {};
+    // Pada kunjungan pertama, jika ada >1 daerah, otomatis pilih daerah pertama agar VLAN tiap area langsung terpisah rapi
+    if (!state.vlanDbDomainInitialized && (data.domains || []).length > 1 && (!payload.domainKey || payload.domainKey === 'ALL')) {
+      state.vlanDbDomainInitialized = true;
+      state.vlanDbDomainKey = data.domains[0].domainKey;
+      const scoped = await apiCall('apiGetVlanDatabaseOverview', getVlanDbFilterPayload());
+      state.vlanDbData = scoped || data;
+    } else {
+      state.vlanDbDomainInitialized = true;
+    }
     renderVlanDbView();
   } catch (err) {
     if (!silent) showToast(err.message, 'error');
@@ -15216,6 +15237,10 @@ async function loadVlanDatabaseView(silent) {
 function renderVlanDbView() {
   const data = state.vlanDbData || {};
   const k = data.kpis || {};
+  const activeKey = data.activeDomainKey || 'ALL';
+  const activeLabel = data.activeDomainLabel || 'Semua Daerah';
+  state.vlanDbDomainKey = activeKey;
+
   const sideBadge = document.getElementById('sidebarVlanBadge');
   if (sideBadge && k.availableCount !== undefined) {
     sideBadge.textContent = `${k.availableCount} free`;
@@ -15224,8 +15249,43 @@ function renderVlanDbView() {
   const freshEl = document.getElementById('vlanSyncFreshness');
   if (freshEl) {
     freshEl.textContent = k.lastSnmpSyncAt
-      ? `· Terakhir SNMP Switch: ${formatDateTime(k.lastSnmpSyncAt)} (${k.switchesSyncedCount || 0}/${k.totalSwitchesCount || 0} switch)`
-      : `· ${k.switchesSyncedCount || 0}/${k.totalSwitchesCount || 0} switch SNMP`;
+      ? `· Terakhir SNMP: ${formatDateTime(k.lastSnmpSyncAt)} (${k.switchesSyncedCount || 0}/${k.totalSwitchesCount || 0} switch di ${activeLabel})`
+      : `· ${k.switchesSyncedCount || 0}/${k.totalSwitchesCount || 0} switch SNMP (${activeLabel})`;
+  }
+
+  // Render Region / L2 Domain Pills Bar
+  const regBar = document.getElementById('vlanRegionBar');
+  if (regBar) {
+    const doms = data.domains || [];
+    const pills = [
+      `<button type="button" class="tab-pill !py-1 !px-3 !text-[11.5px] ${activeKey === 'ALL' ? 'active' : ''}" onclick="selectVlanRegion('ALL')">Semua Daerah (Ringkasan)</button>`
+    ];
+    doms.forEach(d => {
+      pills.push(`<button type="button" class="tab-pill !py-1 !px-3 !text-[11.5px] ${activeKey === d.domainKey ? 'active' : ''}" title="${escapeHtml((d.dcCodes || []).join(', '))}" onclick="selectVlanRegion('${escapeHtml(d.domainKey)}')">${escapeHtml(d.domainLabel)} <span class="opacity-70 text-[10px]">(${d.switchCount} SW)</span></button>`);
+    });
+    regBar.innerHTML = pills.join('');
+  }
+  const regSum = document.getElementById('vlanActiveRegionSummary');
+  if (regSum) {
+    regSum.textContent = `Scope: ${activeLabel}`;
+  }
+
+  // Hydrate Finder Region selector & multi-region checkboxes
+  const vfModeSel = document.getElementById('vfDomainMode');
+  const vfMultiChecks = document.getElementById('vfMultiDomainChecks');
+  if (vfModeSel && data.domains) {
+    const prevVal = vfModeSel.value;
+    vfModeSel.innerHTML = `<option value="__ACTIVE__">Daerah Aktif (${escapeHtml(activeLabel)})</option>` +
+      data.domains.map(d => `<option value="${escapeHtml(d.domainKey)}">Khusus ${escapeHtml(d.domainLabel)}</option>`).join('') +
+      `<option value="__MULTI__">Bebas Serentak Lintas Daerah (Metro PTP)...</option>`;
+    if (prevVal && [...vfModeSel.options].some(o => o.value === prevVal)) vfModeSel.value = prevVal;
+  }
+  if (vfMultiChecks && data.domains) {
+    vfMultiChecks.innerHTML = data.domains.map(d => `
+      <label class="inline-flex items-center gap-1.5 cursor-pointer font-semibold text-ink">
+        <input type="checkbox" class="vf-multi-dom" value="${escapeHtml(d.domainKey)}" checked>
+        <span>${escapeHtml(d.domainLabel)}</span>
+      </label>`).join('');
   }
 
   // Hydrate filter dropdowns preserving current selection
@@ -15234,14 +15294,14 @@ function renderVlanDbView() {
     const prevDc = dcSel.value;
     dcSel.innerHTML = '<option value="">Semua Data Center</option>' +
       data.filterOptions.dataCenters.map(d => `<option value="${escapeHtml(d.dcId)}">${escapeHtml(d.dcCode || d.dcName)}</option>`).join('');
-    if (prevDc) dcSel.value = prevDc;
+    if (prevDc && [...dcSel.options].some(o => o.value === prevDc)) dcSel.value = prevDc;
   }
   const swSel = document.getElementById('vlanDbSwFilter');
   if (swSel && data.filterOptions?.switches) {
     const prevSw = swSel.value;
     swSel.innerHTML = '<option value="">Semua Switch</option>' +
       data.filterOptions.switches.map(s => `<option value="${escapeHtml(s.switchId)}">${escapeHtml(s.hostname)}${s.dcCode ? ' · ' + escapeHtml(s.dcCode) : ''}</option>`).join('');
-    if (prevSw) swSel.value = prevSw;
+    if (prevSw && [...swSel.options].some(o => o.value === prevSw)) swSel.value = prevSw;
   }
 
   const kpiWrap = document.getElementById('vlanKpiStrip');
@@ -15250,8 +15310,8 @@ function renderVlanDbView() {
     const infraIdleTotal = (k.infraCount || 0) + (k.idleSwitchCount || 0) + (k.reservedCount || 0);
     const issueTotal = (k.conflictCount || 0) + (k.zombieCount || 0);
     kpiWrap.innerHTML = `
-      <div class="card p-3.5"><div class="eyebrow">Pool Global</div><div class="font-display text-[22px] font-extrabold mt-1">${k.totalPool || 4093}</div><div class="text-[10px] text-slate-400">Range VLAN 2–4094</div></div>
-      <div class="card p-3.5"><div class="eyebrow text-emerald-700">Available Global</div><div class="font-display text-[22px] font-extrabold text-emerald-700 mt-1">${k.availableCount || 0}</div><div class="text-[10px] text-slate-400">Siap langsung dipakai</div></div>
+      <div class="card p-3.5"><div class="eyebrow">Pool ${escapeHtml(activeLabel)}</div><div class="font-display text-[22px] font-extrabold mt-1">${k.totalPool || 4093}</div><div class="text-[10px] text-slate-400">Range VLAN 2–4094</div></div>
+      <div class="card p-3.5"><div class="eyebrow text-emerald-700">Available</div><div class="font-display text-[22px] font-extrabold text-emerald-700 mt-1">${k.availableCount || 0}</div><div class="text-[10px] text-slate-400">Bebas di ${escapeHtml(activeLabel)}</div></div>
       <div class="card p-3.5"><div class="eyebrow text-blue-700">Dipakai Client</div><div class="font-display text-[22px] font-extrabold text-blue-700 mt-1">${usedTotal}</div><div class="text-[10px] text-slate-400">${k.clientUsedCount || 0} tertaut · ${k.unmatchedSwitchCount || 0} switch raw</div></div>
       <div class="card p-3.5"><div class="eyebrow text-amber-700">Booking Aktif</div><div class="font-display text-[22px] font-extrabold text-amber-600 mt-1">${k.bookedCount || 0}</div><div class="text-[10px] text-slate-400">Auto-aktif saat SNMP terbaca</div></div>
       <div class="card p-3.5"><div class="eyebrow text-violet-700">Infra / Idle / Res</div><div class="font-display text-[22px] font-extrabold text-violet-700 mt-1">${infraIdleTotal}</div><div class="text-[10px] text-slate-400">${k.infraCount || 0} infra · ${k.idleSwitchCount || 0} idle · ${k.reservedCount || 0} res</div></div>
@@ -15408,7 +15468,7 @@ function renderVlanBookingsTable() {
           return `
             <tr>
               <td class="font-mono font-bold text-[11.5px]">${escapeHtml(b.bookingId)}</td>
-              <td><button type="button" class="font-mono font-extrabold text-brand hover:underline" onclick="openVlanDetailModal(${Number(b.vlanId)})">${escapeHtml(b.vlanId)}</button> <span class="badge badge-gray !text-[9px]">${escapeHtml(b.vlanMode || 'Access')}</span></td>
+              <td><button type="button" class="font-mono font-extrabold text-brand hover:underline" onclick="openVlanDetailModal(${Number(b.vlanId)})">${escapeHtml(b.vlanId)}</button> <span class="badge badge-gray !text-[9px]">${escapeHtml(b.vlanMode || 'Access')}</span>${b.domainLabel ? ` <span class="badge badge-blue !text-[9px]">${escapeHtml(b.domainLabel)}</span>` : ''}</td>
               <td>${stBadge}</td>
               <td><div class="font-semibold text-[12px]">${escapeHtml(b.customerName || '-')}</div><div class="text-[10px] text-slate-400 font-mono">${escapeHtml(b.vlanName || '')}${b.ticketNo ? ' · ' + escapeHtml(b.ticketNo) : ''}</div></td>
               <td class="text-[11px] text-slate-500">${actMeta}<div>${escapeHtml(b.notes || '—')}${b.expiresAt ? ' · Exp: ' + escapeHtml(b.expiresAt) : ''}</div></td>
@@ -15430,14 +15490,16 @@ async function checkSingleVlanInstant(forcedVid) {
     showToast('Masukkan angka VLAN valid (1–4094).', 'warning');
     return;
   }
+  const domainKey = state.vlanDbDomainKey && state.vlanDbDomainKey !== 'ALL' ? state.vlanDbDomainKey : '';
+  const domLabel = (state.vlanDbData && state.vlanDbData.activeDomainLabel) || 'Semua Daerah';
   try {
-    const det = await apiCall('apiGetVlanDetail', vid);
+    const det = await apiCall('apiGetVlanDetail', vid, { domainKey });
     if (!box) return;
     box.classList.remove('hidden');
-    if (det.isGloballyFree) {
+    if (det.isFreeInDomain || det.isGloballyFree) {
       box.className = 'rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-[11.5px] flex flex-wrap items-center justify-between gap-2';
       box.innerHTML = `
-        <div><b class="text-emerald-800 font-mono">VLAN ${vid} — TERSEDIA GLOBAL (BEBAS)</b> <span class="text-emerald-700">· Tidak dipakai switch, client, maupun booking aktif mana pun.</span></div>
+        <div><b class="text-emerald-800 font-mono">VLAN ${vid} — TERSEDIA di ${escapeHtml(domLabel)}</b> <span class="text-emerald-700">· Bebas dari client, port edge, &amp; booking di daerah ini.</span></div>
         <div class="flex gap-1.5">
           <button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="openVlanBookingModal(${vid})">Booking VLAN ${vid}</button>
           <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="useFreeVlanForConnection(${vid})">+ Pasang ke Interkoneksi</button>
@@ -15446,7 +15508,7 @@ async function checkSingleVlanInstant(forcedVid) {
       const cliTxt = (det.clients || []).map(c => c.customerName).filter(Boolean).join(', ') || det.primaryLabel || '-';
       box.className = 'rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11.5px] flex flex-wrap items-center justify-between gap-2';
       box.innerHTML = `
-        <div><b class="text-rose-800 font-mono">VLAN ${vid} — ${escapeHtml(det.statusLabel)}</b> <span class="text-rose-700">· ${escapeHtml(cliTxt)} (${(det.edgeBindings || []).length} port edge · ${det.carryUplinkCount || 0} carry uplink)</span></div>
+        <div><b class="text-rose-800 font-mono">VLAN ${vid} [${escapeHtml(domLabel)}] — ${escapeHtml(det.statusLabel)}</b> <span class="text-rose-700">· ${escapeHtml(cliTxt)} (${(det.edgeBindings || []).length} port edge · ${det.carryUplinkCount || 0} carry trunk)</span></div>
         <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px]" onclick="openVlanDetailModal(${vid})">Lihat Detail</button>`;
     }
   } catch (err) {
@@ -15454,34 +15516,55 @@ async function checkSingleVlanInstant(forcedVid) {
   }
 }
 
+function onVfDomainModeChange() {
+  const mode = document.getElementById('vfDomainMode')?.value || '__ACTIVE__';
+  const box = document.getElementById('vfMultiDomainBox');
+  if (box) box.classList.toggle('hidden', mode !== '__MULTI__');
+}
+
+function getSelectedFinderDomainOpts() {
+  const mode = document.getElementById('vfDomainMode')?.value || '__ACTIVE__';
+  if (mode === '__MULTI__') {
+    const picked = [...document.querySelectorAll('.vf-multi-dom:checked')].map(el => el.value).filter(Boolean);
+    return { domainKey: picked.join(',') || 'ALL' };
+  }
+  if (mode === '__ACTIVE__') {
+    return { domainKey: (state.vlanDbDomainKey && state.vlanDbDomainKey !== 'ALL') ? state.vlanDbDomainKey : '' };
+  }
+  return { domainKey: mode };
+}
+
 async function runVlanFinderAction() {
   const rangeStart = Number(document.getElementById('vfRangeStart')?.value || 2);
   const rangeEnd = Number(document.getElementById('vfRangeEnd')?.value || 4094);
   const count = Number(document.getElementById('vfCount')?.value || 5);
   const contiguous = !!document.getElementById('vfContiguous')?.checked;
+  const domOpts = getSelectedFinderDomainOpts();
   const wrap = document.getElementById('vlanFinderResults');
 
   setBtnLoading('btnRunVlanFinder', true, 'Mencari...');
   try {
-    const res = await apiCall('apiFindAvailableVlans', { rangeStart, rangeEnd, count, contiguous });
+    const res = await apiCall('apiFindAvailableVlans', Object.assign({ rangeStart, rangeEnd, count, contiguous }, domOpts));
     if (!wrap) return;
     wrap.classList.remove('hidden');
+    const domParamAttr = escapeHtml(domOpts.domainKey || 'ALL');
+    const scopeTxt = escapeHtml(res.domainLabel || 'Daerah Terpilih');
     if (contiguous && (res.blocks || []).length) {
       wrap.innerHTML = `
-        <div class="text-[11.5px] font-bold text-emerald-800">Ditemukan ${res.blocks.length} blok VLAN berurutan (${count} VLAN/blok) yang bebas global:</div>
+        <div class="text-[11.5px] font-bold text-emerald-800">Ditemukan ${res.blocks.length} blok VLAN berurutan (${count} VLAN/blok) yang bebas di <u>${scopeTxt}</u>:</div>
         <div class="flex flex-wrap gap-2">
           ${res.blocks.map(b => `
             <div class="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 flex items-center gap-2.5 text-[11.5px]">
               <span class="font-mono font-extrabold text-emerald-900">VLAN ${escapeHtml(b.spec)}</span>
-              <button type="button" class="btn-primary !py-0.5 !px-2 !text-[10.5px] permission-conn-manage" onclick="openVlanBookingModal('${escapeHtml(b.spec)}')">Booking Blok</button>
+              <button type="button" class="btn-primary !py-0.5 !px-2 !text-[10.5px] permission-conn-manage" onclick="openVlanBookingModal('${escapeHtml(b.spec)}', '${domParamAttr}')">Booking Blok</button>
             </div>`).join('')}
         </div>`;
     } else if ((res.candidates || []).length) {
       const topSpec = res.candidates.slice(0, count).join(',');
       wrap.innerHTML = `
         <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="text-[11.5px] font-bold text-emerald-800">Kandidat VLAN Bebas Global pada rentang ${res.rangeStart}–${res.rangeEnd} (${res.globalAvailableCount} total available):</div>
-          ${count > 1 ? `<button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="openVlanBookingModal('${escapeHtml(topSpec)}')">Booking ${count} Teratas sekaligus</button>` : ''}
+          <div class="text-[11.5px] font-bold text-emerald-800">Kandidat VLAN Kosong di <u>${scopeTxt}</u> (${res.availableCountInDomain || res.globalAvailableCount} total available):</div>
+          ${count > 1 ? `<button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px] permission-conn-manage" onclick="openVlanBookingModal('${escapeHtml(topSpec)}', '${domParamAttr}')">Booking ${count} Teratas sekaligus</button>` : ''}
         </div>
         <div class="flex flex-wrap gap-1.5">
           ${res.candidates.map(v => `
@@ -15489,7 +15572,7 @@ async function runVlanFinderAction() {
           `).join('')}
         </div>`;
     } else {
-      wrap.innerHTML = `<div class="text-[12px] text-rose-700 font-semibold">Tidak ditemukan VLAN kosong sesuai kriteria di rentang ${rangeStart}–${rangeEnd}.</div>`;
+      wrap.innerHTML = `<div class="text-[12px] text-rose-700 font-semibold">Tidak ditemukan VLAN kosong di ${scopeTxt} pada rentang ${rangeStart}–${rangeEnd}.</div>`;
     }
   } catch (err) {
     showToast(err.message, 'error');
@@ -15505,17 +15588,33 @@ async function openVlanDetailModal(vlanId) {
   const footEl = document.getElementById('vlanDetFooter');
   if (!bodyEl) return;
 
+  const domainKey = state.vlanDbDomainKey && state.vlanDbDomainKey !== 'ALL' ? state.vlanDbDomainKey : '';
   titleEl.textContent = `VLAN ${vlanId}`;
-  subEl.textContent = 'Memeriksa status global pada seluruh switch...';
+  subEl.textContent = 'Memeriksa status L2 Domain pada switch...';
   bodyEl.innerHTML = '<div class="skeleton h-20"></div>';
   footEl.innerHTML = '<button type="button" class="btn-secondary" onclick="closeModal(\'vlanDetailModal\')">Tutup</button>';
   openModal('vlanDetailModal');
 
   try {
-    const det = await apiCall('apiGetVlanDetail', Number(vlanId));
-    subEl.innerHTML = `<span class="badge ${escapeHtml(det.badgeClass || 'badge-gray')}">${escapeHtml(det.statusLabel)}</span> &middot; <span>${escapeHtml(det.primaryLabel || '')}</span>`;
+    const det = await apiCall('apiGetVlanDetail', Number(vlanId), { domainKey });
+    subEl.innerHTML = `<span class="badge ${escapeHtml(det.badgeClass || 'badge-gray')}">${escapeHtml(det.statusLabel)}</span> &middot; <span class="font-semibold text-slate-600">${escapeHtml(det.domainLabel || 'Semua Daerah')}</span> &middot; <span>${escapeHtml(det.primaryLabel || '')}</span>`;
 
     const sections = [];
+    if ((det.perDomainSummary || []).length) {
+      sections.push(`
+        <div>
+          <div class="eyebrow mb-1.5">Perbandingan Pemakaian Lintas Daerah</div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+            ${det.perDomainSummary.map(ds => {
+              const isFreeDom = ds.status === 'AVAILABLE';
+              return `<div class="rounded-lg border ${isFreeDom ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'} px-3 py-1.5 flex items-center justify-between gap-2">
+                <span class="font-bold text-ink">${escapeHtml(ds.domainLabel)}</span>
+                <span class="truncate max-w-[190px] ${isFreeDom ? 'text-emerald-700 font-semibold' : 'text-slate-600'}">${escapeHtml(isFreeDom ? 'Bebas' : (ds.label || ds.status))}</span>
+              </div>`;
+            }).join('')}
+          </div>
+        </div>`);
+    }
     if (det.conflictReason) {
       sections.push(`<div class="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-[11.5px] text-rose-800 font-semibold">${escapeHtml(det.conflictReason)}</div>`);
     }
@@ -15594,8 +15693,8 @@ async function openVlanDetailModal(vlanId) {
     bodyEl.innerHTML = sections.join('');
     footEl.innerHTML = `
       <div class="flex flex-wrap gap-2">
-        ${det.isGloballyFree ? `<button type="button" class="btn-primary permission-conn-manage" onclick="closeModal('vlanDetailModal');openVlanBookingModal(${det.vlanId})">Booking VLAN ${det.vlanId}</button>` : ''}
-        ${det.isGloballyFree ? `<button type="button" class="btn-secondary permission-conn-manage" onclick="closeModal('vlanDetailModal');useFreeVlanForConnection(${det.vlanId})">+ Pasang ke Interkoneksi</button>` : ''}
+        ${(det.isFreeInDomain || det.isGloballyFree) ? `<button type="button" class="btn-primary permission-conn-manage" onclick="closeModal('vlanDetailModal');openVlanBookingModal(${det.vlanId}, '${escapeHtml(det.domainKey || 'ALL')}')">Booking VLAN ${det.vlanId}</button>` : ''}
+        ${(det.isFreeInDomain || det.isGloballyFree) ? `<button type="button" class="btn-secondary permission-conn-manage" onclick="closeModal('vlanDetailModal');useFreeVlanForConnection(${det.vlanId})">+ Pasang ke Interkoneksi</button>` : ''}
       </div>
       <button type="button" class="btn-secondary" onclick="closeModal('vlanDetailModal')">Tutup</button>`;
     applyRoleVisibility();
@@ -15604,7 +15703,7 @@ async function openVlanDetailModal(vlanId) {
   }
 }
 
-async function openVlanBookingModal(presetSpec) {
+async function openVlanBookingModal(presetSpec, presetDomainKey) {
   await preloadLookups();
   document.getElementById('vlanBookingForm')?.reset();
   document.getElementById('vbBookingId').value = '';
@@ -15618,13 +15717,34 @@ async function openVlanBookingModal(presetSpec) {
     custSel.innerHTML = '<option value="">— Pilih Pelanggan CIS / Input Manual di Bawah —</option>' +
       (opts || []).map(c => `<option value="${escapeHtml(c.CUSTOMER_ID)}">${escapeHtml(c.COMPANY_NAME || c.CUSTOMER_NAME)} (${escapeHtml(c.CUSTOMER_ID)})</option>`).join('');
   }
+  const domSel = document.getElementById('vbDomainKey');
+  const doms = (state.vlanDbData && state.vlanDbData.domains) || [];
+  if (domSel) {
+    const targetDk = presetDomainKey || (state.vlanDbDomainKey && state.vlanDbDomainKey !== 'ALL' ? state.vlanDbDomainKey : 'ALL');
+    domSel.innerHTML = '<option value="ALL">Lintas Semua Daerah (Metro Global)</option>' +
+      doms.map(d => `<option value="${escapeHtml(d.domainKey)}">${escapeHtml(d.domainLabel)}</option>`).join('');
+    if (targetDk && targetDk.includes(',')) {
+      domSel.innerHTML += `<option value="${escapeHtml(targetDk)}">Metro: ${escapeHtml(targetDk)}</option>`;
+    }
+    if ([...domSel.options].some(o => o.value === targetDk)) domSel.value = targetDk;
+  }
   const swSel = document.getElementById('vbTargetSwitchId');
   if (swSel) {
-    const sws = (state.masterBundle && state.masterBundle.switches) || [];
+    const sws = (state.vlanDbData && state.vlanDbData.filterOptions && state.vlanDbData.filterOptions.switches) ||
+      ((state.masterBundle && state.masterBundle.switches) || []).map(s => ({ switchId: s.SWITCH_ID, hostname: s.HOSTNAME, domainKey: '' }));
     swSel.innerHTML = '<option value="">Semua / Belum Ditentukan</option>' +
-      sws.map(s => `<option value="${escapeHtml(s.SWITCH_ID)}">${escapeHtml(s.HOSTNAME)}</option>`).join('');
+      sws.map(s => `<option value="${escapeHtml(s.switchId || s.SWITCH_ID)}" data-domain="${escapeHtml(s.domainKey || '')}">${escapeHtml(s.hostname || s.HOSTNAME)}</option>`).join('');
   }
   openModal('vlanBookingModal');
+}
+
+function onVbTargetSwitchChange() {
+  const swSel = document.getElementById('vbTargetSwitchId');
+  const domSel = document.getElementById('vbDomainKey');
+  if (!swSel || !domSel) return;
+  const opt = swSel.options[swSel.selectedIndex];
+  const dom = opt?.getAttribute('data-domain');
+  if (dom && [...domSel.options].some(o => o.value === dom)) domSel.value = dom;
 }
 
 function onVbCustomerSelectChange() {
@@ -15641,10 +15761,12 @@ function onVbCustomerSelectChange() {
 
 async function autoPickFreeVlanIntoBookingModal() {
   try {
-    const res = await apiCall('apiFindAvailableVlans', { count: 1 });
+    const domKey = document.getElementById('vbDomainKey')?.value || '';
+    const swId = document.getElementById('vbTargetSwitchId')?.value || '';
+    const res = await apiCall('apiFindAvailableVlans', { count: 1, domainKey: domKey !== 'ALL' ? domKey : '', switchId: swId });
     if (res && res.candidates && res.candidates.length) {
       document.getElementById('vbVlanSpec').value = String(res.candidates[0]);
-      showToast(`VLAN kosong global ${res.candidates[0]} dipilih.`);
+      showToast(`VLAN kosong (${res.domainLabel || 'Daerah'}) ${res.candidates[0]} dipilih.`);
     } else {
       showToast('Tidak ditemukan VLAN kosong.', 'warning');
     }
@@ -15657,8 +15779,10 @@ async function submitVlanBooking(e) {
   if (e) e.preventDefault();
   setBtnLoading('btnSaveVlanBooking', true, 'Menyimpan...');
   try {
+    const domVal = document.getElementById('vbDomainKey')?.value || '';
     const payload = {
       bookingId: document.getElementById('vbBookingId')?.value || '',
+      domainKey: domVal,
       vlanSpec: document.getElementById('vbVlanSpec')?.value || '',
       vlanMode: document.getElementById('vbVlanMode')?.value || 'Access',
       customerId: document.getElementById('vbCustomerId')?.value || '',
@@ -15677,6 +15801,53 @@ async function submitVlanBooking(e) {
     showToast(err.message, 'error');
   } finally {
     setBtnLoading('btnSaveVlanBooking', false, 'Simpan Booking VLAN');
+  }
+}
+
+function openVlanDomainMappingModal() {
+  const wrap = document.getElementById('vlanDomainMappingList');
+  const maps = (state.vlanDbData && state.vlanDbData.dcMappings) || [];
+  if (!wrap) return;
+  if (!maps.length) {
+    wrap.innerHTML = '<div class="empty-state">Belum ada Data Center terdaftar.</div>';
+  } else {
+    wrap.innerHTML = maps.map(m => `
+      <div class="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center rounded-xl border border-slate-200 px-3.5 py-2.5" data-dc-id="${escapeHtml(m.dcId)}">
+        <div class="sm:col-span-5">
+          <div class="font-bold text-[12px] text-ink">${escapeHtml(m.dcCode)} · ${escapeHtml(m.dcName)}</div>
+          <div class="text-[10px] text-slate-400 truncate">${escapeHtml(m.location || 'Lokasi belum diisi')} ${m.isManualOverride ? '<span class="text-brand font-semibold">(Custom)</span>' : '(Auto)'}</div>
+        </div>
+        <div class="sm:col-span-3">
+          <input type="text" class="field !py-1 !text-[11.5px] font-mono vdm-key" value="${escapeHtml(m.isManualOverride ? m.domainKey : '')}" placeholder="Auto (${escapeHtml(m.domainKey)})">
+        </div>
+        <div class="sm:col-span-4">
+          <input type="text" class="field !py-1 !text-[11.5px] vdm-label" value="${escapeHtml(m.isManualOverride ? m.domainLabel : '')}" placeholder="Auto (${escapeHtml(m.domainLabel)})">
+        </div>
+      </div>`).join('');
+  }
+  openModal('vlanDomainMappingModal');
+}
+
+async function submitVlanDomainMapping(e) {
+  if (e) e.preventDefault();
+  setBtnLoading('btnSaveVlanDomainMap', true, 'Menyimpan...');
+  try {
+    const rows = [...document.querySelectorAll('#vlanDomainMappingList [data-dc-id]')];
+    const mappings = rows.map(row => ({
+      dcId: row.getAttribute('data-dc-id'),
+      domainKey: row.querySelector('.vdm-key')?.value || 'AUTO',
+      domainLabel: row.querySelector('.vdm-label')?.value || ''
+    }));
+    const res = await apiCall('apiSaveVlanDomainMapping', { mappings });
+    closeModal('vlanDomainMappingModal');
+    state.vlanDbDomainKey = '';
+    state.vlanDbDomainInitialized = false;
+    showToast(res.message || 'Mapping Daerah tersimpan.');
+    await loadVlanDatabaseView(true);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnSaveVlanDomainMap', false, 'Simpan Mapping Daerah');
   }
 }
 
@@ -15780,9 +15951,11 @@ async function useFreeVlanForConnection(vlanId) {
 
 async function pickFreeVlanIntoConnectionModal() {
   try {
-    const res = await apiCall('apiFindAvailableVlans', { count: 1 });
+    const dcId = document.getElementById('cDataCenter')?.value || '';
+    const switchId = document.getElementById('cSwitch')?.value || '';
+    const res = await apiCall('apiFindAvailableVlans', { count: 1, dcId, switchId });
     if (!res || !res.candidates || !res.candidates.length) {
-      showToast('Tidak ada VLAN kosong global tersedia.', 'warning');
+      showToast('Tidak ada VLAN kosong tersedia untuk area ini.', 'warning');
       return;
     }
     const vid = String(res.candidates[0]);
@@ -15800,7 +15973,7 @@ async function pickFreeVlanIntoConnectionModal() {
       document.getElementById('cVlanId').value = vid;
     }
     updateModalConnSummary();
-    showToast(`VLAN kosong global ${vid} dimasukkan ke form.`);
+    showToast(`VLAN kosong (${res.domainLabel || 'Area'}) ${vid} dimasukkan ke form.`);
   } catch (err) {
     showToast(err.message, 'error');
   }

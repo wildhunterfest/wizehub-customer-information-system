@@ -372,7 +372,7 @@ function addInterconnectionInternal_(auth, data, allowIncompleteDraft) {
     throw new Error(evalRes.issues.map(function(i) { return i.message; }).join(" | "));
   }
   if (typeof getBookingConflictForVlanList_ === "function") {
-    var bConflicts = getBookingConflictForVlanList_(evalRes.expandedVlans, customer);
+    var bConflicts = getBookingConflictForVlanList_(evalRes.expandedVlans, customer, conn.DATA_CENTER_ID, conn.SWITCH_ID, maps);
     if (bConflicts.length > 0) {
       throw new Error("VLAN " + bConflicts[0].vlanId + " sedang dibooking untuk " + bConflicts[0].customerName + " (" + bConflicts[0].bookingId + "). Lepaskan booking terlebih dahulu.");
     }
@@ -461,7 +461,7 @@ function updateInterconnectionInternal_(auth, connectionId, data, allowIncomplet
     throw new Error(evalRes.issues.map(function(i) { return i.message; }).join(" | "));
   }
   if (typeof getBookingConflictForVlanList_ === "function") {
-    var bConflictsUpd = getBookingConflictForVlanList_(evalRes.expandedVlans, customer);
+    var bConflictsUpd = getBookingConflictForVlanList_(evalRes.expandedVlans, customer, conn.DATA_CENTER_ID, conn.SWITCH_ID, maps);
     if (bConflictsUpd.length > 0) {
       throw new Error("VLAN " + bConflictsUpd[0].vlanId + " sedang dibooking untuk " + bConflictsUpd[0].customerName + " (" + bConflictsUpd[0].bookingId + "). Lepaskan booking terlebih dahulu.");
     }

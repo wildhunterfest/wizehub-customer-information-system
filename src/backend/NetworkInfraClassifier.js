@@ -147,7 +147,7 @@ function classifyNetworkPortDescription_(rawNameOrDesc, opts) {
   }
 
   // 1. CLI_ARTIFACT — kata kunci perintah CLI / placeholder port kosong yang tidak boleh jadi pelanggan
-  var cliExactRe = /^(?:EXIT|END|QUIT|RETURN|SHUTDOWN|NO[\s_-]+SHUTDOWN|DISABLE|ENABLE|DESCRIPTION|INTERFACE|SWITCHPORT|VLAN|LACP|CHANNEL[\s_-]+GROUP|MTU|SPEED|DUPLEX|UNKNOWN|UNUSED|FREE|SPARE|RESERVED|IDLE|EMPTY|NONE|NULL|N\/A|NA|LOOPBACK|LO\d*|DUMMY|TEST|TESTING|TEMP|TEMPORARY|-+|_+|\.+)$/i;
+  var cliExactRe = /^(?:EXIT|END|QUIT|RETURN|SHUTDOWN|NO[\s_-]+SHUTDOWN|NO[\s_-]+ROUTER|NO[\s_-]+CUST|DISABLE|ENABLE|DESCRIPTION|INTERFACE|SWITCHPORT|VLAN|LACP|CHANNEL[\s_-]+GROUP|MTU|SPEED|DUPLEX|UNKNOWN|UNUSED|UNCONFIGURED|FREE|SPARE|RESERVED|IDLE|EMPTY|NONE|NULL|N\/A|NA|LOOPBACK|LO\d*|DUMMY|TEST|TESTING|TEMP|TEMPORARY|-+|_+|\.+)$/i;
   if (cliExactRe.test(text) || /^CLIENT\s+SW[-_\s]/i.test(text)) {
     return makeResult("CLI_ARTIFACT", "Token perintah CLI / placeholder port kosong ('" + text + "'), bukan pelanggan.", "HIGH", true);
   }
@@ -184,13 +184,15 @@ function classifyNetworkPortDescription_(rawNameOrDesc, opts) {
     }
   }
 
-  // 5. UPSTREAM_TRANSIT — IP Transit, Upstream, Tier-1 global carriers
-  if (/(?:^|[\s_\-\/])(?:IP[\s_-]+TRANSIT|IPT|TRANSIT|UPSTREAM|TIER[\s_-]?1|BGP[\s_-]+TRANSIT|GLOBAL[\s_-]+TRANSIT|INTL[\s_-]+TRANSIT|NTT|TELIA|ARELION|COGENT|HURRICANE|HE\.NET|PCCW|LUMEN|LEVEL3|GTT|TELIN|SINGTEL|TATA[\s_-]+COMM|ZAYO)(?:$|[\s_\-\/])/i.test(text)) {
-    return makeResult("UPSTREAM_TRANSIT", "Teridentifikasi sebagai jalur Upstream / IP Transit.", "HIGH", true);
+  // 5. UPSTREAM_TRANSIT — IP Transit, Upstream, Tier-1 global carriers, sesi BGP inter-AS
+  if (/(?:^|[\s_\-\/])(?:IP[\s_-]+TRANSIT|IPT|TRANSIT|UPSTREAM|TIER[\s_-]?1|BGP[\s_-]+TRANSIT|GLOBAL[\s_-]+TRANSIT|INTL[\s_-]+TRANSIT|NTT|TELIA|ARELION|COGENT|HURRICANE|HE\.NET|PCCW|LUMEN|LEVEL3|GTT|TELIN|SINGTEL|TATA[\s_-]+COMM|ZAYO)(?:$|[\s_\-\/])/i.test(text) ||
+      ((opts.isFromSwitch || !opts.hasCommercialErpIdentity) && /^BGP[-_\s]+[A-Z0-9]{2,}/i.test(text))) {
+    return makeResult("UPSTREAM_TRANSIT", "Teridentifikasi sebagai jalur Upstream / IP Transit / BGP Peering.", "HIGH", true);
   }
 
-  // 6. UPLINK_DOWNLINK_BACKBONE — Uplink, Downlink, Backbone, Core, Dist, Interlink, Router/Switch, Port Interface
-  var hasStrongBackboneToken = /(?:^|[\s_\-\/])(?:UPLINK|DOWNLINK|BACKBONE|SWCORE|DISTRIBUTION|RO[\s_-]+DIST|INTERLINK|INTER[\s_-]?(?:SWITCH|DC|POP)|POP[\s_-]?TO[\s_-]?POP|DC[\s_-]?TO[\s_-]?DC|TRUNK[\s_-]+TO|LINK[\s_-]+TO|BONDING|PORT[\s_-]?CHANNEL|ETH[\s_-]?TRUNK|BAGG|LAG[\s_-]*\d+|P2P[\s_-]+BACKBONE|METRO[\s_-]+BACKBONE)(?:$|[\s_\-\/\d])/i.test(text);
+  // 6. UPLINK_DOWNLINK_BACKBONE — Uplink, Downlink, Backbone, Core, Dist, Interlink, Transport Metro/Telkom/Cyber/IDC
+  var hasStrongBackboneToken = /(?:^|[\s_\-\/])(?:UPLINK|DOWNLINK|BACKBONE|SWCORE|DISTRIBUTION|RO[\s_-]+DIST|INTERLINK|INTER[\s_-]?(?:SWITCH|DC|POP)|POP[\s_-]?TO[\s_-]?POP|DC[\s_-]?TO[\s_-]?DC|TRUNK[\s_-]+TO|LINK[\s_-]+TO|BONDING|PORT[\s_-]?CHANNEL|ETH[\s_-]?TRUNK|BAGG|LAG[\s_-]*\d+|P2P[\s_-]+BACKBONE|METRO[\s_-]+BACKBONE|METRO[-_\s]*E|DARK[-_\s]*FIBER)(?:$|[\s_\-\/\d])/i.test(text) ||
+    ((opts.isFromSwitch || !opts.hasCommercialErpIdentity) && /(?:TELKOM[-_\s]+(?:CNDC|METRO)|CYBER[-_\s]+TO[\s_-]|TO[-_\s]+(?:CYBER|METRO|CNDC)|IDC\s*<>)/i.test(text));
   var hasCoreNetCtx = !isBusinessFalsePositive &&
     /(?:^|[\s_\-\/])CORE(?:$|[\s_\-\/\d])/i.test(text) &&
     (opts.isFromSwitch || /(?:SW|RTR|ROUTER|SWITCH|UPLINK|DOWNLINK|10G|40G|100G|TO[\s_-]|BB[\s_-]|DC|POP|\d{2})/i.test(text) || !opts.hasCommercialErpIdentity);

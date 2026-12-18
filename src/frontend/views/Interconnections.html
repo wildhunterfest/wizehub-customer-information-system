@@ -195,10 +195,13 @@
   <div id="connPanel-vlans" class="hidden space-y-4">
     <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="font-display font-bold text-[14.5px] text-ink">Database VLAN Global (Range 2–4094 · Lintas Semua Switch)</div>
-        <div class="text-[11px] text-slate-500 mt-0.5">Cek ketersediaan VLAN kosong secara global, telusuri pemakai client dari SNMP switch, cari VLAN kosong, &amp; booking VLAN dengan auto-aktivasi real-time. <span id="vlanSyncFreshness" class="font-mono text-slate-400"></span></div>
+        <div class="font-display font-bold text-[14.5px] text-ink">Database VLAN per Daerah / L2 Domain (Range 2–4094)</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Dipisah per area L2 (Jakarta, Bandung, Tasikmalaya, dll.), mengecualikan port <b>VLAN ALL</b> &amp; transport trunk. <span id="vlanSyncFreshness" class="font-mono text-slate-400"></span></div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <button type="button" class="btn-secondary !py-1.5 !text-[11.5px] permission-conn-manage" onclick="openVlanDomainMappingModal()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="sliders"></span><span>Atur Daerah DC</span>
+        </button>
         <button type="button" id="btnVlanSyncSnmp" class="btn-secondary !py-1.5 !text-[11.5px] permission-conn-manage" onclick="syncAllSwitchVlansNow()">
           <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Sync VLAN dari Switch SNMP</span>
         </button>
@@ -206,6 +209,15 @@
           <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Booking VLAN</span>
         </button>
       </div>
+    </div>
+
+    <!-- REGION / L2 DOMAIN PILLS BAR -->
+    <div class="card px-4 py-2.5 flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center gap-2">
+        <span class="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">Daerah / L2 Domain:</span>
+        <div id="vlanRegionBar" class="flex flex-wrap items-center gap-1.5"></div>
+      </div>
+      <span id="vlanActiveRegionSummary" class="text-[11px] font-semibold text-slate-500"></span>
     </div>
 
     <div id="vlanKpiStrip" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"></div>
@@ -298,31 +310,40 @@
     <div id="vlanSubPanel-finder" class="hidden space-y-4">
       <div class="card p-5 space-y-4">
         <div>
-          <div class="font-display font-bold text-[14px] text-ink">Pencari VLAN Kosong Global (Otomatis Anti-Bentrok)</div>
-          <div class="text-[11px] text-slate-500 mt-0.5">Mencari kandidat VLAN bebas di seluruh switch (2–4094), mengecualikan VLAN terpakai switch, Reserved, &amp; Booking aktif.</div>
+          <div class="font-display font-bold text-[14px] text-ink">Pencari VLAN Kosong per Daerah atau Lintas Metro (Otomatis Anti-Bentrok)</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">Mencari kandidat VLAN bebas di area yang dipilih (atau bebas serentak antar-daerah untuk layanan Metro L2 Jakarta &harr; Bandung), mengecualikan port VLAN ALL &amp; trunk transport.</div>
         </div>
-        <div class="grid grid-cols-2 sm:grid-cols-5 gap-3 items-end">
-          <div>
+        <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+          <div class="md:col-span-4">
+            <label class="field-label">Cakupan Daerah / L2 Domain</label>
+            <select id="vfDomainMode" class="field" onchange="onVfDomainModeChange()">
+              <option value="__ACTIVE__">Sesuai Daerah Aktif Saat Ini</option>
+              <option value="__MULTI__">Bebas Serentak Lintas Daerah (Metro PTP)...</option>
+            </select>
+          </div>
+          <div class="md:col-span-2">
             <label class="field-label">Dari VLAN</label>
             <input id="vfRangeStart" type="number" min="2" max="4094" value="2" class="field font-mono">
           </div>
-          <div>
+          <div class="md:col-span-2">
             <label class="field-label">Sampai VLAN</label>
             <input id="vfRangeEnd" type="number" min="2" max="4094" value="4094" class="field font-mono">
           </div>
-          <div>
-            <label class="field-label">Jumlah VLAN</label>
+          <div class="md:col-span-1">
+            <label class="field-label">Jumlah</label>
             <input id="vfCount" type="number" min="1" max="30" value="5" class="field font-mono">
           </div>
-          <div class="pb-1">
-            <label class="inline-flex items-center gap-2 text-[11.5px] font-semibold text-slate-700 cursor-pointer">
+          <div class="md:col-span-3 flex items-center justify-between gap-2 pb-0.5">
+            <label class="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-slate-700 cursor-pointer">
               <input type="checkbox" id="vfContiguous">
-              <span>Harus Berurutan</span>
+              <span>Berurutan</span>
             </label>
+            <button type="button" id="btnRunVlanFinder" class="btn-primary" onclick="runVlanFinderAction()">Cari VLAN Kosong</button>
           </div>
-          <div>
-            <button type="button" id="btnRunVlanFinder" class="btn-primary w-full" onclick="runVlanFinderAction()">Cari VLAN Kosong</button>
-          </div>
+        </div>
+        <div id="vfMultiDomainBox" class="hidden rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-1.5">
+          <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">Pilih Daerah yang Wajib Kosong Serentak:</div>
+          <div id="vfMultiDomainChecks" class="flex flex-wrap gap-3 text-[11.5px]"></div>
         </div>
         <div id="vlanFinderResults" class="hidden pt-2 border-t border-slate-100 space-y-2.5"></div>
       </div>
@@ -547,8 +568,14 @@
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <div>
+            <label class="field-label">Daerah / Region L2 Domain</label>
+            <select id="vbDomainKey" class="field">
+              <option value="ALL">Lintas Daerah (Semua / Metro)</option>
+            </select>
+          </div>
+          <div>
             <label class="field-label">Target Switch (Opsional)</label>
-            <select id="vbTargetSwitchId" class="field">
+            <select id="vbTargetSwitchId" class="field" onchange="onVbTargetSwitchChange()">
               <option value="">Semua / Belum Ditentukan</option>
             </select>
           </div>
@@ -556,10 +583,10 @@
             <label class="field-label">No. Tiket / WO</label>
             <input id="vbTicketNo" class="field" placeholder="WO-2026-...">
           </div>
-          <div>
-            <label class="field-label">Batas Kadaluarsa Booking</label>
-            <input id="vbExpiresAt" type="date" class="field">
-          </div>
+        </div>
+        <div>
+          <label class="field-label">Batas Kadaluarsa Booking</label>
+          <input id="vbExpiresAt" type="date" class="field">
         </div>
         <div>
           <label class="field-label">Catatan Teknisi / Request Client</label>
@@ -618,6 +645,27 @@
           <button type="button" class="btn-secondary" onclick="closeModal('vlanLinkClientModal')">Batal</button>
           <button id="btnSaveVlanLink" type="submit" class="btn-primary">Tautkan ke Pelanggan</button>
         </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL: ATUR MAPPING DAERAH / L2 DOMAIN PER DATA CENTER -->
+<div id="vlanDomainMappingModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeModal('vlanDomainMappingModal')">
+  <div class="modal-panel !max-w-2xl">
+    <div class="modal-header flex items-start justify-between gap-4">
+      <div>
+        <div class="eyebrow mb-1">Regional L2 Domain Partitioning</div>
+        <h2 class="font-display font-extrabold text-[17px]">Mapping Daerah / L2 Domain per Data Center</h2>
+        <p class="text-[10.5px] text-slate-400 mt-0.5">Data Center yang berada dalam satu Region Domain (mis. Jakarta: IDC + Cyber) berbagi validasi keunikan VLAN. DC antar-region tidak saling konflik.</p>
+      </div>
+      <button type="button" class="btn-ghost text-lg" onclick="closeModal('vlanDomainMappingModal')">×</button>
+    </div>
+    <form id="vlanDomainMappingForm" onsubmit="submitVlanDomainMapping(event)">
+      <div id="vlanDomainMappingList" class="p-5 sm:p-6 space-y-2.5 max-h-[60vh] overflow-y-auto"></div>
+      <div class="modal-footer flex justify-end gap-2">
+        <button type="button" class="btn-secondary" onclick="closeModal('vlanDomainMappingModal')">Batal</button>
+        <button id="btnSaveVlanDomainMap" type="submit" class="btn-primary">Simpan Mapping Daerah</button>
       </div>
     </form>
   </div>
