@@ -1064,7 +1064,16 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       if (vlanHint && (!desiredNote || desiredNote.toLowerCase().indexOf("vlan") === -1)) {
         desiredNote = desiredNote ? (desiredNote + " · " + vlanHint) : vlanHint;
       }
-      if (desiredNote && (!curNotes || curNotes.indexOf("[SNMP]") === 0 || curNotes === aliasText || isSnmpEmptyPlaceholderNote_(curNotes))) {
+      var hasLiveAlias = !isSnmpEmptyPlaceholderNote_(aliasText);
+      var prevSnmpAlias = clean_(prevPortMetrics[clean_(matched.PORT_ID)] && prevPortMetrics[clean_(matched.PORT_ID)].ifAlias);
+      var curNotesStartsWithPrevAlias = !!(prevSnmpAlias && curNotes && curNotes.toLowerCase().indexOf(prevSnmpAlias.toLowerCase()) === 0);
+      if (hasLiveAlias || curNotesStartsWithPrevAlias) {
+        // Deskripsi ifAlias live dari switch SNMP selalu menjadi sumber kebenaran agar setup/plug port baru langsung ter-update
+        if (curNotes !== desiredNote) {
+          matched.NOTES = desiredNote;
+          changed = true;
+        }
+      } else if (desiredNote && (!curNotes || curNotes.indexOf("[SNMP]") === 0 || isSnmpEmptyPlaceholderNote_(curNotes))) {
         if (curNotes !== desiredNote) {
           matched.NOTES = desiredNote;
           changed = true;
@@ -1138,6 +1147,45 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       } else if (payload.polledTier === "fast" && Array.isArray(prevM.macList)) {
         m.macList = prevM.macList;
       }
+      if (item.ifAlias !== undefined) {
+        m.ifAlias = isSnmpEmptyPlaceholderNote_(aliasText) ? "" : aliasText;
+      } else if (prevM.ifAlias !== undefined) {
+        m.ifAlias = prevM.ifAlias;
+      }
+      var itemPvid = clean_(item.pvid);
+      if (itemPvid && /^\d+$/.test(itemPvid)) {
+        m.pvid = itemPvid;
+      } else if (payload.polledTier === "fast" && prevM.pvid) {
+        m.pvid = prevM.pvid;
+      }
+      if (vlanModeHint) {
+        m.vlanMode = vlanModeHint;
+      } else if (payload.polledTier === "fast" && prevM.vlanMode) {
+        m.vlanMode = prevM.vlanMode;
+      }
+      var normPortVlanArr = function(arr) {
+        if (!Array.isArray(arr)) return [];
+        var seenV = {};
+        var outV = [];
+        arr.forEach(function(vv) {
+          var n = parseInt(clean_(vv), 10);
+          if (!isNaN(n) && n >= 1 && n <= 4094 && !seenV[n]) {
+            seenV[n] = true;
+            outV.push(n);
+          }
+        });
+        outV.sort(function(a, b) { return a - b; });
+        return outV;
+      };
+      var itemAllowedArr = Array.isArray(item.allowedVlans) ? normPortVlanArr(item.allowedVlans) : [];
+      var itemUntaggedArr = Array.isArray(item.untaggedVlans) ? normPortVlanArr(item.untaggedVlans) : [];
+      var itemTaggedArr = Array.isArray(item.taggedVlans) ? normPortVlanArr(item.taggedVlans) : [];
+      if (itemAllowedArr.length > 0) m.allowedVlans = itemAllowedArr;
+      else if (payload.polledTier === "fast" && Array.isArray(prevM.allowedVlans)) m.allowedVlans = prevM.allowedVlans;
+      if (itemUntaggedArr.length > 0) m.untaggedVlans = itemUntaggedArr;
+      else if (payload.polledTier === "fast" && Array.isArray(prevM.untaggedVlans)) m.untaggedVlans = prevM.untaggedVlans;
+      if (itemTaggedArr.length > 0) m.taggedVlans = itemTaggedArr;
+      else if (payload.polledTier === "fast" && Array.isArray(prevM.taggedVlans)) m.taggedVlans = prevM.taggedVlans;
       if (lldpText) m.lldpNeighbor = lldpText;
       else if (payload.polledTier === "fast" && prevM.lldpNeighbor) m.lldpNeighbor = prevM.lldpNeighbor;
       var statusChangedThisPoll = statusChanges.some(function(sc) { return clean_(sc.portId) === rPid; });
@@ -1278,7 +1326,9 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     var existingV = swVlans.find(function(x) { return clean_(x.VLAN_ID) === vid; });
     if (existingV) {
       var curVName = clean_(existingV.VLAN_NAME);
-      if (vName && (!curVName || isDefaultAutoVlanName_(vid, curVName)) && curVName !== vName && existingV._row) {
+      var shouldUpdateVName = vName && curVName !== vName && existingV._row &&
+        (!curVName || isDefaultAutoVlanName_(vid, curVName) || !isDefaultAutoVlanName_(vid, vName));
+      if (shouldUpdateVName) {
         existingV.VLAN_NAME = vName;
         writeObject_(DB.VLAN, existingV._row, existingV);
         updatedVlans++;
@@ -1351,6 +1401,13 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     sw.SNMP_TELEMETRY_JSON = JSON.stringify(nextTelemetry);
     writeObject_(DB.SWITCH, sw._row, sw);
     invalidateSheetCache_(DB.SWITCH);
+  }
+
+  // Real-time update Booking VLAN (Booked -> Activated) saat switch SNMP membaca VLAN baru aktif
+  if (typeof reconcileVlanBookingsFromSnmp_ === "function") {
+    try {
+      reconcileVlanBookingsFromSnmp_(sw, polledVlans, polledPorts, actor);
+    } catch (_vlanRecErr) {}
   }
 
   // Event Log & Notification Center alerts for SNMP recovery, switch reboot, port Down/Up, optic attenuation & CRC spikes
@@ -1895,6 +1952,7 @@ function apiPollPortLiveTraffic(sessionToken, switchId, portId) {
     switchId: swId,
     portId: pId,
     operStatus: port ? clean_(port.OPERATIONAL_STATUS) : "",
+    ifAlias: (pm && pm.ifAlias !== undefined) ? clean_(pm.ifAlias) : "",
     inBps: (pm && pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null,
     outBps: (pm && pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null,
     inErr: (pm && pm.inErr !== undefined && pm.inErr !== null) ? Number(pm.inErr) : null,

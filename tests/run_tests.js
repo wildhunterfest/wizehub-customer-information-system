@@ -5472,6 +5472,239 @@ function runTests() {
   assert.strictEqual(delRt.success, true);
   assert.strictEqual(rtBox.apiGetIpamRouters(rtTok).routers.length, 0);
 
+  // =========================================================================
+  // 35. Stale Switch Description (ifAlias) Sync Fix + Global VLAN Database (2-4094)
+  // =========================================================================
+  console.log('Stage 35: SNMP ifAlias Sync Regression & Global VLAN Database (2-4094) Verification...');
+  const vlanBox = createGasSandbox();
+  const vlanAuth = bootstrapSuperAdminForTest(vlanBox);
+  const vlanTok = vlanAuth.sessionToken;
+
+  vlanBox.apiSaveSystemSettings(vlanTok, [
+    { key: 'SNMP_TRAP_WEBHOOK_SECRET', value: 'SecretHook42!' },
+    { key: 'RESERVED_VLANS', value: '1,1002-1005' }
+  ]);
+  vlanBox.apiSaveUser(vlanTok, {
+    name: 'Staff NOC VLAN', email: 'staffvlan@company.local', password: 'StaffVlanPass123!',
+    role: 'Staff', status: 'Active'
+  });
+  vlanBox.apiSaveUser(vlanTok, {
+    name: 'Viewer VLAN', email: 'viewervlan@company.local', password: 'ViewerVlanPass123!',
+    role: 'Viewer', status: 'Active'
+  });
+  const staffVlanTok = vlanBox.apiLogin('staffvlan@company.local', 'StaffVlanPass123!').sessionToken;
+  const viewVlanTok = vlanBox.apiLogin('viewervlan@company.local', 'ViewerVlanPass123!').sessionToken;
+
+  const dcVlan = vlanBox.apiSaveDataCenter(vlanTok, { dcCode: 'DC-VLN-01', dcName: 'Jakarta POP VLAN', location: 'Jakarta', status: 'Active' });
+  const rkVlan = vlanBox.apiSaveRack(vlanTok, { dcId: dcVlan.dcId, rackName: 'RACK-VLN-01', status: 'Active' });
+  const swEdge = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: dcVlan.dcId, rackId: rkVlan.rackId, hostname: 'SW-VLN-EDGE-01', vendor: 'Huawei', model: 'CE6881-48S6CQ',
+    managementIp: '198.51.100.210', snmpCommunity: 'vln-ro', status: 'Active'
+  });
+  const swUp = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: dcVlan.dcId, rackId: rkVlan.rackId, hostname: 'SW-VLN-UP-02', vendor: 'Cisco', model: 'N9K-C93180YC-FX',
+    managementIp: '198.51.100.211', snmpCommunity: 'vln-ro', status: 'Active'
+  });
+
+  // 35a. Port description (ifAlias) change & clear regression on existing port
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swEdge.switchId, sourceIp: '198.51.100.210', community: 'vln-ro',
+    ports: [{
+      ifIndex: '5', portName: '10GE1/0/5', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+      ifAlias: 'PT-LAMA-CORP', pvid: 3061, vlanMode: 'Access', vlanSummary: 'Access 3061', allowedVlans: [3061]
+    }],
+    vlans: [{ vlanId: 3061, vlanName: 'VLAN-LAMA' }]
+  }, 'SecretHook42!');
+
+  let invPorts = vlanBox.apiGetInventoryOverview(vlanTok).ports;
+  let p5 = invPorts.find(p => p.SWITCH_ID === swEdge.switchId && p.PORT_NAME === '10GE1/0/5');
+  assert.ok(p5 && p5.NOTES.includes('PT-LAMA-CORP'), 'Initial poll must store ifAlias in port NOTES');
+  assert.strictEqual(p5.SNMP_METRICS.ifAlias, 'PT-LAMA-CORP');
+
+  // Reconfigure SAME existing port with NEW ifAlias (plug/setup new client on already-populated port)
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swEdge.switchId, sourceIp: '198.51.100.210', community: 'vln-ro',
+    ports: [{
+      ifIndex: '5', portName: '10GE1/0/5', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+      ifAlias: 'PT-BARU-MEDIA', pvid: 3062, vlanMode: 'Access', vlanSummary: 'Access 3062', allowedVlans: [3062]
+    }],
+    vlans: [{ vlanId: 3062, vlanName: 'VLAN-BARU' }]
+  }, 'SecretHook42!');
+
+  invPorts = vlanBox.apiGetInventoryOverview(vlanTok).ports;
+  p5 = invPorts.find(p => p.SWITCH_ID === swEdge.switchId && p.PORT_NAME === '10GE1/0/5');
+  assert.ok(p5.NOTES.includes('PT-BARU-MEDIA') && !p5.NOTES.includes('PT-LAMA-CORP'), 'Changed ifAlias must replace stale NOTES even on non-empty port');
+  assert.strictEqual(p5.SNMP_METRICS.ifAlias, 'PT-BARU-MEDIA');
+  const liveP5 = vlanBox.apiPollPortLiveTraffic(vlanTok, swEdge.switchId, p5.PORT_ID);
+  assert.strictEqual(liveP5.ifAlias, 'PT-BARU-MEDIA');
+
+  // Clear ifAlias when port becomes empty
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swEdge.switchId, sourceIp: '198.51.100.210', community: 'vln-ro',
+    ports: [{
+      ifIndex: '5', portName: '10GE1/0/5', ifType: 6, operStatus: 'Down', speedMbps: 10000,
+      ifAlias: '', pvid: 1, vlanMode: 'Access', vlanSummary: '', allowedVlans: []
+    }],
+    vlans: []
+  }, 'SecretHook42!');
+  invPorts = vlanBox.apiGetInventoryOverview(vlanTok).ports;
+  p5 = invPorts.find(p => p.SWITCH_ID === swEdge.switchId && p.PORT_NAME === '10GE1/0/5');
+  assert.ok(!p5.NOTES.includes('PT-BARU-MEDIA'), 'Cleared ifAlias must remove stale previous alias from NOTES');
+  assert.strictEqual(p5.SNMP_METRICS.ifAlias, '');
+
+  // 35b. Global VLAN Database (2-4094), Uplink carry trunk handling, conflict & zombie detection
+  const cVlan1 = vlanBox.apiAddCustomer(vlanTok, {
+    customerName: 'PT Pass Internet Indonesia', companyName: 'PT Pass Internet Indonesia',
+    customerType: 'Local Loop', status: 'Active', phone: '081200001111', skipConnectionCheck: true
+  });
+  const cVlan2 = vlanBox.apiAddCustomer(vlanTok, {
+    customerName: 'PT Prima Solusi Digital', companyName: 'PT Prima Solusi Digital',
+    customerType: 'Enterprise', status: 'Active', phone: '081200002222', skipConnectionCheck: true
+  });
+  const cVlanZombie = vlanBox.apiAddCustomer(vlanTok, {
+    customerName: 'PT Mantan Klien Abadi', companyName: 'PT Mantan Klien Abadi',
+    customerType: 'Enterprise', status: 'Terminated', phone: '081200003333', skipConnectionCheck: true
+  });
+
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swEdge.switchId, sourceIp: '198.51.100.210', community: 'vln-ro',
+    ports: [
+      {
+        ifIndex: '1', portName: '10GE1/0/1', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'PASS INTERNET INDONESIA', vlanMode: 'Trunk', vlanSummary: 'Trunk 499, 810-812',
+        allowedVlans: [499, 810, 811, 812], taggedVlans: [499, 810, 811, 812], macCount: 4
+      },
+      {
+        ifIndex: '2', portName: '10GE1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'MANTAN KLIEN ABADI', vlanMode: 'Access', pvid: 777, vlanSummary: 'Access 777', allowedVlans: [777], macCount: 1
+      },
+      {
+        ifIndex: '3', portName: '10GE1/0/3', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'NEW-UNMAPPED-CORP', vlanMode: 'Access', pvid: 888, vlanSummary: 'Access 888', allowedVlans: [888], macCount: 2
+      },
+      {
+        ifIndex: '4', portName: '100GE1/0/4', ifType: 6, operStatus: 'Up', speedMbps: 100000,
+        ifAlias: 'TO-SW-VLN-UP-02-UPLINK', portRole: 'Uplink', vlanMode: 'Trunk', vlanSummary: 'Trunk 2-4094', allowedVlans: []
+      },
+      {
+        ifIndex: '10', portName: '10GE1/0/10', ifType: 6, operStatus: 'Down', speedMbps: 10000,
+        ifAlias: '', vlanMode: 'Access', vlanSummary: '', allowedVlans: []
+      },
+      {
+        ifIndex: '11', portName: '10GE1/0/11', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: '', vlanMode: 'Access', vlanSummary: '', allowedVlans: []
+      }
+    ],
+    vlans: [
+      { vlanId: 499, vlanName: 'VLAN-PASS-499' },
+      { vlanId: 777, vlanName: 'VLAN-MANTAN' },
+      { vlanId: 888, vlanName: 'VLAN-UNMAPPED' }
+    ]
+  }, 'SecretHook42!');
+
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swUp.switchId, sourceIp: '198.51.100.211', community: 'vln-ro',
+    ports: [
+      {
+        ifIndex: '1', portName: 'TenGigabitEthernet1/0/1', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'PRIMA SOLUSI DIGITAL', vlanMode: 'Access', pvid: 555, vlanSummary: 'Access 555', allowedVlans: [555]
+      },
+      {
+        ifIndex: '2', portName: 'TenGigabitEthernet1/0/2', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+        ifAlias: 'PASS INTERNET INDONESIA', vlanMode: 'Access', pvid: 555, vlanSummary: 'Access 555', allowedVlans: [555]
+      }
+    ],
+    vlans: [
+      { vlanId: 555, vlanName: 'VLAN-CONFLICT-555' },
+      { vlanId: 999, vlanName: 'VLAN-IDLE-CLIENT' }
+    ]
+  }, 'SecretHook42!');
+
+  const vOv = vlanBox.apiGetVlanDatabaseOverview(vlanTok, {});
+  assert.strictEqual(vOv.kpis.totalPool, 4093);
+  assert.ok(vOv.kpis.availableCount > 4000, 'Bulk Uplink Trunk 2-4094 must NOT exhaust available pool');
+
+  const d811 = vlanBox.apiGetVlanDetail(vlanTok, 811);
+  assert.strictEqual(d811.status, 'CLIENT_USED');
+  assert.strictEqual(d811.clients[0].customerId, cVlan1.customerId);
+
+  const d555 = vlanBox.apiGetVlanDetail(vlanTok, 555);
+  assert.strictEqual(d555.status, 'CONFLICT', 'Two distinct clients using VLAN 555 on different switches must raise global CONFLICT');
+
+  const d777 = vlanBox.apiGetVlanDetail(vlanTok, 777);
+  assert.strictEqual(d777.status, 'ZOMBIE', 'Terminated customer on switch port must flag ZOMBIE VLAN');
+
+  const d888 = vlanBox.apiGetVlanDetail(vlanTok, 888);
+  assert.strictEqual(d888.status, 'UNMATCHED_SWITCH');
+
+  const d999 = vlanBox.apiGetVlanDetail(vlanTok, 999);
+  assert.strictEqual(d999.status, 'IDLE_SWITCH');
+
+  const d1002 = vlanBox.apiGetVlanDetail(vlanTok, 1002);
+  assert.strictEqual(d1002.status, 'RESERVED');
+
+  const d300 = vlanBox.apiGetVlanDetail(vlanTok, 300);
+  assert.strictEqual(d300.status, 'AVAILABLE');
+  assert.strictEqual(d300.isGloballyFree, true);
+  assert.ok(d300.carryUplinkCount >= 1, 'Bulk Uplink 2-4094 must still be recorded in carryUplinkCount');
+
+  // 35c. Global Free VLAN Finder + Booking + Interconnection Guard + Real-time Auto-Activation
+  const freeSingle = vlanBox.apiFindAvailableVlans(vlanTok, { rangeStart: 776, rangeEnd: 780, count: 3, contiguous: false });
+  assert.strictEqual(JSON.stringify(freeSingle.candidates.slice(0, 3)), JSON.stringify([776, 778, 779]));
+
+  assert.throws(() => vlanBox.apiSaveVlanBooking(vlanTok, { vlanSpec: '811', customerId: cVlan2.customerId }), /tidak tersedia/i);
+  assert.throws(() => vlanBox.apiSaveVlanBooking(vlanTok, { vlanSpec: '1002', customerId: cVlan2.customerId }), /tidak tersedia/i);
+  assert.throws(() => vlanBox.apiSaveVlanBooking(viewVlanTok, { vlanSpec: '2500', customerId: cVlan2.customerId }), /Akses ditolak|Forbidden|izin/i);
+
+  const bkRes = vlanBox.apiSaveVlanBooking(staffVlanTok, {
+    vlanSpec: '2500',
+    customerId: cVlan2.customerId,
+    targetSwitchId: swEdge.switchId,
+    vlanMode: 'Access',
+    ticketNo: 'WO-VLAN-2500',
+    notes: 'Request custom client'
+  });
+  assert.strictEqual(bkRes.success, true);
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 2500).status, 'BOOKED');
+  assert.throws(() => vlanBox.apiSaveVlanBooking(vlanTok, { vlanSpec: '2500', customerId: cVlan1.customerId }), /tidak tersedia/i);
+
+  // Connecting ANOTHER customer with booked VLAN 2500 must be blocked
+  const p11Edge = vlanBox.apiGetPortsBySwitch(vlanTok, swEdge.switchId, true).find(p => p.PORT_NAME === '10GE1/0/11');
+  assert.throws(() => vlanBox.apiAddInterconnection(vlanTok, {
+    customerId: cVlan1.customerId,
+    dataCenterId: dcVlan.dcId,
+    rackId: rkVlan.rackId,
+    switchId: swEdge.switchId,
+    portId: p11Edge.PORT_ID,
+    vlanMode: 'Access',
+    vlanId: '2500'
+  }), /sedang dibooking|Booked/i);
+
+  // Switch SNMP detects newly plugged client port carrying VLAN 2500 -> Booking auto-flips Booked -> Activated!
+  const pollActivate = vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swEdge.switchId, sourceIp: '198.51.100.210', community: 'vln-ro',
+    ports: [{
+      ifIndex: '10', portName: '10GE1/0/10', ifType: 6, operStatus: 'Up', speedMbps: 10000,
+      ifAlias: 'PRIMA SOLUSI DIGITAL', pvid: 2500, vlanMode: 'Access', vlanSummary: 'Access 2500', allowedVlans: [2500]
+    }],
+    vlans: [{ vlanId: 2500, vlanName: 'VLAN-PRIMA-2500' }]
+  }, 'SecretHook42!');
+  assert.strictEqual(pollActivate.success, true);
+
+  const ovAfterAct = vlanBox.apiGetVlanDatabaseOverview(vlanTok, {});
+  const bkActivated = ovAfterAct.bookings.find(b => Number(b.vlanId) === 2500);
+  assert.ok(bkActivated && bkActivated.status === 'Activated' && bkActivated.activatedPortName === '10GE1/0/10', 'SNMP poll must auto-activate Booked VLAN in real time');
+  assert.strictEqual(vlanBox.apiGetVlanDetail(vlanTok, 2500).status, 'CLIENT_USED');
+
+  // RBAC & External API helpers
+  assert.throws(() => vlanBox.apiSyncVlansFromAllSwitches(viewVlanTok), /Akses ditolak|Forbidden|izin/i);
+  const staffSyncRes = vlanBox.apiSyncVlansFromAllSwitches(staffVlanTok);
+  assert.strictEqual(staffSyncRes.success, true);
+  const extOv = vlanBox.apiGetExternalVlanOverview_(vlanTok, {});
+  assert.ok(extOv.summary && extOv.summary.totalPool === 4093);
+  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2500' }).available, false);
+  assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2501' }).available, true);
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

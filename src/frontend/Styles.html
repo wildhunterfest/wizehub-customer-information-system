@@ -1587,4 +1587,43 @@
   html[data-theme="dark"] .dc-sim-card:hover { border-color: rgba(255,93,52,.65); box-shadow: 0 6px 16px rgba(0,0,0,.35); }
   html[data-theme="dark"] .dc-sim-pct { background: rgba(255,93,52,.20); border-color: rgba(255,93,52,.45); color: #FDBA74; }
   html[data-theme="dark"] .dc-vlan-hi { background: rgba(250,204,21,.25); color: #FDE047; }
+
+  /* VLAN DATABASE (2-4094 GLOBAL MAP & DOTS) */
+  .vlan-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); gap: 5px; }
+  .vlan-tile {
+    border-radius: 8px; border: 1px solid #CBD5E1; padding: 5px 4px; text-align: center;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px; font-weight: 800; cursor: pointer; transition: transform .12s ease, box-shadow .12s ease;
+    position: relative; overflow: hidden; line-height: 1.15;
+  }
+  .vlan-tile:hover { transform: translateY(-1px); box-shadow: 0 4px 10px rgba(15, 23, 42, .12); z-index: 2; }
+  .vlan-tile-sub { display: block; font-size: 8.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-top: 2px; font-family: inherit; opacity: .88; }
+  .vlan-tile.st-AVAILABLE { background: #ECFDF5; border-color: #6EE7B7; color: #047857; }
+  .vlan-tile.st-CLIENT_USED { background: #EFF6FF; border-color: #60A5FA; color: #1D4ED8; }
+  .vlan-tile.st-BOOKED { background: #FFFBEB; border-color: #FBBF24; color: #B45309; border-style: dashed; }
+  .vlan-tile.st-UNMATCHED_SWITCH { background: #FEFCE8; border-color: #FACC15; color: #A16207; }
+  .vlan-tile.st-INFRA { background: #F5F3FF; border-color: #C4B5FD; color: #6D28D9; }
+  .vlan-tile.st-IDLE_SWITCH { background: #FFF7ED; border-color: #FDBA74; color: #C2410C; }
+  .vlan-tile.st-ZOMBIE { background: #FDF2F8; border-color: #F472B6; color: #BE185D; }
+  .vlan-tile.st-CONFLICT { background: #FFF1F2; border-color: #FB7185; color: #BE123C; }
+  .vlan-tile.st-RESERVED { background: #E2E8F0; border-color: #94A3B8; color: #475569; opacity: .82; }
+  .vlan-dot { width: 9px; height: 9px; border-radius: 3px; display: inline-block; border: 1px solid rgba(0,0,0,.15); flex-shrink: 0; }
+  .vlan-dot.st-AVAILABLE { background: #10B981; }
+  .vlan-dot.st-CLIENT_USED { background: #2563EB; }
+  .vlan-dot.st-BOOKED { background: #F59E0B; }
+  .vlan-dot.st-UNMATCHED_SWITCH { background: #EAB308; }
+  .vlan-dot.st-INFRA { background: #7C3AED; }
+  .vlan-dot.st-IDLE_SWITCH { background: #F97316; }
+  .vlan-dot.st-ZOMBIE { background: #EC4899; }
+  .vlan-dot.st-CONFLICT { background: #E11D48; }
+  .vlan-dot.st-RESERVED { background: #64748B; }
+  html[data-theme="dark"] .vlan-tile.st-AVAILABLE { background: rgba(16, 185, 129, .14); border-color: rgba(16, 185, 129, .40); color: #6EE7B7; }
+  html[data-theme="dark"] .vlan-tile.st-CLIENT_USED { background: rgba(37, 99, 235, .24); border-color: rgba(96, 165, 250, .50); color: #93C5FD; }
+  html[data-theme="dark"] .vlan-tile.st-BOOKED { background: rgba(245, 158, 11, .18); border-color: rgba(251, 191, 36, .52); color: #FCD34D; }
+  html[data-theme="dark"] .vlan-tile.st-UNMATCHED_SWITCH { background: rgba(234, 179, 8, .18); border-color: rgba(250, 204, 21, .45); color: #FDE047; }
+  html[data-theme="dark"] .vlan-tile.st-INFRA { background: rgba(139, 92, 246, .22); border-color: rgba(196, 181, 253, .48); color: #DDD6FE; }
+  html[data-theme="dark"] .vlan-tile.st-IDLE_SWITCH { background: rgba(249, 115, 22, .18); border-color: rgba(251, 146, 60, .45); color: #FDBA74; }
+  html[data-theme="dark"] .vlan-tile.st-ZOMBIE { background: rgba(236, 72, 153, .20); border-color: rgba(244, 114, 182, .48); color: #F9A8D4; }
+  html[data-theme="dark"] .vlan-tile.st-CONFLICT { background: rgba(225, 29, 72, .22); border-color: rgba(251, 113, 133, .52); color: #FDA4AF; }
+  html[data-theme="dark"] .vlan-tile.st-RESERVED { background: #1F2430; border-color: #363E50; color: #94A3B8; }
 </style>
