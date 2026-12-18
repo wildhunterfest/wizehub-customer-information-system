@@ -386,6 +386,33 @@ function buildCustomerLookupForVlan_() {
   var sites = readObjects_(DB.SITES) || [];
   var byId = {};
   var candidates = [];
+  var byExactNorm = {};
+  var byToken = {};
+  var stopTok = { pt: 1, cv: 1, tbk: 1, ud: 1, fa: 1, co: 1, ltd: 1, inc: 1, group: 1, indo: 1, indonesia: 1, network: 1, networks: 1, solusi: 1, sistem: 1, digital: 1, media: 1, teknologi: 1, global: 1 };
+
+  var tokenizeNorm = function(str) {
+    var cleanS = clean_(str).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+    if (!cleanS) return [];
+    return cleanS.split(/\s+/).filter(function(t) { return t.length >= 3 && !stopTok[t]; });
+  };
+
+  var indexLabel = function(c, lbl) {
+    var val = clean_(lbl);
+    if (!val) return;
+    c._labels.push(val);
+    var norm = typeof normalizeCompanyKey_ === "function"
+      ? normalizeCompanyKey_(val)
+      : val.toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (norm && norm.length >= 4) {
+      c._normSet.push(norm);
+      if (!byExactNorm[norm]) byExactNorm[norm] = c;
+    }
+    var toks = tokenizeNorm(val);
+    toks.forEach(function(tk) {
+      if (!byToken[tk]) byToken[tk] = [];
+      if (byToken[tk].indexOf(c) === -1) byToken[tk].push(c);
+    });
+  };
 
   customers.forEach(function(c) {
     var cid = clean_(c.CUSTOMER_ID);
@@ -399,11 +426,16 @@ function buildCustomerLookupForVlan_() {
       altName: clean_(c.CUSTOMER_NAME),
       externalId: clean_(c.ID_PELANGGAN),
       status: isDel ? "Archived" : st,
-      isTerminated: isTerm
+      isTerminated: isTerm,
+      _labels: [],
+      _normSet: []
     };
     byId[cid] = info;
     if (!isDel) {
       candidates.push(info);
+      indexLabel(info, info.customerName);
+      if (info.altName && info.altName !== info.customerName) indexLabel(info, info.altName);
+      if (info.externalId) indexLabel(info, info.externalId);
     }
   });
 
@@ -415,39 +447,100 @@ function buildCustomerLookupForVlan_() {
     var st = clean_(s.SITE_STATUS) || "Active";
     if (/^(?:churn|terminate)/i.test(st)) return;
     if (!siteNamesByCust[cid]) siteNamesByCust[cid] = [];
+    var custInfo = byId[cid];
     [s.SITE_NAME, s.TECH_CLIENT_NAME, s.COMPANY_NAME].forEach(function(lbl) {
-      if (clean_(lbl)) siteNamesByCust[cid].push(clean_(lbl));
+      var val = clean_(lbl);
+      if (val) {
+        siteNamesByCust[cid].push(val);
+        if (!isTrue_(custInfo.IS_DELETED) && byId[cid]._labels) indexLabel(custInfo, val);
+      }
     });
   });
 
-  return { byId: byId, candidates: candidates, siteNamesByCust: siteNamesByCust };
+  return {
+    byId: byId,
+    candidates: candidates,
+    siteNamesByCust: siteNamesByCust,
+    byExactNorm: byExactNorm,
+    byToken: byToken,
+    tokenizeNorm: tokenizeNorm,
+    matchCache: {}
+  };
 }
 
 function matchLabelToCustomerForVlan_(rawLabel, custLookup) {
   var cleaned = cleanSwitchPortLabelForClientMatch_(rawLabel);
   if (!cleaned || cleaned.length < 3) return null;
+  var cacheKey = cleaned.toLowerCase();
+  if (Object.prototype.hasOwnProperty.call(custLookup.matchCache, cacheKey)) {
+    return custLookup.matchCache[cacheKey];
+  }
+
   var normInput = typeof normalizeCompanyKey_ === "function"
     ? normalizeCompanyKey_(cleaned)
     : cleaned.toLowerCase().replace(/[^a-z0-9]/g, "");
-  if (!normInput || normInput.length < 4) return null;
+  if (!normInput || normInput.length < 4) {
+    custLookup.matchCache[cacheKey] = null;
+    return null;
+  }
+
+  var exact = custLookup.byExactNorm[normInput];
+  if (exact) {
+    var exactRes = {
+      customerId: exact.customerId,
+      customerName: exact.customerName,
+      customerStatus: exact.status,
+      isTerminated: exact.isTerminated,
+      matchScore: 100
+    };
+    custLookup.matchCache[cacheKey] = exactRes;
+    return exactRes;
+  }
+
+  // Filter kandidat O(1) berdasar token kata kunci (hindari loop O(1400) penuh pada label yang jelas berbeda)
+  var qTokens = custLookup.tokenizeNorm(cleaned);
+  var hitCounts = {};
+  var shortlisted = [];
+  for (var qi = 0; qi < qTokens.length; qi++) {
+    var bucket = custLookup.byToken[qTokens[qi]];
+    if (!bucket || bucket.length > 180) continue;
+    for (var bi = 0; bi < bucket.length; bi++) {
+      var cand = bucket[bi];
+      if (!hitCounts[cand.customerId]) {
+        hitCounts[cand.customerId] = { cust: cand, hits: 1 };
+        shortlisted.push(hitCounts[cand.customerId]);
+      } else {
+        hitCounts[cand.customerId].hits++;
+      }
+    }
+  }
+
+  // Fallback hanya jika label pendek berupa substring (tanpa token terpisah spasi) & kandidat total kecil (< 250)
+  var candPool;
+  if (shortlisted.length > 0) {
+    shortlisted.sort(function(a, b) { return b.hits - a.hits; });
+    candPool = shortlisted.slice(0, 24).map(function(x) { return x.cust; });
+  } else if (custLookup.candidates.length <= 200) {
+    candPool = custLookup.candidates;
+  } else {
+    custLookup.matchCache[cacheKey] = null;
+    return null;
+  }
 
   var best = null;
   var bestScore = 0;
-
-  custLookup.candidates.forEach(function(c) {
-    var labels = [c.customerName, c.altName, c.externalId].concat(custLookup.siteNamesByCust[c.customerId] || []).filter(Boolean);
+  for (var ci = 0; ci < candPool.length; ci++) {
+    var c = candPool[ci];
+    var labels = c._labels;
     for (var i = 0; i < labels.length; i++) {
       var target = labels[i];
-      var normTarget = typeof normalizeCompanyKey_ === "function"
-        ? normalizeCompanyKey_(target)
-        : target.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (!normTarget || normTarget.length < 4) continue;
+      var normTarget = c._normSet[i] || "";
       var score = 0;
       if (normTarget === normInput) {
         score = 100;
       } else if (typeof computeCompanyMatchScore_ === "function") {
         score = computeCompanyMatchScore_(cleaned, target);
-      } else if (Math.min(normTarget.length, normInput.length) >= 6 &&
+      } else if (normTarget.length >= 6 && normInput.length >= 6 &&
         (normTarget.indexOf(normInput) !== -1 || normInput.indexOf(normTarget) !== -1)) {
         score = 80;
       }
@@ -457,18 +550,18 @@ function matchLabelToCustomerForVlan_(rawLabel, custLookup) {
       }
       if (bestScore === 100) break;
     }
-  });
-
-  if (best && bestScore >= 78) {
-    return {
-      customerId: best.customerId,
-      customerName: best.customerName,
-      customerStatus: best.status,
-      isTerminated: best.isTerminated,
-      matchScore: bestScore
-    };
+    if (bestScore === 100) break;
   }
-  return null;
+
+  var outRes = (best && bestScore >= 78) ? {
+    customerId: best.customerId,
+    customerName: best.customerName,
+    customerStatus: best.status,
+    isTerminated: best.isTerminated,
+    matchScore: bestScore
+  } : null;
+  custLookup.matchCache[cacheKey] = outRes;
+  return outRes;
 }
 
 function isSwitchLldpPeer_(lldpText, switchMetaMap) {
@@ -628,6 +721,11 @@ function buildVlanInventoryIndex_(filters) {
 
   var allDomainKeys = domainsList.map(function(d) { return d.domainKey; });
   var requestedDomainKeys = parseRequestedDomainKeys_(filters, dcDomainMap, switchMetaMap, allDomainKeys);
+  if (isTrue_(filters.autoSelectDefaultDomain) && !requestedDomainKeys.length && domainsList.length > 1) {
+    requestedDomainKeys = [domainsList[0].domainKey];
+  }
+  var focusVlanId = parseInt(clean_(filters.focusVlanId), 10) || 0;
+  var collectAllDomainsForFocus = !!(focusVlanId && isTrue_(filters.includeAllDomainsBreakdown));
   var activeScopeSet = null;
   if (requestedDomainKeys.length > 0) {
     activeScopeSet = {};
@@ -635,8 +733,13 @@ function buildVlanInventoryIndex_(filters) {
   }
 
   var isDomainInScope = function(dKey) {
-    return !activeScopeSet || !!activeScopeSet[dKey];
+    return collectAllDomainsForFocus || !activeScopeSet || !!activeScopeSet[dKey];
   };
+  var portMap = {};
+  ports.forEach(function(pr) {
+    var prid = clean_(pr.PORT_ID);
+    if (prid) portMap[prid] = pr;
+  });
 
   var switchesSyncedCount = 0;
   var scopedTotalSwitches = 0;
@@ -738,6 +841,7 @@ function buildVlanInventoryIndex_(filters) {
   vlanPolicies.forEach(function(vp) {
     var vNum = parseInt(clean_(vp.VLAN_ID), 10);
     if (isNaN(vNum) || vNum < 1 || vNum > VLAN_POOL_MAX_ID) return;
+    if (focusVlanId && vNum !== focusVlanId) return;
     if (clean_(vp.STATUS).toLowerCase() === "inactive") return;
     var swId = clean_(vp.SWITCH_ID);
     var swMeta = switchMetaMap[swId];
@@ -822,6 +926,7 @@ function buildVlanInventoryIndex_(filters) {
         ? getAllVlansFromConnection_(cn)
         : expandBoundedVlanSpec_(cn.ALLOWED_VLANS || cn.VLAN_ID, 256).vlans;
       connVlans.forEach(function(vNum) {
+        if (focusVlanId && vNum !== focusVlanId) return;
         var bk = getBucket(vNum);
         var dbk = ensureDomainSubBucket(bk, dKey, dLabel);
         var eKey = pid + "::" + (cid || "CONN");
@@ -916,6 +1021,7 @@ function buildVlanInventoryIndex_(filters) {
 
     // Edge port atau Dedicated Infra VLAN (MGMT / IXP / Transit / CDN)
     pVlanMeta.vlans.forEach(function(vNum) {
+      if (focusVlanId && vNum !== focusVlanId) return;
       var bk = getBucket(vNum);
       var dbk = ensureDomainSubBucket(bk, dKey, dLabel);
       if (isInfraDedicated) {
@@ -949,13 +1055,18 @@ function buildVlanInventoryIndex_(filters) {
 
       var matched = matchedFromPort;
       if (!matched && dbk.switchVlanNames.length) {
-        for (var vi = 0; vi < dbk.switchVlanNames.length; vi++) {
-          var vCust = matchLabelToCustomerForVlan_(dbk.switchVlanNames[vi], custLookup);
-          if (vCust) {
-            matched = vCust;
-            break;
+        if (!dbk._policyMatchComputed) {
+          dbk._policyMatchComputed = true;
+          dbk._policyMatchVal = null;
+          for (var vi = 0; vi < dbk.switchVlanNames.length; vi++) {
+            var vCust = matchLabelToCustomerForVlan_(dbk.switchVlanNames[vi], custLookup);
+            if (vCust) {
+              dbk._policyMatchVal = vCust;
+              break;
+            }
           }
         }
+        matched = dbk._policyMatchVal;
       }
 
       var rawPortCustKey = matched
@@ -1065,25 +1176,29 @@ function buildVlanInventoryIndex_(filters) {
 
   // 4. Ingest Bookings (hanya yang cocok scope domain!)
   var activeBookingsByVlan = {};
-  var evaluateKeysForBookings = requestedDomainKeys.length ? requestedDomainKeys : ["ALL"];
+  var evaluateKeysForBookings = (requestedDomainKeys.length && !collectAllDomainsForFocus) ? requestedDomainKeys : ["ALL"];
   bookings.forEach(function(b) {
     var vid = parseInt(b.vlanId, 10);
     if (isNaN(vid) || vid < 1 || vid > VLAN_POOL_MAX_ID) return;
+    if (focusVlanId && vid !== focusVlanId) return;
     if (clean_(b.status) !== "Booked") return;
 
     var appliesToScope = evaluateKeysForBookings.some(function(dk) { return isBookingActiveInDomain_(b, dk); });
     if (!appliesToScope) return;
 
-    if (!activeBookingsByVlan[vid]) activeBookingsByVlan[vid] = [];
-    activeBookingsByVlan[vid].push(b);
-    var bk = getBucket(vid);
-    bk.bookings.push(b);
-
     var bTargetDoms = Array.isArray(b.targetDomainKeys) && b.targetDomainKeys.length
       ? b.targetDomainKeys
       : [clean_(b.domainKey) || "GLOBAL"];
+    var bk = getBucket(vid);
+    var inRequestedScope = !requestedDomainKeys.length || requestedDomainKeys.some(function(dk) { return isBookingActiveInDomain_(b, dk); });
+    if (inRequestedScope) {
+      if (!activeBookingsByVlan[vid]) activeBookingsByVlan[vid] = [];
+      activeBookingsByVlan[vid].push(b);
+      bk.bookings.push(b);
+    }
+
     bTargetDoms.forEach(function(bdKey) {
-      if (activeScopeSet && bdKey !== "GLOBAL" && bdKey !== "ALL" && !activeScopeSet[bdKey]) return;
+      if (!collectAllDomainsForFocus && activeScopeSet && bdKey !== "GLOBAL" && bdKey !== "ALL" && !activeScopeSet[bdKey]) return;
       var dbk = ensureDomainSubBucket(bk, bdKey, clean_(b.domainLabel) || (domainCatalogMap[bdKey] && domainCatalogMap[bdKey].domainLabel) || bdKey);
       dbk.bookings.push(b);
     });
@@ -1144,7 +1259,7 @@ function buildVlanInventoryIndex_(filters) {
   var compactNonAvailable = {};
   var evaluatedByVlan = {};
 
-  for (var vid = 1; vid <= VLAN_POOL_MAX_ID; vid++) {
+  for (var vid = (focusVlanId || 1); vid <= (focusVlanId || VLAN_POOL_MAX_ID); vid++) {
     var isPoolVlan = vid >= VLAN_POOL_MIN_ID;
     var bk = buckets[vid] || null;
     var stKey = "AVAILABLE";
@@ -1172,6 +1287,8 @@ function buildVlanInventoryIndex_(filters) {
           status: ev.status,
           label: sumLabel
         });
+        // Jika collectAllDomainsForFocus aktif, domain di luar filter masuk domainBreakdown saja (tidak memblokir status area fokus)
+        if (activeScopeSet && !activeScopeSet[dk]) return;
         if (ev.status === "CONFLICT") {
           conflictedDomains.push(ev.reason);
         } else if (ev.status !== "AVAILABLE") {
@@ -1368,6 +1485,7 @@ function buildVlanInventoryIndex_(filters) {
       return requestedDomainKeys.some(function(dk) { return isBookingActiveInDomain_(b, dk) || clean_(b.domainKey) === dk; });
     }),
     bulkCarriers: bulkCarriers,
+    portMap: portMap,
     switchMetaMap: switchMetaMap,
     filterOptions: {
       dataCenters: scopedDcs.map(function(d) {
@@ -1397,6 +1515,8 @@ function buildVlanInventoryIndex_(filters) {
 }
 
 function reconcileVlanBookingsFromSnmp_(sw, polledVlans, polledPorts, actor) {
+  var rawBkSetting = clean_(getSettingsMap_()[VLAN_BOOKINGS_SETTING_KEY]);
+  if (!rawBkSetting || rawBkSetting.indexOf('"Booked"') === -1) return { activatedCount: 0 };
   var bookings = readVlanBookingsRaw_();
   var activeBooked = bookings.filter(function(b) { return clean_(b.status) === "Booked"; });
   if (!activeBooked.length) return { activatedCount: 0 };
@@ -1506,21 +1626,25 @@ function apiGetVlanDetail(sessionToken, vlanId, opts) {
   if (isNaN(vid) || vid < 1 || vid > VLAN_POOL_MAX_ID) {
     throw new Error("VLAN ID harus berupa angka valid 1–4094.");
   }
-  var idxScoped = buildVlanInventoryIndex_(opts);
-  var idxGlobal = (idxScoped.activeDomainKey === "ALL") ? idxScoped : buildVlanInventoryIndex_({});
+  var idxScoped = buildVlanInventoryIndex_(Object.assign({}, opts, {
+    focusVlanId: vid,
+    includeAllDomainsBreakdown: true
+  }));
   var existingScoped = idxScoped.evaluatedByVlan[vid];
-  var existingGlobal = idxGlobal.evaluatedByVlan[vid];
+  var scopeSet = idxScoped.activeDomainKeys.length ? idxScoped.activeDomainKeys : null;
+  var inScopeDom = function(dKey) { return !scopeSet || scopeSet.indexOf(dKey) !== -1; };
 
-  // Ambil daftar MAC aktif pada VLAN ini
+  // Ambil daftar MAC aktif pada VLAN ini memakai portMap O(1)
   var liveMacs = [];
   Object.keys(idxScoped.switchMetaMap).forEach(function(swId) {
     var swMeta = idxScoped.switchMetaMap[swId];
-    if (idxScoped.activeDomainKeys.length && idxScoped.activeDomainKeys.indexOf(swMeta.domainKey) === -1) return;
+    if (!inScopeDom(swMeta.domainKey)) return;
     var pMetrics = swMeta.portMetrics || {};
     Object.keys(pMetrics).forEach(function(pid) {
       var pm = pMetrics[pid];
       var mList = Array.isArray(pm && pm.macList) ? pm.macList : [];
-      var portObj = findById_(DB.PORT, "PORT_ID", pid);
+      if (!mList.length) return;
+      var portObj = idxScoped.portMap[pid];
       mList.forEach(function(entry) {
         if (!entry || typeof entry !== "object") return;
         if (parseInt(clean_(entry.vlan), 10) === vid) {
@@ -1535,9 +1659,10 @@ function apiGetVlanDetail(sessionToken, vlanId, opts) {
     });
   });
 
-  // Jalur uplink/backbone trunk atau VLAN ALL yang membawa VLAN ini
+  // Jalur uplink/backbone trunk atau VLAN ALL yang membawa VLAN ini dalam domain aktif
   var carriers = [];
   idxScoped.bulkCarriers.forEach(function(cr) {
+    if (!inScopeDom(cr.domainKey)) return;
     if (intervalsContainVlan_(cr.intervals, vid)) {
       carriers.push({
         switchId: cr.switchId,
@@ -1554,8 +1679,8 @@ function apiGetVlanDetail(sessionToken, vlanId, opts) {
     }
   });
 
-  var perDomainSummary = existingGlobal && Array.isArray(existingGlobal.domainBreakdown)
-    ? existingGlobal.domainBreakdown
+  var rawBreakdown = existingScoped && Array.isArray(existingScoped.domainBreakdown)
+    ? existingScoped.domainBreakdown
     : [];
 
   if (!existingScoped) {
@@ -1569,7 +1694,7 @@ function apiGetVlanDetail(sessionToken, vlanId, opts) {
       isGloballyFree: true,
       isFreeInDomain: true,
       primaryLabel: "Bebas di " + idxScoped.activeDomainLabel,
-      perDomainSummary: perDomainSummary,
+      perDomainSummary: rawBreakdown,
       switchVlanNames: [],
       clients: [],
       edgeBindings: [],
@@ -1583,12 +1708,22 @@ function apiGetVlanDetail(sessionToken, vlanId, opts) {
     };
   }
 
+  // Saring bindings/clients agar sesuai domain yang diminta (karena collectAllDomainsForFocus mengumpulkan breakdown semua domain)
+  var scopedClients = scopeSet ? existingScoped.clients.filter(function(c) { return !c.domainKey || scopeSet.indexOf(c.domainKey) !== -1; }) : existingScoped.clients;
+  var scopedEdges = scopeSet ? existingScoped.edgeBindings.filter(function(e) { return !e.domainKey || scopeSet.indexOf(e.domainKey) !== -1; }) : existingScoped.edgeBindings;
+  var scopedInfras = scopeSet ? existingScoped.infraBindings.filter(function(i) { return !i.domainKey || scopeSet.indexOf(i.domainKey) !== -1; }) : existingScoped.infraBindings;
+  var scopedPols = scopeSet ? existingScoped.switchPolicies.filter(function(p) { return !p.domainKey || scopeSet.indexOf(p.domainKey) !== -1; }) : existingScoped.switchPolicies;
+
   return Object.assign({}, existingScoped, {
     domainKey: idxScoped.activeDomainKey,
     domainLabel: idxScoped.activeDomainLabel,
     isGloballyFree: false,
     isFreeInDomain: false,
-    perDomainSummary: perDomainSummary.length ? perDomainSummary : (existingScoped.domainBreakdown || []),
+    clients: scopedClients,
+    edgeBindings: scopedEdges,
+    infraBindings: scopedInfras,
+    switchPolicies: scopedPols,
+    perDomainSummary: rawBreakdown,
     carryUplinkCount: carriers.length,
     carryUplinks: carriers,
     liveMacs: liveMacs
@@ -2009,11 +2144,32 @@ function activateVlanBookingsForConnection_(conn, customer, maps, actor) {
 function apiSyncVlansFromAllSwitches(sessionToken) {
   requireAuth_(sessionToken, "interconnection:manage");
   var switches = readObjects_(DB.SWITCH) || [];
+  var rawBk = clean_(getSettingsMap_()[VLAN_BOOKINGS_SETTING_KEY]);
+  if (!rawBk || rawBk.indexOf('"Booked"') === -1) {
+    return {
+      success: true,
+      mode: "local_reconcile",
+      polledSwitches: 0,
+      activatedBookings: 0,
+      message: "Sinkronisasi VLAN selesai (0 booking aktif perlu diaktivasi)."
+    };
+  }
+  var portsBySw = {};
+  (readObjects_(DB.PORT) || []).forEach(function(p) {
+    var k = clean_(p.SWITCH_ID);
+    if (!portsBySw[k]) portsBySw[k] = [];
+    portsBySw[k].push(p);
+  });
+  var vlansBySw = {};
+  (readObjects_(DB.VLAN) || []).forEach(function(v) {
+    var k = clean_(v.SWITCH_ID);
+    if (!vlansBySw[k]) vlansBySw[k] = [];
+    vlansBySw[k].push(v);
+  });
   var reconciled = 0;
   switches.forEach(function(sw) {
-    var swPorts = (readObjects_(DB.PORT) || []).filter(function(p) { return clean_(p.SWITCH_ID) === clean_(sw.SWITCH_ID); });
-    var swVlans = (readObjects_(DB.VLAN) || []).filter(function(v) { return clean_(v.SWITCH_ID) === clean_(sw.SWITCH_ID); });
-    var r = reconcileVlanBookingsFromSnmp_(sw, swVlans, swPorts, "MANUAL_VLAN_SYNC");
+    var swId = clean_(sw.SWITCH_ID);
+    var r = reconcileVlanBookingsFromSnmp_(sw, vlansBySw[swId] || [], portsBySw[swId] || [], "MANUAL_VLAN_SYNC");
     reconciled += (r && r.activatedCount) || 0;
   });
   return {
