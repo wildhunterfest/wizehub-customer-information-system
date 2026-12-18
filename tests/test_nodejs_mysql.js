@@ -1638,22 +1638,36 @@ async function run() {
 
             console.log('18. Testing Global VLAN Database REST API v1, Real UDP VLAN Walk & Live ifAlias Sync...');
             let vlnAliasLive = 'PT-NODE-AWAL';
+            const bulkEgressVbs = [];
+            for (let bv = 700; bv <= 849; bv++) {
+              bulkEgressVbs.push({ oid: `1.3.6.1.2.1.17.7.1.4.2.1.4.0.${bv}`, type: 'octet', value: Buffer.from([0x40]) }); // Port ifIndex 2 (bulk VLAN ALL test)
+            }
             const getVlnSwMib = () => ([
               { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Huawei CE6881-48S6CQ' },
               { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2011.2.239.5' },
               { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 123400 },
               { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-VLAN-UDP-LIVE' },
               { oid: '1.3.6.1.2.1.2.2.1.1.1', type: 'int', value: 1 },
+              { oid: '1.3.6.1.2.1.2.2.1.1.2', type: 'int', value: 2 },
               { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '10GE1/0/1' },
+              { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: '10GE1/0/2' },
               { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+              { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
               { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 1 },
+              { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
               { oid: '1.3.6.1.2.1.17.7.1.4.2.1.4.0.2600', type: 'octet', value: Buffer.from([0x80]) },
+              ...bulkEgressVbs,
+              { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.16', type: 'octet', value: 'VLAN-16' },
               { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.2600', type: 'octet', value: 'VLAN-NODE-2600' },
               { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1', type: 'int', value: 2600 },
+              { oid: '1.3.6.1.2.1.17.7.1.4.5.1.2', type: 'int', value: 750 },
               { oid: '1.3.6.1.2.1.31.1.1.1.1.1', type: 'octet', value: '10GE1/0/1' },
+              { oid: '1.3.6.1.2.1.31.1.1.1.1.2', type: 'octet', value: '10GE1/0/2' },
               { oid: '1.3.6.1.2.1.31.1.1.1.10.1', type: 'counter64', value: 420000n },
               { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'int', value: 10000 },
+              { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'int', value: 10000 },
               { oid: '1.3.6.1.2.1.31.1.1.1.18.1', type: 'octet', value: vlnAliasLive },
+              { oid: '1.3.6.1.2.1.31.1.1.1.18.2', type: 'octet', value: 'TRUNK-BULK-ALL' },
               { oid: '1.3.6.1.2.1.31.1.1.1.6.1', type: 'counter64', value: 840000n }
             ].sort((a, b) => oidCmp(a.oid, b.oid)));
 
@@ -1737,9 +1751,17 @@ async function run() {
               const actBk = (vlansOv.bookings || []).find(b => Number(b.vlanId) === 2600);
               assert.ok(actBk && actBk.status === 'Activated' && actBk.activatedPortName === '10GE1/0/1', 'POST /api/v1/vlans/sync must auto-activate booked VLAN 2600 from UDP SNMP walk');
 
+              // Strict VLAN ALL / Bulk port + Default VLAN-16 name MUST remain AVAILABLE!
+              const avail750 = JSON.parse((await httpRequest(`${baseUrl}/api/v1/vlans/availability?checkVlan=750`, 'GET', null, fullKeyHdr)).body).result;
+              assert.strictEqual(avail750.available, true, 'Bulk VLAN ALL port (700-849 + pvid 750) must NOT mark 750 as used');
+              const avail16 = JSON.parse((await httpRequest(`${baseUrl}/api/v1/vlans/availability?checkVlan=16`, 'GET', null, fullKeyHdr)).body).result;
+              assert.strictEqual(avail16.available, true, 'Default VLAN-16 name in MIB must remain AVAILABLE');
+
               // Mutate ifAlias dynamically on mock switch -> verify live 2s poll returns new ifAlias AND full sync updates PORT.NOTES!
               const invWithVlnSw = await runtime2.callRpc('apiGetInventoryOverview', [token]);
               const vlnPort1 = (invWithVlnSw.ports || []).find(p => p.SWITCH_ID === savedVlnSwId && p.PORT_NAME === '10GE1/0/1');
+              const vlnPort2 = (invWithVlnSw.ports || []).find(p => p.SWITCH_ID === savedVlnSwId && p.PORT_NAME === '10GE1/0/2');
+              assert.ok(vlnPort2 && vlnPort2.SNMP_METRICS && vlnPort2.SNMP_METRICS.isBulkVlanAll === true, '150-VLAN trunk port must be summarized as isBulkVlanAll');
               assert.ok(vlnPort1 && vlnPort1.NOTES.includes('PT-NODE-AWAL'));
 
               vlnAliasLive = 'PT-NODE-BERUBAH';
