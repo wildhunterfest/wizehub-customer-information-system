@@ -181,6 +181,10 @@
       <span class="ui-ico ui-ico-sm" data-ui-icon="shield-alert"></span><span>Audit &amp; Reklamasi IP</span>
       <span id="ipamTabAuditBadge" class="ml-1 hidden badge badge-red !py-0 !px-1.5 !text-[10px]">0</span>
     </button>
+    <button class="tab-pill" id="ipamTab-routers" onclick="switchIpamTab('routers')">
+      <span class="ui-ico ui-ico-sm" data-ui-icon="server"></span><span>Router Gateway (SNMP)</span>
+      <span id="ipamTabRoutersBadge" class="ml-1 hidden badge badge-green !py-0 !px-1.5 !text-[10px]">0</span>
+    </button>
     <button class="tab-pill" id="ipamTab-logs" onclick="switchIpamTab('logs')">
       <span class="ui-ico ui-ico-sm" data-ui-icon="history"></span><span>Audit Trail</span>
     </button>
@@ -258,6 +262,9 @@
             </button>
           </div>
         </div>
+
+        <!-- LIVE PING / ARP VERIFICATION SUMMARY -->
+        <div id="ipamInspectorLiveBanner" class="hidden"></div>
 
         <!-- AVAILABLE CHILD PREFIX QUICK ALLOCATION -->
         <div id="ipamInspectorFreeBlocks" class="space-y-2"></div>
@@ -524,7 +531,11 @@
               <div id="ipamProvCandTitle" class="font-display font-bold text-[14px] text-ink">Kandidat Prefix Tersedia (Available)</div>
               <div id="ipamProvCandSub" class="text-[10.5px] text-slate-400">Pilih prefix spesifik atau gunakan tombol Alokasikan / Reservasi pada baris kandidat</div>
             </div>
+            <button id="btnIpProvVerifyPing" type="button" class="btn-secondary !py-1.5 !px-3 !text-[11.5px]" onclick="verifyIpamProvCandidatesLiveAction()" title="Ping setiap host kandidat + cek tabel ARP &amp; Route pada Router Gateway MikroTik agar dipastikan benar-benar kosong">
+              <span class="ui-ico ui-ico-xs" data-ui-icon="radar"></span><span>Uji Ping &amp; Router SNMP</span>
+            </button>
           </div>
+          <div id="ipamProvVerifySummary" class="hidden px-4 pt-3"></div>
           <div id="ipamProvCandidates" class="p-4 space-y-2.5"></div>
         </div>
       </div>
@@ -621,6 +632,48 @@
       </div>
       <div id="ipamAuditLive" class="p-4"></div>
     </div>
+  </div>
+
+  <!-- PANEL 4B: ROUTER GATEWAY (MIKROTIK SNMP + LIVE ARP/ROUTE INTEGRATION) -->
+  <div id="ipamPanel-routers" class="hidden space-y-4">
+    <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="font-display font-bold text-[14px] text-ink flex items-center gap-2">
+          <span class="ui-ico ui-ico-sm text-brand" data-ui-icon="server"></span>
+          <span>Router Gateway IPAM (MikroTik RouterOS &amp; Multi-Vendor SNMP)</span>
+        </div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Koneksikan Router Gateway (Core, POP/Distribusi, PPPoE/BRAS) via SNMPv2c/v1 read-only untuk menarik tabel ARP, Interface IP, serta Route aktif agar verifikasi IP kosong benar-benar akurat bersama ICMP Ping.</div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 shrink-0">
+        <button id="btnSyncAllIpamRouters" type="button" class="btn-secondary permission-ipam-manage" onclick="syncAllIpamRoutersAction()">
+          <span class="ui-ico ui-ico-sm" data-ui-icon="refresh-cw"></span><span>Sync Semua Router</span>
+        </button>
+        <button id="btnAddIpamRouter" type="button" class="btn-primary permission-ipam-manage" onclick="openIpamRouterModal()">
+          <span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Tambah Router Gateway</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div class="card p-3.5">
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Router Terhubung</div>
+        <div id="ipamRouterKpiConnected" class="font-display font-extrabold text-[20px] text-emerald-700 mt-0.5">0 / 0</div>
+      </div>
+      <div class="card p-3.5">
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Gateway IP Interface</div>
+        <div id="ipamRouterKpiIfs" class="font-display font-extrabold text-[20px] text-ink mt-0.5">0</div>
+      </div>
+      <div class="card p-3.5">
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Host ARP Live</div>
+        <div id="ipamRouterKpiArp" class="font-display font-extrabold text-[20px] text-brand mt-0.5">0</div>
+      </div>
+      <div class="card p-3.5">
+        <div class="text-[10px] font-bold uppercase tracking-wider text-slate-400">Prefix Routing Aktif</div>
+        <div id="ipamRouterKpiRoutes" class="font-display font-extrabold text-[20px] text-indigo-700 mt-0.5">0</div>
+      </div>
+    </div>
+
+    <div id="ipamRoutersList" class="grid grid-cols-1 xl:grid-cols-2 gap-4"></div>
   </div>
 
   <!-- PANEL 5: IMMUTABLE AUDIT TRAIL (PRD US-603) -->
