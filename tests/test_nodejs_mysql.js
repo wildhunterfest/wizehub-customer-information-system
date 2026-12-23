@@ -3,6 +3,7 @@ const path = require('path');
 const http = require('http');
 const net = require('net');
 const dgram = require('dgram');
+const vm = require('vm');
 const assert = require('assert');
 const { WizeHubRuntime, loadConfigHeaders } = require('../lib/gasRuntime');
 const { buildStandaloneHtml, buildSplitWebBundle } = require('../lib/htmlRenderer');
@@ -1786,15 +1787,28 @@ async function run() {
               await runtime2.callRpc('apiGetVlanDatabaseOverview', [token, {}]);
               assert.strictEqual(pool._stats().txCommits, commitsBeforeReads, 'Read-only RPCs within 10m window must trigger ZERO MySQL commits');
 
-              // 19b. Split static bundle (immutable hashed CSS/JS + lightweight HTML shell)
+              // 19b. Split static bundle (immutable hashed CSS/JS + lightweight HTML shell with preserved <head> deps)
               const splitBundle = buildSplitWebBundle(ROOT);
               assert.ok(splitBundle.html.includes(splitBundle.cssUrl) && splitBundle.html.includes(splitBundle.jsUrl));
               const rootHtmlRes = await httpRequest(`${baseUrl}/`);
               assert.ok(rootHtmlRes.body.length < compiledHtml.length * 0.4, 'HTML shell must be dramatically smaller than monolith');
+              assert.ok(rootHtmlRes.body.includes('https://cdn.tailwindcss.com'), 'HTML <head> must preserve Tailwind CDN script');
+              assert.ok(rootHtmlRes.body.includes('chart.umd.min.js'), 'HTML <head> must preserve Chart.js script');
+              assert.ok(rootHtmlRes.body.includes('tailwind.config'), 'HTML <head> must preserve tailwind.config script');
+              assert.ok(rootHtmlRes.body.includes('fonts.googleapis.com'), 'HTML <head> must preserve Google Fonts link');
+              assert.ok(rootHtmlRes.body.includes("localStorage.getItem('cis_theme')"), 'HTML <head> must preserve theme bootstrap script');
+              assert.ok(rootHtmlRes.body.includes(`<link rel="stylesheet" href="${splitBundle.cssUrl}">`), 'HTML <head> must link extracted stylesheet');
+              assert.ok(rootHtmlRes.body.includes(`<script src="${splitBundle.jsUrl}"></script>`), 'HTML <body> must load extracted app JS synchronously');
+              assert.ok(!/<style\b/i.test(rootHtmlRes.body), 'HTML shell must not inline raw <style> block');
+
               const cssAssetRes = await httpRequest(`${baseUrl}${splitBundle.cssUrl}`);
               const jsAssetRes = await httpRequest(`${baseUrl}${splitBundle.jsUrl}`);
               assert.strictEqual(cssAssetRes.status, 200);
               assert.strictEqual(jsAssetRes.status, 200);
+              assert.ok(cssAssetRes.body.trimStart().startsWith(':root'), 'Extracted CSS bundle must begin cleanly with :root rules');
+              assert.ok(!/<script\b|<link\b|<style\b|<\/style>/i.test(cssAssetRes.body), 'Extracted CSS bundle must not contain HTML <script>/<link>/<style> tags');
+              assert.ok(!/<script\b|<\/script>/i.test(jsAssetRes.body), 'Extracted JS bundle must not contain <script> wrapper tags');
+              new vm.Script(jsAssetRes.body, { filename: splitBundle.jsUrl });
               assert.ok(String(jsAssetRes.headers['cache-control'] || '').includes('immutable'), 'Hashed JS bundle must send Cache-Control: immutable');
               const jsNotModRes = await httpRequest(`${baseUrl}${splitBundle.jsUrl}`, 'GET', null, { 'If-None-Match': `"${splitBundle.jsHash}"` });
               assert.strictEqual(jsNotModRes.status, 304, 'Matching ETag must return 304 Not Modified');
