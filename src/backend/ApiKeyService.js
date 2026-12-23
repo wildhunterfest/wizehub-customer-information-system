@@ -422,6 +422,14 @@ function apiSanitizeExternalSwitch_(sw, allowMgmtIp) {
   delete out.COMMUNITY;
   delete out.SNMP_PRIV_KEY;
   delete out.SNMP_AUTH_PASS;
+  delete out.SNMP_V3_CONFIG_JSON;
+  if (out.SNMP_V3_SUMMARY && typeof out.SNMP_V3_SUMMARY === "object") {
+    out.SNMP_V3_SUMMARY = {
+      securityLevel: clean_(out.SNMP_V3_SUMMARY.securityLevel) || "authPriv",
+      authProtocol: clean_(out.SNMP_V3_SUMMARY.authProtocol) || "",
+      privProtocol: clean_(out.SNMP_V3_SUMMARY.privProtocol) || ""
+    };
+  }
   if (!allowMgmtIp && out.MANAGEMENT_IP) {
     out.MANAGEMENT_IP = "Restricted";
     out.MANAGEMENT_IP_MASKED = true;

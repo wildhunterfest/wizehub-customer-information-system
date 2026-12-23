@@ -99,7 +99,7 @@ function ensureDatabaseInitialized_() {
     var swSheet = ss.getSheetByName(DB.SWITCH);
     if (!needsSetup && swSheet && swSheet.getLastRow() >= 1) {
       var swHeaders = swSheet.getRange(1, 1, 1, Math.max(swSheet.getLastColumn(), 1)).getValues()[0].map(clean_);
-      if (swHeaders.indexOf("SNMP_ENABLED") === -1 || swHeaders.indexOf("SNMP_IFINDEX_MAP_JSON") === -1) {
+      if (swHeaders.indexOf("SNMP_ENABLED") === -1 || swHeaders.indexOf("SNMP_IFINDEX_MAP_JSON") === -1 || swHeaders.indexOf("SNMP_V3_CONFIG_JSON") === -1) {
         needsSetup = true;
       }
     }
