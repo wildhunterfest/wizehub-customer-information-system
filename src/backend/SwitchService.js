@@ -65,6 +65,70 @@ function syncInterconnectionHierarchy_(actor, matchFn, newDcId, newRackId) {
   return { updatedCount: dirty.length, customerIds: custIds };
 }
 
+function normalizeSnmpV3Payload_(rawV3, existingRawJson) {
+  var prev = parseJsonSafe_(existingRawJson || "", {}) || {};
+  if (!rawV3 || typeof rawV3 !== "object") {
+    return Object.keys(prev).length ? prev : null;
+  }
+  var username = clean_(rawV3.username !== undefined ? rawV3.username : prev.username);
+  var secRaw = clean_(rawV3.securityLevel || prev.securityLevel || "authPriv");
+  var secLow = secRaw.toLowerCase();
+  var securityLevel = secLow === "noauthnopriv"
+    ? "noAuthNoPriv"
+    : (secLow === "authnopriv" ? "authNoPriv" : "authPriv");
+
+  var authProtoRaw = clean_(rawV3.authProtocol || prev.authProtocol || "SHA").toUpperCase();
+  var authProtocol = (authProtoRaw === "MD5" || authProtoRaw === "SHA256" || authProtoRaw === "SHA-256")
+    ? (authProtoRaw === "SHA-256" ? "SHA256" : authProtoRaw)
+    : "SHA";
+
+  var privProtoRaw = clean_(rawV3.privProtocol || prev.privProtocol || "AES").toUpperCase();
+  var privProtocol = (privProtoRaw === "DES") ? "DES" : "AES";
+
+  var authPassword = clean_(rawV3.authPassword);
+  if (!authPassword && !isTrue_(rawV3.clearAuthPassword) && clean_(prev.authPassword)) {
+    authPassword = clean_(prev.authPassword);
+  }
+  var privPassword = clean_(rawV3.privPassword);
+  if (!privPassword && !isTrue_(rawV3.clearPrivPassword) && clean_(prev.privPassword)) {
+    privPassword = clean_(prev.privPassword);
+  }
+  if (securityLevel === "noAuthNoPriv") {
+    authPassword = "";
+    privPassword = "";
+  } else if (securityLevel === "authNoPriv") {
+    privPassword = "";
+  }
+
+  var contextName = clean_(rawV3.contextName !== undefined ? rawV3.contextName : prev.contextName);
+  if (!username) return null;
+  return {
+    username: username,
+    securityLevel: securityLevel,
+    authProtocol: securityLevel === "noAuthNoPriv" ? "" : authProtocol,
+    authPassword: authPassword,
+    privProtocol: securityLevel === "authPriv" ? privProtocol : "",
+    privPassword: privPassword,
+    contextName: contextName
+  };
+}
+
+function validateSnmpV3Config_(v3Obj) {
+  if (!v3Obj || !clean_(v3Obj.username)) {
+    throw new Error("SNMP v3 membutuhkan Username USM.");
+  }
+  if (v3Obj.securityLevel === "authNoPriv" || v3Obj.securityLevel === "authPriv") {
+    if (!clean_(v3Obj.authPassword) || clean_(v3Obj.authPassword).length < 8) {
+      throw new Error("SNMP v3 (" + v3Obj.securityLevel + ") membutuhkan Auth Password minimal 8 karakter (standar RFC 3414).");
+    }
+  }
+  if (v3Obj.securityLevel === "authPriv") {
+    if (!clean_(v3Obj.privPassword) || clean_(v3Obj.privPassword).length < 8) {
+      throw new Error("SNMP v3 (authPriv) membutuhkan Privacy Password minimal 8 karakter (standar RFC 3414).");
+    }
+  }
+}
+
 function apiSaveSwitch(sessionToken, payload) {
   var auth = requireAuth_(sessionToken, "master:manage");
   payload = payload || {};
@@ -83,9 +147,12 @@ function apiSaveSwitch(sessionToken, payload) {
     var snmpEnabled = hasSnmpEnabled ? isTrue_(payload.snmpEnabled) : true;
     var hasSnmpVersion = payload.snmpVersion !== undefined;
     var rawSnmpVer = clean_(payload.snmpVersion).toLowerCase();
-    var snmpVersion = (rawSnmpVer === "v1" || rawSnmpVer === "1") ? "v1" : (rawSnmpVer === "auto" ? "auto" : "v2c");
+    var snmpVersion = (rawSnmpVer === "v1" || rawSnmpVer === "1")
+      ? "v1"
+      : ((rawSnmpVer === "v3" || rawSnmpVer === "3") ? "v3" : (rawSnmpVer === "auto" ? "auto" : "v2c"));
     var hasSnmpCommunity = payload.snmpCommunity !== undefined;
     var snmpCommunity = clean_(payload.snmpCommunity);
+    var hasSnmpV3 = payload.snmpV3 !== undefined && payload.snmpV3 !== null;
     var status = clean_(payload.status) || "Active";
     var confirmImpact = isTrue_(payload.confirmImpact);
 
@@ -118,10 +185,11 @@ function apiSaveSwitch(sessionToken, payload) {
     if (mgmtIp && !isValidIpOrCidr_(mgmtIp)) {
       throw new Error("Format Management IP tidak valid (contoh: 10.10.1.5).");
     }
-    if (!hostname && mgmtIp && snmpCommunity) {
+    var hasV3UserInput = hasSnmpV3 && typeof payload.snmpV3 === "object" && !!clean_(payload.snmpV3.username);
+    if (!hostname && mgmtIp && (snmpCommunity || (snmpVersion === "v3" && hasV3UserInput))) {
       hostname = "SW-" + mgmtIp.split("/")[0].trim();
     }
-    if (!hostname) throw new Error("Hostname switch wajib diisi (atau isi Management IP + SNMP Community).");
+    if (!hostname) throw new Error("Hostname switch wajib diisi (atau isi Management IP + kredensial SNMP).");
 
     var all = readObjects_(DB.SWITCH);
     var dup = all.find(function(s) {
@@ -170,6 +238,22 @@ function apiSaveSwitch(sessionToken, payload) {
         };
       }
 
+      var effectiveVer = hasSnmpVersion ? snmpVersion : (clean_(existing.SNMP_VERSION).toLowerCase() || "v2c");
+      var nextV3Json = clean_(existing.SNMP_V3_CONFIG_JSON);
+      var v3Changed = false;
+      if (effectiveVer === "v3") {
+        if (auth.permissions["sensitive:view_mgmt_ip"] && hasSnmpV3) {
+          var normalizedV3 = normalizeSnmpV3Payload_(payload.snmpV3, existing.SNMP_V3_CONFIG_JSON);
+          validateSnmpV3Config_(normalizedV3);
+          var serializedV3 = JSON.stringify(normalizedV3);
+          v3Changed = serializedV3 !== clean_(existing.SNMP_V3_CONFIG_JSON);
+          nextV3Json = serializedV3;
+        } else if (hasSnmpVersion && clean_(existing.SNMP_VERSION).toLowerCase() !== "v3") {
+          var existingV3 = normalizeSnmpV3Payload_(null, existing.SNMP_V3_CONFIG_JSON);
+          validateSnmpV3Config_(existingV3);
+        }
+      }
+
       ensureTargetRack();
 
       existing.RACK_ID = rackId;
@@ -183,10 +267,6 @@ function apiSaveSwitch(sessionToken, payload) {
         ipChanged = clean_(existing.MANAGEMENT_IP) !== mgmtIp;
         existing.MANAGEMENT_IP = mgmtIp;
       }
-      if (hasSnmpEnabled) existing.SNMP_ENABLED = snmpEnabled;
-      else if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
-        existing.SNMP_ENABLED = !!snmpCommunity;
-      }
       if (hasSnmpVersion) {
         verChanged = clean_(existing.SNMP_VERSION || "v2c").toLowerCase() !== snmpVersion;
         existing.SNMP_VERSION = snmpVersion;
@@ -197,7 +277,17 @@ function apiSaveSwitch(sessionToken, payload) {
         commChanged = clean_(existing.SNMP_COMMUNITY) !== snmpCommunity;
         existing.SNMP_COMMUNITY = snmpCommunity;
       }
-      if (ipChanged || commChanged || verChanged) {
+      if (effectiveVer === "v3" && auth.permissions["sensitive:view_mgmt_ip"] && hasSnmpV3) {
+        existing.SNMP_V3_CONFIG_JSON = nextV3Json;
+      }
+      if (hasSnmpEnabled) {
+        existing.SNMP_ENABLED = snmpEnabled;
+      } else if (effectiveVer === "v3") {
+        existing.SNMP_ENABLED = !!clean_(existing.SNMP_V3_CONFIG_JSON);
+      } else if (hasSnmpCommunity && auth.permissions["sensitive:view_mgmt_ip"] && snmpCommunity !== "Restricted") {
+        existing.SNMP_ENABLED = !!snmpCommunity;
+      }
+      if (ipChanged || commChanged || verChanged || v3Changed) {
         existing.LAST_TRAP_AT = "";
         existing.LAST_TRAP_TYPE = "";
         existing.LAST_TRAP_SUMMARY = "";
@@ -242,8 +332,17 @@ function apiSaveSwitch(sessionToken, payload) {
           : "Switch berhasil diperbarui."
       };
     } else {
+      var createdV3Json = "";
+      if (snmpVersion === "v3") {
+        var createdV3 = normalizeSnmpV3Payload_(payload.snmpV3, "");
+        if (createdV3 || hasSnmpV3) {
+          validateSnmpV3Config_(createdV3);
+          createdV3Json = JSON.stringify(createdV3);
+        }
+      }
       ensureTargetRack();
       var newId = generateSequentialId_("SW", all, "SWITCH_ID", 4);
+      var hasCreds = snmpVersion === "v3" ? !!createdV3Json : !!snmpCommunity;
       var createdSw = {
         SWITCH_ID: newId,
         RACK_ID: rackId,
@@ -253,14 +352,15 @@ function apiSaveSwitch(sessionToken, payload) {
         MANAGEMENT_IP: mgmtIp,
         STATUS: status,
         SUPPORTS_HYBRID: supportsHybrid,
-        SNMP_ENABLED: hasSnmpEnabled ? snmpEnabled : !!snmpCommunity,
+        SNMP_ENABLED: hasSnmpEnabled ? snmpEnabled : hasCreds,
         SNMP_VERSION: snmpVersion || "v2c",
-        SNMP_COMMUNITY: snmpCommunity,
+        SNMP_COMMUNITY: snmpVersion === "v3" ? "" : snmpCommunity,
         LAST_TRAP_AT: "",
         LAST_TRAP_TYPE: "",
         LAST_TRAP_SUMMARY: "",
         SNMP_IFINDEX_MAP_JSON: "{}",
-        SNMP_TELEMETRY_JSON: "{}"
+        SNMP_TELEMETRY_JSON: "{}",
+        SNMP_V3_CONFIG_JSON: createdV3Json
       };
       appendObject_(DB.SWITCH, createdSw);
       logAction_(auth.actor, "CREATE", "MASTER_SWITCH", newId, "Menambahkan Switch " + hostname + " di Rack " + rack.RACK_NAME);

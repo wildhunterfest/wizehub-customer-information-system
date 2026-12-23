@@ -5887,6 +5887,156 @@ function runTests() {
   const maintJobRes = vlanBox.runScheduledDailyMaintenance_();
   assert.ok(maintJobRes && maintJobRes.ranAt && maintJobRes.validation && maintJobRes.vlanBookings);
 
+  // =========================================================================
+  // 37. Paket 3: SNMPv3 Config/Masking & Time-Series Telemetry History + SLA
+  // =========================================================================
+  console.log('Stage 37: SNMPv3 Credentials/Masking & Time-Series Telemetry History + SLA Uptime...');
+  const invFor37 = vlanBox.apiGetInventoryOverview(vlanTok);
+  const rack37 = invFor37.racks[0];
+  assert.ok(rack37 && rack37.RACK_ID);
+
+  // 37a. SNMPv3 validation (short auth/priv rejected) & creation (authPriv SHA256/AES)
+  assert.throws(() => {
+    vlanBox.apiSaveSwitch(vlanTok, {
+      dcId: rack37.DC_ID,
+      rackId: rack37.RACK_ID,
+      hostname: 'SW-V3-BAD',
+      managementIp: '10.99.3.1',
+      snmpVersion: 'v3',
+      snmpV3: { username: 'nocv3', securityLevel: 'authPriv', authProtocol: 'SHA256', authPassword: 'short', privProtocol: 'AES', privPassword: 'short' }
+    });
+  }, /minimal 8 karakter/i);
+
+  const swV3 = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: rack37.DC_ID,
+    rackId: rack37.RACK_ID,
+    hostname: 'SW-V3-CORE-01',
+    vendor: 'Huawei',
+    model: 'CE6881-48S6CQ',
+    managementIp: '10.99.3.10',
+    snmpVersion: 'v3',
+    snmpV3: {
+      username: 'noc_v3_admin',
+      securityLevel: 'authPriv',
+      authProtocol: 'SHA256',
+      authPassword: 'AuthStrongPassword123!',
+      privProtocol: 'AES',
+      privPassword: 'PrivStrongPassword456!',
+      contextName: 'ctx-core'
+    },
+    status: 'Active'
+  });
+  assert.strictEqual(swV3.success, true);
+
+  // Strict credential masking for Super Admin, Viewer & External API
+  const invV3Admin = vlanBox.apiGetInventoryOverview(vlanTok);
+  const swV3Admin = invV3Admin.switches.find(s => s.SWITCH_ID === swV3.switchId);
+  assert.ok(swV3Admin, 'SNMPv3 switch must exist in inventory');
+  assert.strictEqual(swV3Admin.SNMP_VERSION, 'v3');
+  assert.strictEqual(swV3Admin.SNMP_V3_CONFIG_JSON, undefined, 'Raw SNMP_V3_CONFIG_JSON must NEVER be returned to client');
+  assert.ok(swV3Admin.SNMP_V3_SUMMARY && swV3Admin.SNMP_V3_SUMMARY.username === 'noc_v3_admin');
+  assert.strictEqual(swV3Admin.SNMP_V3_SUMMARY.authProtocol, 'SHA256');
+  assert.strictEqual(swV3Admin.SNMP_V3_SUMMARY.privProtocol, 'AES');
+  assert.strictEqual(swV3Admin.SNMP_V3_SUMMARY.hasAuthPassword, true);
+  assert.strictEqual(swV3Admin.SNMP_V3_SUMMARY.hasPrivPassword, true);
+  assert.strictEqual(swV3Admin.SNMP_V3_SUMMARY.authPassword, undefined);
+  assert.strictEqual(swV3Admin.SNMP_V3_SUMMARY.privPassword, undefined);
+  assert.strictEqual(swV3Admin.SNMP_HEALTH.configured, true, 'SNMPv3 switch without community string must be marked configured');
+  assert.strictEqual(swV3Admin.SNMP_HEALTH.active, true);
+
+  const invV3Viewer = vlanBox.apiGetInventoryOverview(viewVlanTok);
+  const swV3Viewer = invV3Viewer.switches.find(s => s.SWITCH_ID === swV3.switchId);
+  assert.strictEqual(swV3Viewer.SNMP_V3_SUMMARY.username, 'Restricted', 'Viewer must see Restricted for SNMPv3 username');
+  const extSanSw = vlanBox.apiSanitizeExternalSwitch_(swV3Admin, false);
+  assert.strictEqual(extSanSw.SNMP_V3_CONFIG_JSON, undefined);
+  assert.strictEqual(extSanSw.SNMP_V3_SUMMARY.username, undefined, 'External API must strip SNMPv3 username');
+
+  // Edit SNMPv3 switch leaving passwords blank -> stored passwords must be preserved!
+  vlanBox.apiSaveSwitch(vlanTok, {
+    switchId: swV3.switchId,
+    dcId: rack37.DC_ID,
+    rackId: rack37.RACK_ID,
+    hostname: 'SW-V3-CORE-01',
+    vendor: 'Huawei',
+    model: 'CE6881-48S6CQ',
+    managementIp: '10.99.3.10',
+    snmpVersion: 'v3',
+    snmpV3: {
+      username: 'noc_v3_admin',
+      securityLevel: 'authPriv',
+      authProtocol: 'SHA256',
+      authPassword: '',
+      privProtocol: 'AES',
+      privPassword: '',
+      contextName: 'ctx-core'
+    },
+    status: 'Active'
+  });
+  const rawSwV3Row = vlanBox.findById_(vlanBox.DB.SWITCH, 'SWITCH_ID', swV3.switchId);
+  const parsedStoredV3 = JSON.parse(rawSwV3Row.SNMP_V3_CONFIG_JSON);
+  assert.strictEqual(parsedStoredV3.authPassword, 'AuthStrongPassword123!', 'Blank authPassword on edit must preserve stored password');
+  assert.strictEqual(parsedStoredV3.privPassword, 'PrivStrongPassword456!', 'Blank privPassword on edit must preserve stored password');
+
+  // 37b. Time-Series Telemetry History, SLA Uptime % & CSV Export (Switch & Port)
+  const baseTs37 = Date.now() - 3 * 3600 * 1000;
+  const pollSnap1 = vlanBox.ingestSnmpPollSnapshotInternal_('SNMP_POLLER', {
+    switchId: swV3.switchId,
+    sampledAtMs: baseTs37,
+    forceHistorySample: true,
+    telemetry: { uptimeSeconds: 90000, cpuPct: 28, memPct: 45, tempC: 41 },
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', portType: '10G SFP+', operStatus: 'Up', ifAlias: 'CUST-HISTORY-01', inBps: 250000000, outBps: 110000000, rxDbm: -14.2, txDbm: -2.1, errDelta: 0 }
+    ]
+  });
+  assert.ok(pollSnap1.historySnapshot && pollSnap1.historySnapshot.switchSample.inBps === 250000000);
+  const v3Port1 = vlanBox.apiGetPortsBySwitch(vlanTok, swV3.switchId, true).find(p => p.PORT_NAME === '10GE1/0/1');
+  assert.ok(v3Port1 && v3Port1.PORT_ID);
+
+  vlanBox.ingestSnmpPollSnapshotInternal_('SNMP_POLLER', {
+    switchId: swV3.switchId,
+    sampledAtMs: baseTs37 + 3600 * 1000,
+    forceHistorySample: true,
+    telemetry: { uptimeSeconds: 93600, cpuPct: 52, memPct: 50, tempC: 46 },
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', portType: '10G SFP+', operStatus: 'Down', ifAlias: 'CUST-HISTORY-01', inBps: 0, outBps: 0, rxDbm: -27.5, txDbm: -2.2, errDelta: 12 }
+    ]
+  });
+  vlanBox.ingestSnmpPollSnapshotInternal_('SNMP_POLLER', {
+    switchId: swV3.switchId,
+    sampledAtMs: baseTs37 + 2 * 3600 * 1000,
+    forceHistorySample: true,
+    telemetry: { uptimeSeconds: 97200, cpuPct: 35, memPct: 48, tempC: 43 },
+    ports: [
+      { ifIndex: '1', portName: '10GE1/0/1', portType: '10G SFP+', operStatus: 'Up', ifAlias: 'CUST-HISTORY-01', inBps: 420000000, outBps: 180000000, rxDbm: -15.0, txDbm: -2.1, errDelta: 3 }
+    ]
+  });
+
+  const swHist24 = vlanBox.apiGetTelemetryHistory(vlanTok, { switchId: swV3.switchId, range: '24h' });
+  assert.strictEqual(swHist24.success, true);
+  assert.strictEqual(swHist24.mode, 'switch');
+  assert.ok(swHist24.points.length >= 3, 'Switch history must return at least 3 recorded samples');
+  assert.strictEqual(swHist24.stats.peakInBps, 420000000);
+  assert.strictEqual(swHist24.stats.peakCpuPct, 52);
+  assert.strictEqual(swHist24.stats.peakTempC, 46);
+  assert.strictEqual(swHist24.sla.uptimePct, 100);
+
+  const portHist7d = vlanBox.apiGetTelemetryHistory(vlanTok, { switchId: swV3.switchId, portId: v3Port1.PORT_ID, range: '7d' });
+  assert.strictEqual(portHist7d.success, true);
+  assert.strictEqual(portHist7d.mode, 'port');
+  assert.ok(portHist7d.points.length >= 3, 'Port history must return at least 3 recorded samples');
+  assert.strictEqual(portHist7d.stats.peakInBps, 420000000);
+  assert.strictEqual(portHist7d.stats.minRxDbm, -27.5);
+  assert.strictEqual(portHist7d.stats.totalErrDelta, 15);
+  assert.ok(portHist7d.sla.uptimePct < 100 && portHist7d.sla.uptimePct >= 50, 'Port SLA uptime must reflect 1 Down out of 3 samples');
+  assert.ok(portHist7d.sla.outageCount >= 1 && portHist7d.events.some(e => e.trapType === 'linkDown'), 'Port history must correlate linkDown incident events');
+
+  const swHistCsv = vlanBox.apiExportTelemetryHistoryCsv(vlanTok, { switchId: swV3.switchId, range: '24h' });
+  assert.strictEqual(swHistCsv.success, true);
+  assert.ok(swHistCsv.content.includes('Timestamp_ISO,Switch,Oper_Up,Agg_In_bps') && swHistCsv.rowCount >= 3);
+  const portHistCsv = vlanBox.apiExportTelemetryHistoryCsv(vlanTok, { switchId: swV3.switchId, portId: v3Port1.PORT_ID, range: '7d' });
+  assert.strictEqual(portHistCsv.success, true);
+  assert.ok(portHistCsv.content.includes('Timestamp_ISO,Switch,Port,Oper_Up,In_bps') && portHistCsv.rowCount >= 3);
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

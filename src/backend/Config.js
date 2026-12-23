@@ -95,7 +95,8 @@ var HEADERS = {
     "MODEL", "MANAGEMENT_IP", "STATUS", "SUPPORTS_HYBRID",
     "SNMP_ENABLED", "SNMP_VERSION", "SNMP_COMMUNITY",
     "LAST_TRAP_AT", "LAST_TRAP_TYPE", "LAST_TRAP_SUMMARY",
-    "SNMP_IFINDEX_MAP_JSON", "SNMP_TELEMETRY_JSON"
+    "SNMP_IFINDEX_MAP_JSON", "SNMP_TELEMETRY_JSON",
+    "SNMP_V3_CONFIG_JSON"
   ],
 
   MASTER_PORT: [
@@ -370,7 +371,9 @@ var DEFAULT_SETTINGS = [
   ["SNMP_ALERT_MIN_SEVERITY", "High", "Tingkat keparahan minimal alert eksternal Telegram/Webhook (High = kritis saja, Warning = kritis + peringatan optik/port).", "", "SYSTEM"],
   ["SNMP_ALERT_TELEGRAM_TOKEN", "", "Bot Token Telegram (dari @BotFather) untuk notifikasi gangguan NOC real-time.", "", "SYSTEM"],
   ["SNMP_ALERT_TELEGRAM_CHAT_ID", "", "Chat ID / Group ID Telegram tujuan alert NOC (contoh: -1001234567890).", "", "SYSTEM"],
-  ["SNMP_ALERT_WEBHOOK_URL", "", "URL Webhook eksternal opsional (Slack, Discord, WhatsApp Gateway, atau sistem ticketing) untuk alert NOC JSON POST.", "", "SYSTEM"]
+  ["SNMP_ALERT_WEBHOOK_URL", "", "URL Webhook eksternal opsional (Slack, Discord, WhatsApp Gateway, atau sistem ticketing) untuk alert NOC JSON POST.", "", "SYSTEM"],
+  ["SNMP_HISTORY_RETENTION_DAYS", "7", "Lama penyimpanan histori grafik traffic, optik & kesehatan switch di database (hari, 1–30).", "", "SYSTEM"],
+  ["SNMP_HISTORY_INTERVAL_SECONDS", "300", "Interval pencatatan sampel histori telemetri per switch (detik, default 300 = 5 menit).", "", "SYSTEM"]
 ];
 
 var SHEET_COLUMN_GROUPS = [

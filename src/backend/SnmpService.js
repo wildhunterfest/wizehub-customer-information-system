@@ -1637,6 +1637,97 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   var inTel = (payload.telemetry && typeof payload.telemetry === "object") ? payload.telemetry : {};
   var prevUptime = Number(prevTelemetry.uptimeSeconds || 0);
   var nextUptime = (inTel.uptimeSeconds !== undefined && inTel.uptimeSeconds !== null) ? Number(inTel.uptimeSeconds) : prevUptime;
+  var pollNowMs = (payload.sampledAtMs && isFinite(Number(payload.sampledAtMs))) ? Number(payload.sampledAtMs) : Date.now();
+  var histSettings = getSettingsMap_();
+  var histIntervalSec = Math.max(30, parseInt(histSettings.SNMP_HISTORY_INTERVAL_SECONDS, 10) || 300);
+  var histIntervalMs = histIntervalSec * 1000;
+
+  // Compute switch aggregate physical traffic & sparse port history samples
+  var aggInBps = 0;
+  var aggOutBps = 0;
+  var historyPortSamples = [];
+  var changedPidSet = {};
+  statusChanges.forEach(function(sc) { if (sc && sc.portId) changedPidSet[clean_(sc.portId)] = true; });
+  var swPortByPid = {};
+  swPorts.forEach(function(p) { swPortByPid[clean_(p.PORT_ID)] = p; });
+  newPortsBatch.forEach(function(p) { swPortByPid[clean_(p.PORT_ID)] = p; });
+
+  Object.keys(nextPortMetrics).forEach(function(pid) {
+    var pm = nextPortMetrics[pid];
+    var pObj = swPortByPid[pid] || null;
+    var isLag = pObj ? isBondingPortRow_(pObj) : false;
+    var operUp = pObj ? (clean_(pObj.OPERATIONAL_STATUS).toLowerCase() === "up" ? 1 : 0) : null;
+    var inB = (pm.inBps !== undefined && pm.inBps !== null && isFinite(Number(pm.inBps))) ? Math.max(0, Math.round(Number(pm.inBps))) : null;
+    var outB = (pm.outBps !== undefined && pm.outBps !== null && isFinite(Number(pm.outBps))) ? Math.max(0, Math.round(Number(pm.outBps))) : null;
+    if (!isLag) {
+      if (inB !== null) aggInBps += inB;
+      if (outB !== null) aggOutBps += outB;
+    }
+    var rxD = (pm.rxDbm !== undefined && pm.rxDbm !== null && isFinite(Number(pm.rxDbm))) ? Number(pm.rxDbm) : null;
+    var txD = (pm.txDbm !== undefined && pm.txDbm !== null && isFinite(Number(pm.txDbm))) ? Number(pm.txDbm) : null;
+    var errD = (pm.errDelta !== undefined && pm.errDelta !== null && isFinite(Number(pm.errDelta))) ? Math.max(0, Math.round(Number(pm.errDelta))) : 0;
+    var isInteresting = (operUp === 1) ||
+      !!changedPidSet[pid] ||
+      !!(activeConnsByPort[pid] && activeConnsByPort[pid].length > 0) ||
+      (pObj && clean_(pObj.PORT_ROLE) === "Uplink") ||
+      (inB !== null && inB > 0) ||
+      (outB !== null && outB > 0) ||
+      rxD !== null ||
+      errD > 0;
+    if (isInteresting) {
+      historyPortSamples.push({
+        portId: pid,
+        operUp: operUp,
+        inBps: inB,
+        outBps: outB,
+        rxDbm: rxD,
+        txDbm: txD,
+        errDelta: errD
+      });
+    }
+  });
+
+  var prevSwHistory = Array.isArray(prevTelemetry.history) ? prevTelemetry.history.slice(-47) : [];
+  var lastSwHistTs = prevSwHistory.length ? Number(prevSwHistory[prevSwHistory.length - 1].ts || 0) : 0;
+  var shouldAppendRing = !!payload.forceHistorySample || statusChanges.length > 0 || !lastSwHistTs || (pollNowMs - lastSwHistTs) >= histIntervalMs;
+  if (shouldAppendRing) {
+    prevSwHistory.push({
+      ts: pollNowMs,
+      operUp: 1,
+      cpu: (inTel.cpuPct !== undefined && inTel.cpuPct !== null) ? Number(inTel.cpuPct) : (prevTelemetry.cpuPct !== undefined ? prevTelemetry.cpuPct : null),
+      mem: (inTel.memPct !== undefined && inTel.memPct !== null) ? Number(inTel.memPct) : (prevTelemetry.memPct !== undefined ? prevTelemetry.memPct : null),
+      temp: (inTel.tempC !== undefined && inTel.tempC !== null) ? Number(inTel.tempC) : (prevTelemetry.tempC !== undefined ? prevTelemetry.tempC : null),
+      up: upCount,
+      down: downCount,
+      inBps: aggInBps,
+      outBps: aggOutBps
+    });
+    if (prevSwHistory.length > 48) prevSwHistory = prevSwHistory.slice(-48);
+    // Ephemeral CacheService ring per port (zero extra MySQL KV writes; fallback for GAS / non-SQL mode)
+    if (historyPortSamples.length > 0 && historyPortSamples.length <= 128) {
+      try {
+        var phCache = CacheService.getScriptCache();
+        for (var hpi = 0; hpi < historyPortSamples.length; hpi++) {
+          var ps = historyPortSamples[hpi];
+          var phKey = "SNMP_PHIST_" + clean_(sw.SWITCH_ID) + "_" + ps.portId;
+          var phArr = parseJsonSafe_(phCache.get(phKey) || "[]", []);
+          if (!Array.isArray(phArr)) phArr = [];
+          phArr.push({
+            ts: pollNowMs,
+            operUp: ps.operUp,
+            inBps: ps.inBps,
+            outBps: ps.outBps,
+            rxDbm: ps.rxDbm,
+            txDbm: ps.txDbm,
+            errDelta: ps.errDelta
+          });
+          if (phArr.length > 48) phArr = phArr.slice(-48);
+          phCache.put(phKey, JSON.stringify(phArr), 21600);
+        }
+      } catch (_phErr) {}
+    }
+  }
+
   var nextTelemetry = {
     uptimeSeconds: nextUptime || 0,
     cpuPct: (inTel.cpuPct !== undefined && inTel.cpuPct !== null) ? Number(inTel.cpuPct) : (prevTelemetry.cpuPct !== undefined ? prevTelemetry.cpuPct : null),
@@ -1648,7 +1739,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     opticAlertCount: opticAlertCount,
     errorPortCount: errorPortCount,
     polledTier: clean_(payload.polledTier) || "full",
-    updatedAt: nowIso,
+    updatedAt: new Date(pollNowMs).toISOString(),
+    history: prevSwHistory,
     ports: nextPortMetrics
   };
 
@@ -1841,6 +1933,23 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       opticAlertCount: opticAlertCount,
       errorPortCount: errorPortCount
     },
+    historySnapshot: {
+      switchId: clean_(sw.SWITCH_ID),
+      sampledAtMs: pollNowMs,
+      force: !!payload.forceHistorySample || statusChanges.length > 0,
+      intervalSec: histIntervalSec,
+      switchSample: {
+        operUp: 1,
+        inBps: aggInBps,
+        outBps: aggOutBps,
+        cpuPct: nextTelemetry.cpuPct,
+        memPct: nextTelemetry.memPct,
+        tempC: nextTelemetry.tempC,
+        upPorts: upCount,
+        downPorts: downCount
+      },
+      portSamples: historyPortSamples
+    },
     summary: summaryText,
     message: "SNMP Sync " + sw.HOSTNAME + " selesai: " + summaryText + "."
   };
@@ -1865,7 +1974,7 @@ function classifySnmpFailureReason_(rawMessage, mgmtIp) {
       summary: msg.length > 180 ? (msg.slice(0, 177) + "...") : msg
     };
   }
-  if (/community|auth|authentication/i.test(msg)) {
+  if (/community|auth|authentication|usm|unknownUserName|wrongDigest|decryption|unsupportedSecurityLevel|notInTimeWindow/i.test(msg)) {
     return {
       type: "SNMP Auth Error",
       summary: msg.length > 180 ? (msg.slice(0, 177) + "...") : msg
@@ -1936,21 +2045,51 @@ function recordSnmpPollFailureInternal_(actor, switchId, errorMessage, forcedTyp
   };
 }
 
+function parseSwitchSnmpV3Config_(sw) {
+  if (!sw) return null;
+  var parsed = parseJsonSafe_(sw.SNMP_V3_CONFIG_JSON, null);
+  if (!parsed || typeof parsed !== "object" || !clean_(parsed.username)) return null;
+  return {
+    username: clean_(parsed.username),
+    securityLevel: clean_(parsed.securityLevel) || "authPriv",
+    authProtocol: clean_(parsed.authProtocol) || "SHA",
+    authPassword: clean_(parsed.authPassword),
+    privProtocol: clean_(parsed.privProtocol) || "AES",
+    privPassword: clean_(parsed.privPassword),
+    contextName: clean_(parsed.contextName)
+  };
+}
+
+function hasSwitchSnmpCredentials_(sw) {
+  if (!sw) return false;
+  var ver = clean_(sw.SNMP_VERSION).toLowerCase();
+  if (ver === "v3" || ver === "3") {
+    var v3 = parseSwitchSnmpV3Config_(sw);
+    if (v3 && v3.username) return true;
+    var v3Sum = sw.SNMP_V3_SUMMARY;
+    return !!(v3Sum && clean_(v3Sum.username));
+  }
+  return !!clean_(sw.SNMP_COMMUNITY);
+}
+
 function computeSwitchSnmpHealth_(sw) {
   var hasIp = !!clean_(sw && sw.MANAGEMENT_IP);
-  var hasComm = !!clean_(sw && sw.SNMP_COMMUNITY);
+  var isV3 = clean_(sw && sw.SNMP_VERSION).toLowerCase() === "v3";
+  var hasCred = hasSwitchSnmpCredentials_(sw);
   var snmpEnabled = (sw && sw.SNMP_ENABLED !== undefined && clean_(sw.SNMP_ENABLED) !== "")
     ? isTrue_(sw.SNMP_ENABLED)
-    : hasComm;
+    : hasCred;
 
-  if (!hasIp || !hasComm) {
+  if (!hasIp || !hasCred) {
     return {
       configured: false,
       active: false,
       state: "unconfigured",
       label: "",
       badgeClass: "badge-gray",
-      reason: "Isi Management IP dan SNMP Community untuk mengaktifkan monitoring SNMP.",
+      reason: isV3
+        ? "Isi Management IP dan kredensial SNMP v3 (Username USM) untuk mengaktifkan monitoring."
+        : "Isi Management IP dan SNMP Community untuk mengaktifkan monitoring SNMP.",
       lastCheckedAt: ""
     };
   }
@@ -1988,7 +2127,7 @@ function computeSwitchSnmpHealth_(sw) {
       state: "auth_error",
       label: "SNMP Auth Error",
       badgeClass: "badge-red",
-      reason: lastSummary || "SNMP Community tidak cocok atau ditolak oleh switch.",
+      reason: lastSummary || (isV3 ? "Kredensial SNMP v3 (Username/Auth/Priv) tidak cocok atau ditolak switch." : "SNMP Community tidak cocok atau ditolak oleh switch."),
       lastCheckedAt: lastAt
     };
   }
@@ -2048,8 +2187,11 @@ function apiSyncSwitchSnmpNow(sessionToken, switchId) {
   if (!clean_(sw.MANAGEMENT_IP)) {
     throw new Error("Isi Management IP terlebih dahulu pada Switch " + sw.HOSTNAME + ".");
   }
-  if (!clean_(sw.SNMP_COMMUNITY)) {
-    throw new Error("Isi SNMP Community terlebih dahulu pada Switch " + sw.HOSTNAME + ".");
+  var isV3 = clean_(sw.SNMP_VERSION).toLowerCase() === "v3";
+  if (!hasSwitchSnmpCredentials_(sw)) {
+    throw new Error(isV3
+      ? ("Isi kredensial SNMP v3 (Username USM) terlebih dahulu pada Switch " + sw.HOSTNAME + ".")
+      : ("Isi SNMP Community terlebih dahulu pada Switch " + sw.HOSTNAME + "."));
   }
   if (typeof globalThis !== "undefined" && globalThis.__NODE_SNMP_POLLER__ && typeof globalThis.__NODE_SNMP_POLLER__.syncSwitchNow === "function") {
     return globalThis.__NODE_SNMP_POLLER__.syncSwitchNow(swId, auth.actor);
@@ -2249,4 +2391,476 @@ function apiGetPortActiveMacs(sessionToken, switchId, portId) {
     macs: macs,
     source: "telemetry_cache"
   };
+}
+
+/******************************************************
+ * TIME-SERIES TELEMETRY HISTORY & SLA UPTIME ENGINE
+ ******************************************************/
+
+function parseTelemetryRangeHours_(payload) {
+  payload = payload || {};
+  var rawRange = clean_(payload.range || payload.window).toLowerCase();
+  if (rawRange === "6h" || rawRange === "6jam") return 6;
+  if (rawRange === "12h" || rawRange === "12jam") return 12;
+  if (rawRange === "24h" || rawRange === "1d" || rawRange === "24jam") return 24;
+  if (rawRange === "7d" || rawRange === "168h" || rawRange === "7hari") return 168;
+  var hrs = parseInt(payload.rangeHours, 10);
+  if (!isNaN(hrs) && hrs >= 1) return Math.min(168, hrs);
+  return 24;
+}
+
+function readLocalRingTelemetrySamples_(sw, portId, sinceMs) {
+  var tel = parseJsonSafe_(sw && sw.SNMP_TELEMETRY_JSON, null) || {};
+  var out = [];
+  if (!portId) {
+    var ring = Array.isArray(tel.history) ? tel.history : [];
+    ring.forEach(function(pt) {
+      var ts = Number(pt && pt.ts);
+      if (!isFinite(ts) || ts < sinceMs) return;
+      out.push({
+        ts: ts,
+        operUp: pt.operUp !== undefined && pt.operUp !== null ? Number(pt.operUp) : 1,
+        inBps: pt.inBps !== undefined && pt.inBps !== null ? Number(pt.inBps) : null,
+        outBps: pt.outBps !== undefined && pt.outBps !== null ? Number(pt.outBps) : null,
+        cpuPct: pt.cpu !== undefined && pt.cpu !== null ? Number(pt.cpu) : null,
+        memPct: pt.mem !== undefined && pt.mem !== null ? Number(pt.mem) : null,
+        tempC: pt.temp !== undefined && pt.temp !== null ? Number(pt.temp) : null,
+        upPorts: pt.up !== undefined && pt.up !== null ? Number(pt.up) : null,
+        downPorts: pt.down !== undefined && pt.down !== null ? Number(pt.down) : null
+      });
+    });
+    return out;
+  }
+
+  try {
+    var phCache = CacheService.getScriptCache();
+    var phKey = "SNMP_PHIST_" + clean_(sw.SWITCH_ID) + "_" + clean_(portId);
+    var arr = parseJsonSafe_(phCache.get(phKey) || "[]", []);
+    if (Array.isArray(arr)) {
+      arr.forEach(function(pt) {
+        var ts = Number(pt && pt.ts);
+        if (!isFinite(ts) || ts < sinceMs) return;
+        out.push({
+          ts: ts,
+          operUp: pt.operUp !== undefined && pt.operUp !== null ? Number(pt.operUp) : null,
+          inBps: pt.inBps !== undefined && pt.inBps !== null ? Number(pt.inBps) : null,
+          outBps: pt.outBps !== undefined && pt.outBps !== null ? Number(pt.outBps) : null,
+          rxDbm: pt.rxDbm !== undefined && pt.rxDbm !== null ? Number(pt.rxDbm) : null,
+          txDbm: pt.txDbm !== undefined && pt.txDbm !== null ? Number(pt.txDbm) : null,
+          errDelta: pt.errDelta !== undefined && pt.errDelta !== null ? Number(pt.errDelta) : 0
+        });
+      });
+    }
+  } catch (_e) {}
+  return out;
+}
+
+function buildTelemetryHistoryResponse_(sw, port, swPorts, rawSamples, trapRows, rangeHours, sourceTag) {
+  var nowMs = Date.now();
+  var windowMs = rangeHours * 3600 * 1000;
+  var sinceMs = nowMs - windowMs;
+  var isPortMode = !!(port && clean_(port.PORT_ID));
+  var tel = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, null) || {};
+  var samples = Array.isArray(rawSamples) ? rawSamples.slice() : [];
+
+  // Normalize & filter samples within window
+  samples = samples.map(function(s) {
+    var ts = Number(s.ts || s.sampledAtMs || s.SAMPLED_AT_MS || 0);
+    if (!isFinite(ts) || ts <= 0) return null;
+    var numOrNull = function(v) { return (v !== undefined && v !== null && v !== "" && isFinite(Number(v))) ? Number(v) : null; };
+    return {
+      ts: ts,
+      operUp: numOrNull(s.operUp !== undefined ? s.operUp : s.OPER_UP),
+      inBps: numOrNull(s.inBps !== undefined ? s.inBps : s.IN_BPS),
+      outBps: numOrNull(s.outBps !== undefined ? s.outBps : s.OUT_BPS),
+      rxDbm: numOrNull(s.rxDbm !== undefined ? s.rxDbm : s.RX_DBM),
+      txDbm: numOrNull(s.txDbm !== undefined ? s.txDbm : s.TX_DBM),
+      errDelta: numOrNull(s.errDelta !== undefined ? s.errDelta : s.ERR_DELTA),
+      cpuPct: numOrNull(s.cpuPct !== undefined ? s.cpuPct : s.CPU_PCT),
+      memPct: numOrNull(s.memPct !== undefined ? s.memPct : s.MEM_PCT),
+      tempC: numOrNull(s.tempC !== undefined ? s.tempC : s.TEMP_C),
+      upPorts: numOrNull(s.upPorts !== undefined ? s.upPorts : s.UP_PORTS),
+      downPorts: numOrNull(s.downPorts !== undefined ? s.downPorts : s.DOWN_PORTS)
+    };
+  }).filter(function(s) {
+    return s && s.ts >= sinceMs && s.ts <= (nowMs + 60000);
+  });
+
+  // Merge latest live snapshot if newer by > 30s so freshly polled switches always display current values
+  var telUpdatedMs = tel.updatedAt ? Date.parse(tel.updatedAt) : NaN;
+  if (!isNaN(telUpdatedMs) && telUpdatedMs >= sinceMs) {
+    var latestTs = samples.length ? samples[samples.length - 1].ts : 0;
+    if (!latestTs || (telUpdatedMs - latestTs) > 30000) {
+      if (isPortMode) {
+        var pm = (tel.ports && tel.ports[clean_(port.PORT_ID)]) ? tel.ports[clean_(port.PORT_ID)] : null;
+        if (pm) {
+          samples.push({
+            ts: telUpdatedMs,
+            operUp: clean_(port.OPERATIONAL_STATUS).toLowerCase() === "up" ? 1 : 0,
+            inBps: (pm.inBps !== undefined && pm.inBps !== null) ? Number(pm.inBps) : null,
+            outBps: (pm.outBps !== undefined && pm.outBps !== null) ? Number(pm.outBps) : null,
+            rxDbm: (pm.rxDbm !== undefined && pm.rxDbm !== null) ? Number(pm.rxDbm) : null,
+            txDbm: (pm.txDbm !== undefined && pm.txDbm !== null) ? Number(pm.txDbm) : null,
+            errDelta: (pm.errDelta !== undefined && pm.errDelta !== null) ? Number(pm.errDelta) : 0,
+            cpuPct: null, memPct: null, tempC: null, upPorts: null, downPorts: null
+          });
+        }
+      } else {
+        var liveUp = 0;
+        var liveDown = 0;
+        var liveIn = 0;
+        var liveOut = 0;
+        (swPorts || []).forEach(function(p) {
+          if (isBondingPortRow_(p)) return;
+          if (clean_(p.OPERATIONAL_STATUS).toLowerCase() === "up") liveUp++;
+          else liveDown++;
+          var m = (tel.ports && tel.ports[clean_(p.PORT_ID)]) ? tel.ports[clean_(p.PORT_ID)] : null;
+          if (m && m.inBps) liveIn += Number(m.inBps) || 0;
+          if (m && m.outBps) liveOut += Number(m.outBps) || 0;
+        });
+        samples.push({
+          ts: telUpdatedMs,
+          operUp: clean_(sw.LAST_TRAP_TYPE) === "SNMP Disconnected" ? 0 : 1,
+          inBps: liveIn,
+          outBps: liveOut,
+          rxDbm: null, txDbm: null, errDelta: null,
+          cpuPct: (tel.cpuPct !== undefined && tel.cpuPct !== null) ? Number(tel.cpuPct) : null,
+          memPct: (tel.memPct !== undefined && tel.memPct !== null) ? Number(tel.memPct) : null,
+          tempC: (tel.tempC !== undefined && tel.tempC !== null) ? Number(tel.tempC) : null,
+          upPorts: liveUp,
+          downPorts: liveDown
+        });
+      }
+    }
+  }
+
+  samples.sort(function(a, b) { return a.ts - b.ts; });
+
+  // Correlate SNMP_TRAPS events in window
+  var targetSwId = clean_(sw.SWITCH_ID);
+  var targetPortId = isPortMode ? clean_(port.PORT_ID) : "";
+  var targetPortName = isPortMode ? clean_(port.PORT_NAME).toLowerCase() : "";
+  var events = (trapRows || []).filter(function(t) {
+    if (clean_(t.SWITCH_ID) !== targetSwId) return false;
+    var evMs = Date.parse(t.RECEIVED_AT || "");
+    if (isNaN(evMs) || evMs < sinceMs) return false;
+    if (isPortMode) {
+      var tpId = clean_(t.PORT_ID);
+      var tpName = clean_(t.PORT_NAME).toLowerCase();
+      var tt = clean_(t.TRAP_TYPE);
+      if (tt === "snmpDown" || tt === "snmpUp" || tt === "switchReboot") return true;
+      return (tpId && tpId === targetPortId) || (tpName && tpName === targetPortName);
+    }
+    return true;
+  }).map(function(t) {
+    return {
+      trapId: clean_(t.TRAP_ID),
+      receivedAt: clean_(t.RECEIVED_AT),
+      ts: Date.parse(t.RECEIVED_AT || "") || 0,
+      trapType: clean_(t.TRAP_TYPE),
+      severity: clean_(t.SEVERITY) || "Info",
+      portId: clean_(t.PORT_ID),
+      portName: clean_(t.PORT_NAME),
+      prevStatus: clean_(t.PREV_PORT_STATUS),
+      newStatus: clean_(t.NEW_PORT_STATUS),
+      summary: clean_(t.SUMMARY)
+    };
+  }).sort(function(a, b) { return b.ts - a.ts; });
+
+  // Compute summary stats across raw samples before downsampling
+  var inSum = 0, inCnt = 0, peakIn = 0;
+  var outSum = 0, outCnt = 0, peakOut = 0;
+  var rxSum = 0, rxCnt = 0, minRx = null, maxRx = null, latestRx = null, latestTx = null;
+  var totalErrDelta = 0;
+  var cpuSum = 0, cpuCnt = 0, peakCpu = null;
+  var memSum = 0, memCnt = 0;
+  var tempSum = 0, tempCnt = 0, peakTemp = null;
+  var upSampleCnt = 0, statusSampleCnt = 0;
+
+  samples.forEach(function(s) {
+    if (s.inBps !== null) { inSum += s.inBps; inCnt++; if (s.inBps > peakIn) peakIn = s.inBps; }
+    if (s.outBps !== null) { outSum += s.outBps; outCnt++; if (s.outBps > peakOut) peakOut = s.outBps; }
+    if (s.rxDbm !== null) {
+      rxSum += s.rxDbm; rxCnt++;
+      if (minRx === null || s.rxDbm < minRx) minRx = s.rxDbm;
+      if (maxRx === null || s.rxDbm > maxRx) maxRx = s.rxDbm;
+      latestRx = s.rxDbm;
+    }
+    if (s.txDbm !== null) latestTx = s.txDbm;
+    if (s.errDelta !== null && s.errDelta > 0) totalErrDelta += s.errDelta;
+    if (s.cpuPct !== null) { cpuSum += s.cpuPct; cpuCnt++; if (peakCpu === null || s.cpuPct > peakCpu) peakCpu = s.cpuPct; }
+    if (s.memPct !== null) { memSum += s.memPct; memCnt++; }
+    if (s.tempC !== null) { tempSum += s.tempC; tempCnt++; if (peakTemp === null || s.tempC > peakTemp) peakTemp = s.tempC; }
+    if (s.operUp !== null) {
+      statusSampleCnt++;
+      if (s.operUp >= 1) upSampleCnt++;
+    }
+  });
+
+  // Compute outage & flap counts + SLA Uptime %
+  var outageCount = 0;
+  var flapCount = 0;
+  var downEventsAsc = events.slice().reverse();
+  var trapDownMs = 0;
+  var openDownStartMs = null;
+  downEventsAsc.forEach(function(ev) {
+    var tt = ev.trapType;
+    if (isPortMode) {
+      if (tt === "linkDown") {
+        outageCount++;
+        flapCount++;
+        if (openDownStartMs === null) openDownStartMs = ev.ts;
+      } else if (tt === "linkUp") {
+        flapCount++;
+        if (openDownStartMs !== null) {
+          trapDownMs += Math.max(0, ev.ts - openDownStartMs);
+          openDownStartMs = null;
+        }
+      }
+    } else {
+      if (tt === "snmpDown" || tt === "switchReboot") {
+        outageCount++;
+        if (tt === "snmpDown" && openDownStartMs === null) openDownStartMs = ev.ts;
+      } else if (tt === "snmpUp") {
+        if (openDownStartMs !== null) {
+          trapDownMs += Math.max(0, ev.ts - openDownStartMs);
+          openDownStartMs = null;
+        }
+      } else if (tt === "linkDown" || tt === "linkUp") {
+        flapCount++;
+      }
+    }
+  });
+  var curStatusStr = isPortMode
+    ? clean_(port.OPERATIONAL_STATUS)
+    : (clean_(sw.LAST_TRAP_TYPE) === "SNMP Disconnected" ? "Disconnected" : "Connected");
+  var isCurrentlyDown = isPortMode
+    ? ["down", "inactive", "faulty"].indexOf(curStatusStr.toLowerCase()) !== -1
+    : (curStatusStr === "Disconnected");
+  if (openDownStartMs !== null && isCurrentlyDown) {
+    trapDownMs += Math.max(0, nowMs - openDownStartMs);
+  }
+
+  var uptimePct = null;
+  var downtimeMinutes = 0;
+  var effectiveSpanMs = samples.length >= 2
+    ? Math.max(60000, Math.min(windowMs, Math.max(samples[samples.length - 1].ts - samples[0].ts, 300000)))
+    : windowMs;
+  if (statusSampleCnt > 0) {
+    var sampleUptimePct = (upSampleCnt / statusSampleCnt) * 100;
+    var sampleDownMin = ((statusSampleCnt - upSampleCnt) / statusSampleCnt) * (effectiveSpanMs / 60000);
+    var trapDownMin = Math.min(windowMs / 60000, trapDownMs / 60000);
+    downtimeMinutes = Math.round(Math.max(sampleDownMin, trapDownMin) * 10) / 10;
+    var trapUptimePct = Math.max(0, 100 - ((trapDownMin / (windowMs / 60000)) * 100));
+    uptimePct = Math.round(Math.min(sampleUptimePct, trapUptimePct) * 100) / 100;
+  } else if (trapDownMs > 0) {
+    downtimeMinutes = Math.round((trapDownMs / 60000) * 10) / 10;
+    uptimePct = Math.round(Math.max(0, 100 - ((trapDownMs / windowMs) * 100)) * 100) / 100;
+  } else if (curStatusStr) {
+    uptimePct = isCurrentlyDown ? 0 : 100;
+    downtimeMinutes = isCurrentlyDown ? Math.round(windowMs / 60000) : 0;
+  }
+
+  // Downsample only when > 120 raw samples so charts stay ultra-responsive while keeping exact peaks
+  var maxPoints = 120;
+  var points = [];
+  if (samples.length <= maxPoints) {
+    points = samples.map(function(s) {
+      return {
+        ts: s.ts,
+        iso: new Date(s.ts).toISOString(),
+        operUp: s.operUp,
+        inBps: s.inBps,
+        peakInBps: s.inBps,
+        outBps: s.outBps,
+        peakOutBps: s.outBps,
+        rxDbm: s.rxDbm !== null ? Math.round(s.rxDbm * 100) / 100 : null,
+        txDbm: s.txDbm !== null ? Math.round(s.txDbm * 100) / 100 : null,
+        errDelta: s.errDelta !== null ? s.errDelta : 0,
+        cpuPct: s.cpuPct !== null ? Math.round(s.cpuPct * 10) / 10 : null,
+        memPct: s.memPct !== null ? Math.round(s.memPct * 10) / 10 : null,
+        tempC: s.tempC !== null ? Math.round(s.tempC * 10) / 10 : null,
+        upPorts: s.upPorts,
+        downPorts: s.downPorts
+      };
+    });
+  } else {
+    var bucketMs = Math.max(60000, Math.ceil(windowMs / maxPoints));
+    var bMap = {};
+    var bOrder = [];
+    samples.forEach(function(s) {
+      var bk = Math.floor(s.ts / bucketMs) * bucketMs;
+      if (!bMap[bk]) {
+        bMap[bk] = {
+          ts: bk, cnt: 0, upCnt: 0, stCnt: 0,
+          inSum: 0, inCnt: 0, inMax: 0,
+          outSum: 0, outCnt: 0, outMax: 0,
+          rxSum: 0, rxCnt: 0, txSum: 0, txCnt: 0,
+          errSum: 0,
+          cpuSum: 0, cpuCnt: 0, memSum: 0, memCnt: 0, tempSum: 0, tempCnt: 0,
+          upPorts: null, downPorts: null
+        };
+        bOrder.push(bk);
+      }
+      var b = bMap[bk];
+      b.cnt++;
+      if (s.operUp !== null) { b.stCnt++; if (s.operUp >= 1) b.upCnt++; }
+      if (s.inBps !== null) { b.inSum += s.inBps; b.inCnt++; if (s.inBps > b.inMax) b.inMax = s.inBps; }
+      if (s.outBps !== null) { b.outSum += s.outBps; b.outCnt++; if (s.outBps > b.outMax) b.outMax = s.outBps; }
+      if (s.rxDbm !== null) { b.rxSum += s.rxDbm; b.rxCnt++; }
+      if (s.txDbm !== null) { b.txSum += s.txDbm; b.txCnt++; }
+      if (s.errDelta !== null && s.errDelta > 0) b.errSum += s.errDelta;
+      if (s.cpuPct !== null) { b.cpuSum += s.cpuPct; b.cpuCnt++; }
+      if (s.memPct !== null) { b.memSum += s.memPct; b.memCnt++; }
+      if (s.tempC !== null) { b.tempSum += s.tempC; b.tempCnt++; }
+      if (s.upPorts !== null) b.upPorts = s.upPorts;
+      if (s.downPorts !== null) b.downPorts = s.downPorts;
+    });
+    points = bOrder.map(function(bk) {
+      var b = bMap[bk];
+      return {
+        ts: b.ts,
+        iso: new Date(b.ts).toISOString(),
+        operUp: b.stCnt ? (b.upCnt === b.stCnt ? 1 : (b.upCnt === 0 ? 0 : Math.round((b.upCnt / b.stCnt) * 100) / 100)) : null,
+        inBps: b.inCnt ? Math.round(b.inSum / b.inCnt) : null,
+        peakInBps: b.inCnt ? Math.round(b.inMax) : null,
+        outBps: b.outCnt ? Math.round(b.outSum / b.outCnt) : null,
+        peakOutBps: b.outCnt ? Math.round(b.outMax) : null,
+        rxDbm: b.rxCnt ? Math.round((b.rxSum / b.rxCnt) * 100) / 100 : null,
+        txDbm: b.txCnt ? Math.round((b.txSum / b.txCnt) * 100) / 100 : null,
+        errDelta: b.errSum,
+        cpuPct: b.cpuCnt ? Math.round((b.cpuSum / b.cpuCnt) * 10) / 10 : null,
+        memPct: b.memCnt ? Math.round((b.memSum / b.memCnt) * 10) / 10 : null,
+        tempC: b.tempCnt ? Math.round((b.tempSum / b.tempCnt) * 10) / 10 : null,
+        upPorts: b.upPorts,
+        downPorts: b.downPorts
+      };
+    });
+  }
+
+  var latestPt = samples.length ? samples[samples.length - 1] : null;
+  var portsSummary = (swPorts || []).map(function(p) {
+    return {
+      portId: clean_(p.PORT_ID),
+      portName: clean_(p.PORT_NAME),
+      portType: clean_(p.PORT_TYPE),
+      operStatus: clean_(p.OPERATIONAL_STATUS),
+      notes: clean_(p.NOTES)
+    };
+  });
+
+  return {
+    success: true,
+    mode: isPortMode ? "port" : "switch",
+    source: sourceTag || "ring_buffer",
+    rangeHours: rangeHours,
+    rangeLabel: rangeHours <= 6 ? "6 Jam" : (rangeHours <= 24 ? "24 Jam" : "7 Hari"),
+    generatedAt: new Date(nowMs).toISOString(),
+    switchInfo: {
+      switchId: clean_(sw.SWITCH_ID),
+      hostname: clean_(sw.HOSTNAME),
+      vendor: clean_(sw.VENDOR),
+      model: clean_(sw.MODEL),
+      snmpVersion: clean_(sw.SNMP_VERSION) || "v2c",
+      status: clean_(sw.STATUS)
+    },
+    portInfo: isPortMode ? {
+      portId: clean_(port.PORT_ID),
+      portName: clean_(port.PORT_NAME),
+      portType: clean_(port.PORT_TYPE),
+      operStatus: clean_(port.OPERATIONAL_STATUS),
+      notes: clean_(port.NOTES)
+    } : null,
+    sla: {
+      uptimePct: uptimePct,
+      downtimeMinutes: downtimeMinutes,
+      outageCount: outageCount,
+      flapCount: flapCount,
+      currentStatus: curStatusStr,
+      windowHours: rangeHours
+    },
+    stats: {
+      sampleCount: samples.length,
+      avgInBps: inCnt ? Math.round(inSum / inCnt) : null,
+      peakInBps: inCnt ? Math.round(peakIn) : null,
+      latestInBps: latestPt ? latestPt.inBps : null,
+      avgOutBps: outCnt ? Math.round(outSum / outCnt) : null,
+      peakOutBps: outCnt ? Math.round(peakOut) : null,
+      latestOutBps: latestPt ? latestPt.outBps : null,
+      minRxDbm: minRx !== null ? Math.round(minRx * 100) / 100 : null,
+      maxRxDbm: maxRx !== null ? Math.round(maxRx * 100) / 100 : null,
+      avgRxDbm: rxCnt ? Math.round((rxSum / rxCnt) * 100) / 100 : null,
+      latestRxDbm: latestRx !== null ? Math.round(latestRx * 100) / 100 : null,
+      latestTxDbm: latestTx !== null ? Math.round(latestTx * 100) / 100 : null,
+      totalErrDelta: totalErrDelta,
+      avgCpuPct: cpuCnt ? Math.round((cpuSum / cpuCnt) * 10) / 10 : null,
+      peakCpuPct: peakCpu !== null ? Math.round(peakCpu * 10) / 10 : null,
+      avgMemPct: memCnt ? Math.round((memSum / memCnt) * 10) / 10 : null,
+      avgTempC: tempCnt ? Math.round((tempSum / tempCnt) * 10) / 10 : null,
+      peakTempC: peakTemp !== null ? Math.round(peakTemp * 10) / 10 : null
+    },
+    points: points,
+    events: events.slice(0, 60),
+    ports: portsSummary
+  };
+}
+
+function apiGetTelemetryHistoryWithSamples_(sessionToken, payload, externalSamples, sourceTag) {
+  requireAuth_(sessionToken, "master:view");
+  payload = payload || {};
+  var swId = clean_(payload.switchId);
+  var pId = clean_(payload.portId);
+  if (!swId) throw new Error("Switch ID wajib diisi.");
+  var sw = findById_(DB.SWITCH, "SWITCH_ID", swId);
+  if (!sw) throw new Error("Switch tidak ditemukan.");
+  var swPorts = readObjects_(DB.PORT).filter(function(p) { return clean_(p.SWITCH_ID) === swId; });
+  var port = null;
+  if (pId) {
+    port = swPorts.find(function(p) { return clean_(p.PORT_ID) === pId; }) || null;
+    if (!port) throw new Error("Port tidak ditemukan pada switch ini.");
+  }
+  var rangeHours = parseTelemetryRangeHours_(payload);
+  var sinceMs = Date.now() - (rangeHours * 3600 * 1000);
+  var samples = Array.isArray(externalSamples) && externalSamples.length > 0
+    ? externalSamples
+    : readLocalRingTelemetrySamples_(sw, pId, sinceMs);
+  var traps = readObjects_(DB.SNMP_TRAPS);
+  return buildTelemetryHistoryResponse_(sw, port, swPorts, samples, traps, rangeHours, Array.isArray(externalSamples) && externalSamples.length > 0 ? (sourceTag || "mysql_history") : "ring_buffer");
+}
+
+function apiGetTelemetryHistory(sessionToken, payload) {
+  return apiGetTelemetryHistoryWithSamples_(sessionToken, payload, null, "ring_buffer");
+}
+
+function formatTelemetryHistoryCsv_(histRes) {
+  var rows = histRes && Array.isArray(histRes.points) ? histRes.points : [];
+  var isPort = histRes && histRes.mode === "port";
+  var headers = isPort
+    ? ["Timestamp_ISO", "Switch", "Port", "Oper_Up", "In_bps", "Peak_In_bps", "Out_bps", "Peak_Out_bps", "Rx_dBm", "Tx_dBm", "Err_Delta"]
+    : ["Timestamp_ISO", "Switch", "Oper_Up", "Agg_In_bps", "Peak_In_bps", "Agg_Out_bps", "Peak_Out_bps", "CPU_Pct", "Mem_Pct", "Temp_C", "Up_Ports", "Down_Ports"];
+  var esc = function(v) {
+    var s = v === null || v === undefined ? "" : String(v);
+    return /[",\n\r]/.test(s) ? ('"' + s.replace(/"/g, '""') + '"') : s;
+  };
+  var swName = (histRes && histRes.switchInfo && histRes.switchInfo.hostname) || "switch";
+  var portName = (histRes && histRes.portInfo && histRes.portInfo.portName) || "";
+  var lines = [headers.join(",")];
+  rows.forEach(function(pt) {
+    var vals = isPort
+      ? [pt.iso, swName, portName, pt.operUp, pt.inBps, pt.peakInBps, pt.outBps, pt.peakOutBps, pt.rxDbm, pt.txDbm, pt.errDelta]
+      : [pt.iso, swName, pt.operUp, pt.inBps, pt.peakInBps, pt.outBps, pt.peakOutBps, pt.cpuPct, pt.memPct, pt.tempC, pt.upPorts, pt.downPorts];
+    lines.push(vals.map(esc).join(","));
+  });
+  var safeSlug = (swName + (portName ? "_" + portName : "")).replace(/[^a-zA-Z0-9_-]+/g, "_");
+  return {
+    success: true,
+    filename: "WizeHub_Telemetry_" + safeSlug + "_" + (histRes.rangeHours || 24) + "h.csv",
+    content: lines.join("\r\n"),
+    rowCount: rows.length
+  };
+}
+
+function apiExportTelemetryHistoryCsv(sessionToken, payload) {
+  var hist = apiGetTelemetryHistory(sessionToken, payload);
+  return formatTelemetryHistoryCsv_(hist);
 }

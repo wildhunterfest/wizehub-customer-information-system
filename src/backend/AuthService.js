@@ -464,7 +464,24 @@ function canUserAccessCustomer_(auth, customer) {
 
 function maskSwitchForAuth_(auth, sw) {
   var copy = toClientObject_(sw);
-  if (!auth || !auth.permissions["sensitive:view_mgmt_ip"]) {
+  var canViewMgmt = !!(auth && auth.permissions && auth.permissions["sensitive:view_mgmt_ip"]);
+  var rawV3 = parseJsonSafe_(copy.SNMP_V3_CONFIG_JSON, null);
+  if (rawV3 && typeof rawV3 === "object" && clean_(rawV3.username)) {
+    copy.SNMP_V3_SUMMARY = {
+      username: canViewMgmt ? clean_(rawV3.username) : "Restricted",
+      securityLevel: clean_(rawV3.securityLevel) || "authPriv",
+      authProtocol: clean_(rawV3.authProtocol) || "SHA",
+      privProtocol: clean_(rawV3.privProtocol) || "AES",
+      contextName: canViewMgmt ? clean_(rawV3.contextName) : "",
+      hasAuthPassword: !!clean_(rawV3.authPassword),
+      hasPrivPassword: !!clean_(rawV3.privPassword)
+    };
+  } else {
+    copy.SNMP_V3_SUMMARY = null;
+  }
+  // Never expose plaintext SNMPv3 passwords to any frontend/client payload
+  delete copy.SNMP_V3_CONFIG_JSON;
+  if (!canViewMgmt) {
     copy.MANAGEMENT_IP = copy.MANAGEMENT_IP ? "Restricted" : "";
     copy.SNMP_COMMUNITY = copy.SNMP_COMMUNITY ? "Restricted" : "";
   }

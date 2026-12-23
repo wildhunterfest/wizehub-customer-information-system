@@ -4153,6 +4153,7 @@ function openPortPreviewPopover(ev, portId) {
       <div class="port-preview-foot">
         <span data-live-badge="1"></span>
         <div class="port-preview-actions">
+          ${cached.switchId && cached.isSnmpLive ? `<button type="button" class="port-preview-act" title="Lihat grafik histori traffic, optik &amp; SLA uptime port" onclick="openTelemetryHistoryModal('${escapeHtml(cached.switchId)}', '${escapeHtml(portId)}')">Histori</button>` : ''}
           <button type="button" class="port-preview-act" onclick="copyPortPreviewPopoverText()">Salin</button>
           ${cached.canConnect ? `<button type="button" class="port-preview-act act-brand" onclick="connectClientFromPreviewPopover('${escapeHtml(portId)}')">+ Client</button>` : ''}
           ${cached.canManage ? `<button type="button" class="port-preview-act act-primary" onclick="editPortFromPreviewPopover('${escapeHtml(portId)}')">Edit Port</button>` : ''}
@@ -5164,11 +5165,11 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                         ${snmpPillLabel ? `<span class="badge ${snmpBadgeCls}" title="${escapeHtml(snmpReason || 'Status SNMP')}"><span class="w-1.5 h-1.5 rounded-full ${liveDotCls} inline-block"></span> ${escapeHtml(snmpPillLabel)}</span>` : ''}
                         ${physTotal ? `<span class="text-[10px] font-mono text-slate-500 font-semibold">${upPct}% isi</span>` : ''}
                       </div>
-                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span>${snmpActive ? ' · <span class="font-mono text-slate-500">SNMP ' + escapeHtml(sw.SNMP_VERSION || 'v2c') + '</span>' : ''} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${(!isSnmpIssue && snmpReason && snmpState === 'connected') ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(snmpReason) + '</span>' : ''}${(!isSnmpIssue && snmpCheckedAt) ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(snmpCheckedAt)) + ')</span>' : ''}</div>
+                      <div class="text-[10px] text-slate-400 mt-0.5">${escapeHtml((sw.VENDOR || '—') + (sw.MODEL ? ' ' + sw.MODEL : ''))} · Mgmt IP: <span class="font-mono">${escapeHtml(sw.MANAGEMENT_IP || '—')}</span>${snmpActive ? ' · <span class="font-mono text-slate-500">SNMP ' + escapeHtml(sw.SNMP_VERSION || 'v2c') + ((sw.SNMP_VERSION === 'v3' && sw.SNMP_V3_SUMMARY) ? (' (' + escapeHtml(sw.SNMP_V3_SUMMARY.securityLevel || 'authPriv') + (sw.SNMP_V3_SUMMARY.authProtocol ? ' · ' + escapeHtml(sw.SNMP_V3_SUMMARY.authProtocol) : '') + (sw.SNMP_V3_SUMMARY.privProtocol ? '/' + escapeHtml(sw.SNMP_V3_SUMMARY.privProtocol) : '') + ')') : '') + '</span>' : ''} · Hybrid: ${isTruthy(sw.SUPPORTS_HYBRID) ? 'Ya' : 'Tidak'}${(!isSnmpIssue && snmpReason && snmpState === 'connected') ? ' · <span class="text-slate-600 font-semibold">' + escapeHtml(snmpReason) + '</span>' : ''}${(!isSnmpIssue && snmpCheckedAt) ? ' <span class="text-slate-400">(' + escapeHtml(formatDate(snmpCheckedAt)) + ')</span>' : ''}</div>
                       ${swTelChips.length ? `<div class="flex flex-wrap items-center gap-1 mt-1">${swTelChips.join('')}</div>` : ''}
                       ${isSnmpIssue ? `
                         <div class="mt-1.5 rounded-lg border px-2.5 py-1 text-[10.5px] flex flex-wrap items-center justify-between gap-2 ${issueBannerCls}">
-                          <span><b>${issueIcon} ${escapeHtml(snmpPillLabel)}:</b> ${escapeHtml(snmpReason || 'Periksa IP, SNMP Community, atau konektivitas port UDP 161.')}</span>
+                          <span><b>${issueIcon} ${escapeHtml(snmpPillLabel)}:</b> ${escapeHtml(snmpReason || 'Periksa IP, kredensial SNMP, atau konektivitas port UDP 161.')}</span>
                           ${snmpCheckedAt ? `<span class="font-mono text-[9.5px] opacity-80">${escapeHtml(formatDate(snmpCheckedAt))}</span>` : ''}
                         </div>` : (snmpState === 'pending' ? `
                         <div class="mt-1 text-[10px] text-sky-600">◌ SNMP aktif — menunggu hasil sync pertama (atau klik <b>↻ SNMP</b> untuk uji koneksi).</div>` : '')}
@@ -5180,6 +5181,7 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
                       <button type="button" class="text-[10.5px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md px-2 py-0.5" onclick="toggleSwitchExpand('${escapeHtml(sw.SWITCH_ID)}', ${swDefaultOpen})">${isSwExpanded ? '▴ Show Less' : '▾ Show More'}</button>
+                      ${snmpActive ? `<button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-slate-700 inline-flex items-center gap-1" title="Grafik histori traffic, optik, CPU/suhu &amp; SLA uptime (6j / 24j / 7h)" onclick="openTelemetryHistoryModal('${escapeHtml(sw.SWITCH_ID)}', '')">${safeIco('history', 'ui-ico-xs')}Histori</button>` : ''}
                       ${sw.MAINTENANCE ? `<span class="badge badge-amber !text-[9.5px]" title="Alert SNMP di-mute s.d. ${escapeHtml(formatDateTime(sw.MAINTENANCE.untilIso))}${sw.MAINTENANCE.reason ? ' — ' + escapeHtml(sw.MAINTENANCE.reason) : ''}">Maintenance s.d. ${escapeHtml(new Date(sw.MAINTENANCE.untilIso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
                       ${canManage && snmpActive ? `<button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] ${sw.MAINTENANCE ? 'text-amber-700 font-semibold' : 'text-slate-600'}" title="${sw.MAINTENANCE ? 'Nonaktifkan Maintenance Mode / Mute Alert' : 'Aktifkan Maintenance Mode (Mute Alert SNMP sementara)'}" onclick="toggleSwitchMaintenancePrompt('${escapeHtml(sw.SWITCH_ID)}', '${escapeHtml(sw.HOSTNAME)}', ${sw.MAINTENANCE ? 'true' : 'false'})">${sw.MAINTENANCE ? 'Unmute' : 'Mute'}</button>` : ''}
                       ${canManage && snmpActive ? `<button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-emerald-700" title="Sync status port, rate &amp; VLAN via SNMP sekarang" onclick="syncSwitchSnmpAction('${escapeHtml(sw.SWITCH_ID)}', this)">↻ SNMP</button>` : ''}
@@ -9688,17 +9690,31 @@ function toggleSwitchInitPortsBox() {
 
 function onSwitchSnmpInput() {
   const hasIp = !!valueOf('mSwIp');
-  const hasComm = !!valueOf('mSwSnmpCommunity');
   const verVal = valueOf('mSwSnmpVersion') || 'v2c';
-  const verLabel = verVal === 'v1' ? 'SNMP v1' : (verVal === 'auto' ? 'SNMP Auto (v2c → v1)' : 'SNMP v2c');
+  const isV3 = verVal === 'v3';
+  const commWrap = document.getElementById('mSwSnmpCommWrap');
+  const v3Sec = document.getElementById('mSwSnmpV3Section');
+  if (commWrap) commWrap.classList.toggle('hidden', isV3);
+  if (v3Sec) v3Sec.classList.toggle('hidden', !isV3);
+
+  const secLevel = valueOf('mSwV3SecLevel') || 'authPriv';
+  const authWrap = document.getElementById('mSwV3AuthWrap');
+  const privWrap = document.getElementById('mSwV3PrivWrap');
+  if (authWrap) authWrap.classList.toggle('hidden', !isV3 || secLevel === 'noAuthNoPriv');
+  if (privWrap) privWrap.classList.toggle('hidden', !isV3 || secLevel !== 'authPriv');
+
+  const hasCreds = isV3 ? !!valueOf('mSwV3User') : !!valueOf('mSwSnmpCommunity');
+  const verLabel = isV3
+    ? `SNMP v3 (${secLevel})`
+    : (verVal === 'v1' ? 'SNMP v1' : (verVal === 'auto' ? 'SNMP Auto (v2c → v1)' : 'SNMP v2c'));
   const hint = document.getElementById('mSwSnmpAutoHint');
   if (hint) {
-    hint.textContent = `⚡ Mode ${verLabel} Aktif: Hostname, Vendor/Tipe Switch, seluruh Port, Rate, LAG & VLAN akan dideteksi dan dipetakan otomatis.`;
-    hint.classList.toggle('hidden', !(hasIp && hasComm));
+    hint.textContent = `Mode ${verLabel} Aktif: Hostname, Vendor/Tipe Switch, seluruh Port, Rate, LAG & VLAN akan dideteksi dan dipetakan otomatis.`;
+    hint.classList.toggle('hidden', !(hasIp && hasCreds));
   }
   const isCreate = !valueOf('mSwId');
   const genChk = document.getElementById('mSwAutoGeneratePorts');
-  if (isCreate && genChk && hasIp && hasComm) {
+  if (isCreate && genChk && hasIp && hasCreds) {
     genChk.checked = false;
     toggleSwitchInitPortsBox();
   }
@@ -9798,8 +9814,31 @@ async function openMasterSwitchModal(swId = '', presetRackId = '') {
   const snmpVer = document.getElementById('mSwSnmpVersion');
   if (snmpVer) {
     const rawVer = String((item && item.SNMP_VERSION) || 'v2c').trim().toLowerCase();
-    snmpVer.value = (rawVer === 'v1' || rawVer === 'auto') ? rawVer : 'v2c';
+    snmpVer.value = (rawVer === 'v1' || rawVer === 'v3' || rawVer === 'auto') ? rawVer : 'v2c';
   }
+  const v3Sum = (item && item.SNMP_V3_SUMMARY) ? item.SNMP_V3_SUMMARY : null;
+  const v3UserEl = document.getElementById('mSwV3User');
+  if (v3UserEl) v3UserEl.value = (v3Sum && v3Sum.username && v3Sum.username !== 'Restricted') ? v3Sum.username : '';
+  const v3SecEl = document.getElementById('mSwV3SecLevel');
+  if (v3SecEl) v3SecEl.value = (v3Sum && v3Sum.securityLevel) ? v3Sum.securityLevel : 'authPriv';
+  const v3AuthPEl = document.getElementById('mSwV3AuthProto');
+  if (v3AuthPEl) v3AuthPEl.value = (v3Sum && v3Sum.authProtocol) ? v3Sum.authProtocol : 'SHA';
+  const v3PrivPEl = document.getElementById('mSwV3PrivProto');
+  if (v3PrivPEl) v3PrivPEl.value = (v3Sum && v3Sum.privProtocol) ? v3Sum.privProtocol : 'AES';
+  const v3CtxEl = document.getElementById('mSwV3Context');
+  if (v3CtxEl) v3CtxEl.value = (v3Sum && v3Sum.contextName) ? v3Sum.contextName : '';
+  const v3AuthPassEl = document.getElementById('mSwV3AuthPass');
+  if (v3AuthPassEl) {
+    v3AuthPassEl.value = '';
+    v3AuthPassEl.placeholder = (v3Sum && v3Sum.hasAuthPassword) ? '•••••••• (tersimpan, kosongkan untuk tetap)' : 'Masukkan Auth Password (min. 8 char)';
+  }
+  const v3PrivPassEl = document.getElementById('mSwV3PrivPass');
+  if (v3PrivPassEl) {
+    v3PrivPassEl.value = '';
+    v3PrivPassEl.placeholder = (v3Sum && v3Sum.hasPrivPassword) ? '•••••••• (tersimpan, kosongkan untuk tetap)' : 'Masukkan Privacy Password (min. 8 char)';
+  }
+  document.getElementById('mSwV3AuthHint')?.classList.toggle('hidden', !(v3Sum && v3Sum.hasAuthPassword));
+  document.getElementById('mSwV3PrivHint')?.classList.toggle('hidden', !(v3Sum && v3Sum.hasPrivPassword));
   const initSec = document.getElementById('mSwInitPortsSection');
   if (initSec) initSec.classList.toggle('hidden', !!item);
   document.getElementById('mSwDeleteBtn')?.classList.toggle('hidden', !item || !state.permissions['master:manage']);
@@ -9828,7 +9867,17 @@ async function submitMasterSwitch(e, confirmImpact = false) {
   setBtnLoading('mSwSubmitBtn', true);
   try {
     const swIdVal = valueOf('mSwId');
+    const snmpVerVal = valueOf('mSwSnmpVersion') || 'v2c';
     const shouldInitPorts = !swIdVal && !!document.getElementById('mSwAutoGeneratePorts')?.checked;
+    const snmpV3Payload = snmpVerVal === 'v3' ? {
+      username: valueOf('mSwV3User'),
+      securityLevel: valueOf('mSwV3SecLevel') || 'authPriv',
+      authProtocol: valueOf('mSwV3AuthProto') || 'SHA',
+      authPassword: valueOf('mSwV3AuthPass'),
+      privProtocol: valueOf('mSwV3PrivProto') || 'AES',
+      privPassword: valueOf('mSwV3PrivPass'),
+      contextName: valueOf('mSwV3Context')
+    } : null;
     const res = await apiCall('apiSaveSwitch', {
       switchId: swIdVal,
       dcId: valueOf('mSwDcId'),
@@ -9840,8 +9889,9 @@ async function submitMasterSwitch(e, confirmImpact = false) {
       managementIp: valueOf('mSwIp'),
       status: valueOf('mSwStatus'),
       supportsHybrid: document.getElementById('mSwHybrid').checked,
-      snmpVersion: valueOf('mSwSnmpVersion') || 'v2c',
-      snmpCommunity: valueOf('mSwSnmpCommunity'),
+      snmpVersion: snmpVerVal,
+      snmpCommunity: snmpVerVal === 'v3' ? '' : valueOf('mSwSnmpCommunity'),
+      snmpV3: snmpV3Payload,
       initialPortCount: shouldInitPorts ? (parseInt(valueOf('mSwInitPortCount'), 10) || 24) : 0,
       portPrefix: shouldInitPorts ? (document.getElementById('mSwInitPortPrefix').value || 'Ethernet1/') : '',
       portType: shouldInitPorts ? valueOf('mSwInitPortType') : '',
@@ -9863,6 +9913,401 @@ async function submitMasterSwitch(e, confirmImpact = false) {
     await refreshAfterMasterSave().catch(() => {});
   } finally {
     setBtnLoading('mSwSubmitBtn', false);
+  }
+}
+
+/**************** TELEMETRY HISTORY & SLA UPTIME CHARTS (24H / 7D) ****************/
+
+const telemetryHistoryState = {
+  switchId: '',
+  portId: '',
+  range: '24h',
+  lastData: null,
+  trafficChart: null,
+  secondaryChart: null
+};
+
+function destroyTelemetryHistoryCharts() {
+  try { if (telemetryHistoryState.trafficChart) telemetryHistoryState.trafficChart.destroy(); } catch (_e) {}
+  try { if (telemetryHistoryState.secondaryChart) telemetryHistoryState.secondaryChart.destroy(); } catch (_e) {}
+  telemetryHistoryState.trafficChart = null;
+  telemetryHistoryState.secondaryChart = null;
+}
+
+function closeTelemetryHistoryModal() {
+  destroyTelemetryHistoryCharts();
+  closeModal('telemetryHistoryModal');
+}
+
+function openTelemetryHistoryModal(switchId, portId = '') {
+  if (!switchId) return;
+  closePortPreviewPopover();
+  telemetryHistoryState.switchId = switchId;
+  telemetryHistoryState.portId = portId || '';
+  telemetryHistoryState.range = telemetryHistoryState.range || '24h';
+  syncTelemetryRangeButtons();
+  openModal('telemetryHistoryModal');
+  loadTelemetryHistoryData();
+}
+
+function syncTelemetryRangeButtons() {
+  document.querySelectorAll('#thRangeBtns [data-th-range]').forEach(btn => {
+    btn.classList.toggle('active', btn.dataset.thRange === telemetryHistoryState.range);
+  });
+}
+
+function setTelemetryHistoryRange(range) {
+  telemetryHistoryState.range = range || '24h';
+  syncTelemetryRangeButtons();
+  loadTelemetryHistoryData();
+}
+
+function onTelemetryTargetPortChange() {
+  const sel = document.getElementById('thTargetPortSel');
+  telemetryHistoryState.portId = sel ? String(sel.value || '') : '';
+  loadTelemetryHistoryData();
+}
+
+function formatTelemetryTimeLabel(tsMs, rangeHours) {
+  const d = new Date(tsMs);
+  if (isNaN(d.getTime())) return '';
+  if (rangeHours > 24) {
+    return d.toLocaleString('id-ID', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+async function loadTelemetryHistoryData() {
+  const loadEl = document.getElementById('thLoadingBox');
+  const kpiEl = document.getElementById('thKpiRow');
+  const emptyEl = document.getElementById('thEmptyBox');
+  const chartsEl = document.getElementById('thChartsGrid');
+  const evBody = document.getElementById('thEventsBody');
+  const evCnt = document.getElementById('thEventsCount');
+  if (loadEl) loadEl.classList.remove('hidden');
+  if (emptyEl) emptyEl.classList.add('hidden');
+  if (chartsEl) chartsEl.classList.add('hidden');
+  if (kpiEl) kpiEl.innerHTML = '';
+
+  try {
+    const res = await apiCall('apiGetTelemetryHistory', {
+      switchId: telemetryHistoryState.switchId,
+      portId: telemetryHistoryState.portId,
+      range: telemetryHistoryState.range
+    });
+    telemetryHistoryState.lastData = res;
+    if (loadEl) loadEl.classList.add('hidden');
+
+    const sw = res.switchInfo || {};
+    const pt = res.portInfo || null;
+    const isPort = res.mode === 'port' && pt;
+    const titleEl = document.getElementById('thModalTitle');
+    const subEl = document.getElementById('thModalSubtitle');
+    const srcEl = document.getElementById('thSourceBadge');
+    if (titleEl) titleEl.textContent = isPort ? `${sw.hostname} · ${pt.portName}` : `${sw.hostname} (Keseluruhan Switch)`;
+    if (subEl) {
+      subEl.textContent = isPort
+        ? `${pt.portType || 'Port'} · Status: ${pt.operStatus || '—'}${pt.notes ? ' · ' + pt.notes : ''}`
+        : `${[sw.vendor, sw.model].filter(Boolean).join(' ') || 'Switch'} · SNMP ${sw.snmpVersion || 'v2c'} · Rentang ${res.rangeLabel || '24 Jam'}`;
+    }
+    if (srcEl) {
+      srcEl.textContent = res.source === 'mysql_history'
+        ? `SQL 7d · ${(res.stats && res.stats.sampleCount) || 0} sampel`
+        : `Cache · ${(res.stats && res.stats.sampleCount) || 0} sampel`;
+    }
+
+    const sel = document.getElementById('thTargetPortSel');
+    if (sel) {
+      const portOpts = (res.ports || []).map(p => {
+        const desc = p.notes ? ` — ${String(p.notes).slice(0, 32)}` : '';
+        return `<option value="${escapeHtml(p.portId)}">${escapeHtml(p.portName)} (${escapeHtml(p.operStatus || '—')})${escapeHtml(desc)}</option>`;
+      }).join('');
+      sel.innerHTML = `<option value="">Seluruh Switch (${escapeHtml(sw.hostname || 'Switch')})</option>${portOpts}`;
+      sel.value = telemetryHistoryState.portId || '';
+    }
+
+    const sla = res.sla || {};
+    const st = res.stats || {};
+    const slaPctTxt = (sla.uptimePct !== null && sla.uptimePct !== undefined) ? `${Number(sla.uptimePct).toFixed(2)}%` : '—';
+    const slaCls = sla.uptimePct === null || sla.uptimePct === undefined
+      ? 'text-slate-600'
+      : (sla.uptimePct >= 99.5 ? 'text-emerald-600' : (sla.uptimePct >= 97 ? 'text-amber-600' : 'text-rose-600'));
+    const kpi3Html = isPort
+      ? `<div class="rounded-xl border border-slate-200 p-3 bg-white">
+           <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Optik SFP (Rx dBm)</div>
+           <div class="font-mono font-extrabold text-[17px] mt-1 ${st.minRxDbm !== null && st.minRxDbm <= -26 ? 'text-rose-600' : (st.minRxDbm !== null && st.minRxDbm <= -22 ? 'text-amber-600' : 'text-slate-800')}">${st.latestRxDbm !== null ? st.latestRxDbm.toFixed(1) + ' dBm' : '—'}</div>
+           <div class="text-[10px] text-slate-500 mt-0.5">${st.minRxDbm !== null ? `Min ${st.minRxDbm.toFixed(1)} · Avg ${st.avgRxDbm.toFixed(1)} dBm` : 'Sensor DDM tidak tersedia'}</div>
+         </div>`
+      : `<div class="rounded-xl border border-slate-200 p-3 bg-white">
+           <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">CPU &amp; Suhu Switch</div>
+           <div class="font-mono font-extrabold text-[17px] mt-1 text-slate-800">${st.avgCpuPct !== null ? st.avgCpuPct + '%' : '—'}${st.avgTempC !== null ? ' · ' + st.avgTempC + '°C' : ''}</div>
+           <div class="text-[10px] text-slate-500 mt-0.5">${st.peakCpuPct !== null ? `Peak CPU ${st.peakCpuPct}%` : 'Sensor CPU —'}${st.peakTempC !== null ? ` · Peak ${st.peakTempC}°C` : ''}</div>
+         </div>`;
+
+    if (kpiEl) {
+      kpiEl.innerHTML = `
+        <div class="rounded-xl border border-slate-200 p-3 bg-white">
+          <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">SLA Uptime (${escapeHtml(res.rangeLabel || '')})</div>
+          <div class="font-mono font-extrabold text-[18px] mt-1 ${slaCls}">${escapeHtml(slaPctTxt)}</div>
+          <div class="text-[10px] text-slate-500 mt-0.5">Downtime ~${sla.downtimeMinutes || 0} mnt · ${sla.outageCount || 0} outage</div>
+        </div>
+        <div class="rounded-xl border border-slate-200 p-3 bg-white">
+          <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">Traffic Rata-Rata / Peak</div>
+          <div class="font-mono font-bold text-[12.5px] mt-1 text-emerald-700">↓ ${st.avgInBps !== null ? formatLivePortBps(st.avgInBps) : '—'} <span class="text-slate-400 font-normal">/ pk ${st.peakInBps !== null ? formatLivePortBps(st.peakInBps) : '—'}</span></div>
+          <div class="font-mono font-bold text-[12.5px] text-sky-700">↑ ${st.avgOutBps !== null ? formatLivePortBps(st.avgOutBps) : '—'} <span class="text-slate-400 font-normal">/ pk ${st.peakOutBps !== null ? formatLivePortBps(st.peakOutBps) : '—'}</span></div>
+        </div>
+        ${kpi3Html}
+        <div class="rounded-xl border border-slate-200 p-3 bg-white">
+          <div class="text-[10px] uppercase tracking-wider font-bold text-slate-400">${isPort ? 'CRC / Error Delta' : 'Flapping &amp; Insiden'}</div>
+          <div class="font-mono font-extrabold text-[17px] mt-1 ${(st.totalErrDelta || 0) > 0 || (sla.flapCount || 0) > 0 ? 'text-amber-600' : 'text-slate-800'}">${isPort ? (st.totalErrDelta || 0) : (sla.flapCount || 0)}</div>
+          <div class="text-[10px] text-slate-500 mt-0.5">${isPort ? `Flap port: ${sla.flapCount || 0} kali` : `Total event SNMP: ${(res.events || []).length}`}</div>
+        </div>`;
+    }
+
+    const pts = Array.isArray(res.points) ? res.points : [];
+    if (!pts.length) {
+      destroyTelemetryHistoryCharts();
+      if (emptyEl) emptyEl.classList.remove('hidden');
+      if (chartsEl) chartsEl.classList.add('hidden');
+    } else {
+      if (emptyEl) emptyEl.classList.add('hidden');
+      if (chartsEl) chartsEl.classList.remove('hidden');
+      renderTelemetryHistoryCharts(res);
+    }
+
+    const evs = Array.isArray(res.events) ? res.events : [];
+    if (evCnt) evCnt.textContent = `${evs.length} event`;
+    if (evBody) {
+      if (!evs.length) {
+        evBody.innerHTML = '<div class="px-4 py-5 text-center text-slate-400">Tidak ada insiden atau perubahan status port pada rentang waktu ini.</div>';
+      } else {
+        evBody.innerHTML = evs.map(ev => {
+          const badgeCls = ev.severity === 'High' ? 'badge-red' : (ev.severity === 'Warning' ? 'badge-yellow' : 'badge-green');
+          return `<div class="px-4 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div class="min-w-0 flex items-center gap-2">
+              <span class="badge ${badgeCls} !text-[9.5px] font-mono shrink-0">${escapeHtml(ev.trapType || 'event')}</span>
+              <span class="text-slate-700 truncate">${escapeHtml(ev.summary || '—')}</span>
+            </div>
+            <span class="font-mono text-[10px] text-slate-400 shrink-0">${escapeHtml(formatDate(ev.receivedAt))}</span>
+          </div>`;
+        }).join('');
+      }
+    }
+  } catch (err) {
+    if (loadEl) loadEl.classList.add('hidden');
+    showToast(err.message || 'Gagal memuat histori telemetri.', 'error');
+  }
+}
+
+function renderTelemetryHistoryCharts(res) {
+  destroyTelemetryHistoryCharts();
+  if (typeof Chart === 'undefined') return;
+  const pts = res.points || [];
+  const isPort = res.mode === 'port';
+  const isDark = getCurrentTheme() === 'dark';
+  const gridColor = isDark ? 'rgba(148,163,184,0.14)' : 'rgba(15,23,42,0.08)';
+  const tickColor = isDark ? '#94A3B8' : '#64748B';
+  const labels = pts.map(p => formatTelemetryTimeLabel(p.ts, res.rangeHours || 24));
+
+  // Auto-scale traffic unit (bps -> kbps / Mbps / Gbps)
+  let maxBps = 0;
+  pts.forEach(p => {
+    if (p.inBps && p.inBps > maxBps) maxBps = p.inBps;
+    if (p.outBps && p.outBps > maxBps) maxBps = p.outBps;
+  });
+  let div = 1e6;
+  let unit = 'Mbps';
+  if (maxBps >= 1e9) { div = 1e9; unit = 'Gbps'; }
+  else if (maxBps > 0 && maxBps < 1e6) { div = 1e3; unit = 'kbps'; }
+
+  const tTitle = document.getElementById('thTrafficTitle');
+  if (tTitle) tTitle.textContent = isPort ? `Traffic Port (${unit})` : `Total Traffic Agregat Switch (${unit})`;
+
+  const tCtx = document.getElementById('thTrafficCanvas');
+  if (tCtx) {
+    telemetryHistoryState.trafficChart = new Chart(tCtx, {
+      type: 'line',
+      data: {
+        labels,
+        datasets: [
+          {
+            label: `Inbound (${unit})`,
+            data: pts.map(p => p.inBps !== null ? Math.round((p.inBps / div) * 100) / 100 : null),
+            borderColor: '#10B981',
+            backgroundColor: 'rgba(16, 185, 129, 0.14)',
+            fill: true,
+            tension: 0.25,
+            pointRadius: pts.length <= 24 ? 3 : 0,
+            borderWidth: 2
+          },
+          {
+            label: `Outbound (${unit})`,
+            data: pts.map(p => p.outBps !== null ? Math.round((p.outBps / div) * 100) / 100 : null),
+            borderColor: '#0284C7',
+            backgroundColor: 'rgba(2, 132, 199, 0.10)',
+            fill: true,
+            tension: 0.25,
+            pointRadius: pts.length <= 24 ? 3 : 0,
+            borderWidth: 2
+          }
+        ]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        interaction: { mode: 'index', intersect: false },
+        plugins: { legend: { labels: { color: tickColor, boxWidth: 10, font: { size: 11 } } } },
+        scales: {
+          x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 10 } }, grid: { color: gridColor } },
+          y: { beginAtZero: true, ticks: { color: tickColor, font: { size: 10 } }, grid: { color: gridColor } }
+        }
+      }
+    });
+  }
+
+  const sTitle = document.getElementById('thSecondaryTitle');
+  const sCtx = document.getElementById('thSecondaryCanvas');
+  if (sCtx) {
+    if (isPort) {
+      const hasOptic = pts.some(p => p.rxDbm !== null || p.txDbm !== null);
+      if (sTitle) sTitle.textContent = hasOptic ? 'Redaman Optik SFP (Rx / Tx dBm)' : 'Status Ketersediaan Port & CRC Error Delta';
+      const datasets = hasOptic
+        ? [
+            {
+              label: 'Rx Power (dBm)',
+              data: pts.map(p => p.rxDbm),
+              borderColor: '#F04E23',
+              backgroundColor: 'rgba(240, 78, 35, 0.12)',
+              tension: 0.2,
+              pointRadius: pts.length <= 24 ? 3 : 0,
+              borderWidth: 2
+            },
+            {
+              label: 'Tx Power (dBm)',
+              data: pts.map(p => p.txDbm),
+              borderColor: '#8B5CF6',
+              tension: 0.2,
+              pointRadius: pts.length <= 24 ? 2 : 0,
+              borderWidth: 1.5,
+              borderDash: [4, 3]
+            },
+            {
+              label: 'Batas Kritis (-26 dBm)',
+              data: pts.map(() => -26),
+              borderColor: 'rgba(225, 29, 72, 0.55)',
+              borderDash: [6, 4],
+              pointRadius: 0,
+              borderWidth: 1
+            }
+          ]
+        : [
+            {
+              label: 'Status Up (1=Up, 0=Down)',
+              data: pts.map(p => p.operUp),
+              borderColor: '#10B981',
+              stepped: true,
+              pointRadius: 2,
+              borderWidth: 2
+            },
+            {
+              label: 'CRC / Error Delta',
+              data: pts.map(p => p.errDelta || 0),
+              borderColor: '#F59E0B',
+              pointRadius: 2,
+              borderWidth: 1.8
+            }
+          ];
+      telemetryHistoryState.secondaryChart = new Chart(sCtx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { labels: { color: tickColor, boxWidth: 10, font: { size: 11 } } } },
+          scales: {
+            x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 10 } }, grid: { color: gridColor } },
+            y: { ticks: { color: tickColor, font: { size: 10 } }, grid: { color: gridColor } }
+          }
+        }
+      });
+    } else {
+      if (sTitle) sTitle.textContent = 'Kesehatan Switch (CPU %, Memory %, Suhu °C)';
+      telemetryHistoryState.secondaryChart = new Chart(sCtx, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: 'CPU (%)',
+              data: pts.map(p => p.cpuPct),
+              borderColor: '#F04E23',
+              backgroundColor: 'rgba(240, 78, 35, 0.10)',
+              tension: 0.25,
+              pointRadius: pts.length <= 24 ? 3 : 0,
+              borderWidth: 2
+            },
+            {
+              label: 'Memory (%)',
+              data: pts.map(p => p.memPct),
+              borderColor: '#6366F1',
+              tension: 0.25,
+              pointRadius: pts.length <= 24 ? 2 : 0,
+              borderWidth: 1.8
+            },
+            {
+              label: 'Suhu (°C)',
+              data: pts.map(p => p.tempC),
+              borderColor: '#F59E0B',
+              tension: 0.25,
+              pointRadius: pts.length <= 24 ? 2 : 0,
+              borderWidth: 1.8,
+              borderDash: [4, 3]
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: { mode: 'index', intersect: false },
+          plugins: { legend: { labels: { color: tickColor, boxWidth: 10, font: { size: 11 } } } },
+          scales: {
+            x: { ticks: { color: tickColor, maxTicksLimit: 8, font: { size: 10 } }, grid: { color: gridColor } },
+            y: { beginAtZero: true, suggestedMax: 100, ticks: { color: tickColor, font: { size: 10 } }, grid: { color: gridColor } }
+          }
+        }
+      });
+    }
+  }
+}
+
+async function exportTelemetryHistoryCsv() {
+  if (!telemetryHistoryState.switchId) return;
+  setBtnLoading('thExportCsvBtn', true);
+  try {
+    const res = await apiCall('apiExportTelemetryHistoryCsv', {
+      switchId: telemetryHistoryState.switchId,
+      portId: telemetryHistoryState.portId,
+      range: telemetryHistoryState.range
+    });
+    if (!res || !res.content) {
+      showToast('Tidak ada data untuk diekspor.', 'warning');
+      return;
+    }
+    const blob = new Blob([res.content], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.filename || 'WizeHub_Telemetry_History.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Histori telemetri (${res.rowCount || 0} baris) berhasil diunduh.`);
+  } catch (err) {
+    showToast(err.message || 'Gagal ekspor CSV telemetri.', 'error');
+  } finally {
+    setBtnLoading('thExportCsvBtn', false);
   }
 }
 

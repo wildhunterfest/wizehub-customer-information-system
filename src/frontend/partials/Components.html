@@ -164,16 +164,16 @@
           </div>
         </div>
         <div>
-          <label class="field-label" for="cpNewPassword">Password Baru (min. 4 karakter) *</label>
+          <label class="field-label" for="cpNewPassword">Password Baru (min. 8 karakter) *</label>
           <div class="relative">
-            <input id="cpNewPassword" type="password" class="field !pr-16" minlength="4" required autocomplete="new-password" placeholder="Minimal 4 karakter">
+            <input id="cpNewPassword" type="password" class="field !pr-16" minlength="8" required autocomplete="new-password" placeholder="Minimal 8 karakter">
             <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('cpNewPassword', this)">Lihat</button>
           </div>
         </div>
         <div>
           <label class="field-label" for="cpConfirmPassword">Konfirmasi Password Baru *</label>
           <div class="relative">
-            <input id="cpConfirmPassword" type="password" class="field !pr-16" minlength="4" required autocomplete="new-password" placeholder="Ulangi password baru">
+            <input id="cpConfirmPassword" type="password" class="field !pr-16" minlength="8" required autocomplete="new-password" placeholder="Ulangi password baru">
             <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('cpConfirmPassword', this)">Lihat</button>
           </div>
         </div>
@@ -208,9 +208,9 @@
           <input id="uEmail" type="text" class="field" required placeholder="username atau nama@perusahaan.com">
         </div>
         <div>
-          <label id="uPasswordLabel" class="field-label" for="uPassword">Password (min. 4 karakter) *</label>
+          <label id="uPasswordLabel" class="field-label" for="uPassword">Password (min. 8 karakter) *</label>
           <div class="relative">
-            <input id="uPassword" type="password" class="field !pr-16" minlength="4" autocomplete="new-password" placeholder="Minimal 4 karakter">
+            <input id="uPassword" type="password" class="field !pr-16" minlength="8" autocomplete="new-password" placeholder="Minimal 8 karakter">
             <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] font-bold text-slate-500 hover:text-brand px-2 py-1" onclick="togglePasswordVisibility('uPassword', this)">Lihat</button>
           </div>
           <div id="uPasswordHint" class="text-[10px] text-slate-400 mt-1">Wajib diisi saat membuat pengguna baru.</div>
@@ -542,18 +542,79 @@
         <div id="mSwDetectedSpecHint" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium"></div>
         <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div><label class="field-label">Management IP</label><input id="mSwIp" class="field" placeholder="10.10.1.10" oninput="onSwitchSnmpInput()"></div>
-          <div><label class="field-label">SNMP Community</label><input id="mSwSnmpCommunity" class="field" placeholder="public (auto-detect switch)" oninput="onSwitchSnmpInput()"></div>
           <div>
             <label class="field-label">Versi SNMP</label>
             <select id="mSwSnmpVersion" class="field" onchange="onSwitchSnmpInput()">
               <option value="v2c" selected>SNMP v2c (Default)</option>
+              <option value="v3">SNMP v3 (Encrypted USM)</option>
               <option value="v1">SNMP v1 (Legacy)</option>
               <option value="auto">Auto (v2c → v1)</option>
             </select>
           </div>
+          <div id="mSwSnmpCommWrap"><label class="field-label">SNMP Community</label><input id="mSwSnmpCommunity" class="field" placeholder="public (auto-detect switch)" oninput="onSwitchSnmpInput()"></div>
           <div><label class="field-label">Status</label><select id="mSwStatus" class="field"><option>Active</option><option>Inactive</option></select></div>
         </div>
-        <div id="mSwSnmpAutoHint" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium">⚡ Mode SNMP Aktif: Hostname, Vendor/Tipe Switch, seluruh Port, Rate, LAG &amp; VLAN akan dideteksi dan dipetakan otomatis.</div>
+        <div id="mSwSnmpV3Section" class="hidden rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-bold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+              <span class="ui-ico ui-ico-xs text-brand" data-ui-icon="shield"></span>Kredensial SNMP v3 (USM RFC 3414 / AES-128)
+            </span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="field-label" for="mSwV3User">Username USM *</label>
+              <input id="mSwV3User" class="field bg-white" placeholder="noc_monitor" autocomplete="off" oninput="onSwitchSnmpInput()">
+            </div>
+            <div>
+              <label class="field-label" for="mSwV3SecLevel">Security Level</label>
+              <select id="mSwV3SecLevel" class="field bg-white" onchange="onSwitchSnmpInput()">
+                <option value="authPriv" selected>authPriv (Auth + Enkripsi)</option>
+                <option value="authNoPriv">authNoPriv (Auth saja)</option>
+                <option value="noAuthNoPriv">noAuthNoPriv (Tanpa Auth/Priv)</option>
+              </select>
+            </div>
+          </div>
+          <div id="mSwV3AuthWrap" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="field-label" for="mSwV3AuthProto">Auth Protocol</label>
+              <select id="mSwV3AuthProto" class="field bg-white">
+                <option value="SHA" selected>SHA-1 (Standard)</option>
+                <option value="SHA256">SHA-256 (RFC 7860)</option>
+                <option value="MD5">MD5 (Legacy)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="mSwV3AuthPass">Auth Password (min. 8 char)</label>
+              <div class="relative">
+                <input id="mSwV3AuthPass" type="password" class="field bg-white !pr-14" autocomplete="new-password" placeholder="Masukkan Auth Password">
+                <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-500 hover:text-brand px-1.5 py-0.5" onclick="togglePasswordVisibility('mSwV3AuthPass', this)">Lihat</button>
+              </div>
+              <div id="mSwV3AuthHint" class="hidden text-[9.5px] text-emerald-700 mt-0.5">Tersimpan — kosongkan bila tidak ingin mengubah.</div>
+            </div>
+          </div>
+          <div id="mSwV3PrivWrap" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label class="field-label" for="mSwV3PrivProto">Privacy Protocol</label>
+              <select id="mSwV3PrivProto" class="field bg-white">
+                <option value="AES" selected>AES-128 (Direkomendasikan)</option>
+                <option value="DES">DES (Legacy)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="mSwV3PrivPass">Privacy Password (min. 8 char)</label>
+              <div class="relative">
+                <input id="mSwV3PrivPass" type="password" class="field bg-white !pr-14" autocomplete="new-password" placeholder="Masukkan Privacy Password">
+                <button type="button" class="absolute right-2 top-1/2 -translate-y-1/2 text-[10px] font-bold text-slate-500 hover:text-brand px-1.5 py-0.5" onclick="togglePasswordVisibility('mSwV3PrivPass', this)">Lihat</button>
+              </div>
+              <div id="mSwV3PrivHint" class="hidden text-[9.5px] text-emerald-700 mt-0.5">Tersimpan — kosongkan bila tidak ingin mengubah.</div>
+            </div>
+          </div>
+          <div>
+            <label class="field-label" for="mSwV3Context">Context Name <span class="text-slate-400 font-normal">(Opsional, kosongkan untuk default)</span></label>
+            <input id="mSwV3Context" class="field bg-white" placeholder="Opsional (mis. vlan-100)">
+          </div>
+        </div>
+        <div id="mSwSnmpAutoHint" class="hidden rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-1.5 text-[11px] text-emerald-900 font-medium">Mode SNMP Aktif: Hostname, Vendor/Tipe Switch, seluruh Port, Rate, LAG &amp; VLAN akan dideteksi dan dipetakan otomatis.</div>
         <label class="flex items-center gap-2 text-[12px] text-slate-700 pt-1">
           <input id="mSwHybrid" type="checkbox" checked class="rounded border-slate-300">
           <span>Switch mendukung VLAN mode Hybrid</span>
@@ -1936,6 +1997,70 @@
 
 <!-- PINNED PORT PREVIEW POPOVER (SCREENSHOT-READY) -->
 <div id="portPreviewPopover" class="port-preview-popover hidden" role="dialog" aria-label="Preview Detail Port Switch"></div>
+
+<!-- TELEMETRY HISTORY & SLA UPTIME MODAL (24 JAM / 7 HARI) -->
+<div id="telemetryHistoryModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeTelemetryHistoryModal()">
+  <div class="modal-panel max-w-5xl w-full">
+    <div class="modal-header flex flex-wrap items-start justify-between gap-3">
+      <div class="min-w-0">
+        <div class="eyebrow mb-1 flex items-center gap-1.5">
+          <span class="ui-ico ui-ico-xs text-brand" data-ui-icon="history"></span>
+          <span>Histori Telemetri &amp; SLA Uptime</span>
+        </div>
+        <h2 id="thModalTitle" class="font-display font-extrabold text-[17px] truncate">Histori Telemetri Switch</h2>
+        <div id="thModalSubtitle" class="text-[11px] text-slate-500 mt-0.5">—</div>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <span id="thSourceBadge" class="badge badge-gray font-mono !text-[10px]">Memuat...</span>
+        <button id="thExportCsvBtn" type="button" class="btn-secondary !py-1.5 !px-3 !text-[11px]" onclick="exportTelemetryHistoryCsv()">Export CSV</button>
+        <button type="button" class="btn-ghost text-lg" onclick="closeTelemetryHistoryModal()">×</button>
+      </div>
+    </div>
+    <div class="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
+      <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
+        <div class="flex items-center gap-2 min-w-0 flex-1 max-w-md">
+          <label class="text-[11px] font-bold text-slate-500 shrink-0" for="thTargetPortSel">Target:</label>
+          <select id="thTargetPortSel" class="field !py-1.5 !text-[12px]" onchange="onTelemetryTargetPortChange()"></select>
+        </div>
+        <div id="thRangeBtns" class="flex items-center gap-1.5">
+          <button type="button" class="sw-filter-pill" data-th-range="6h" onclick="setTelemetryHistoryRange('6h')">6 Jam</button>
+          <button type="button" class="sw-filter-pill active" data-th-range="24h" onclick="setTelemetryHistoryRange('24h')">24 Jam</button>
+          <button type="button" class="sw-filter-pill" data-th-range="7d" onclick="setTelemetryHistoryRange('7d')">7 Hari</button>
+        </div>
+      </div>
+
+      <div id="thLoadingBox" class="hidden py-10 text-center text-[12px] text-slate-500">Memuat data histori telemetri &amp; SLA...</div>
+      <div id="thKpiRow" class="grid grid-cols-2 lg:grid-cols-4 gap-3"></div>
+
+      <div id="thEmptyBox" class="hidden rounded-xl border border-dashed border-slate-300 p-8 text-center text-[12px] text-slate-500">
+        Belum ada titik sampel histori pada rentang waktu ini. Pastikan polling SNMP aktif — sampel dicatat otomatis setiap siklus (default 5 menit) hingga 7 hari.
+      </div>
+
+      <div id="thChartsGrid" class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div class="rounded-xl border border-slate-200 p-4 bg-white/80">
+          <div id="thTrafficTitle" class="text-[11.5px] font-bold text-slate-700 mb-2">Traffic Throughput (Inbound / Outbound)</div>
+          <div class="relative h-[220px]">
+            <canvas id="thTrafficCanvas"></canvas>
+          </div>
+        </div>
+        <div class="rounded-xl border border-slate-200 p-4 bg-white/80">
+          <div id="thSecondaryTitle" class="text-[11.5px] font-bold text-slate-700 mb-2">Optik SFP / Kesehatan Perangkat</div>
+          <div class="relative h-[220px]">
+            <canvas id="thSecondaryCanvas"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div class="rounded-xl border border-slate-200 overflow-hidden">
+        <div class="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between gap-2">
+          <span class="text-[11.5px] font-bold text-slate-700">Riwayat Insiden &amp; Perubahan Status (SNMP Log)</span>
+          <span id="thEventsCount" class="font-mono text-[10.5px] text-slate-500">0 event</span>
+        </div>
+        <div id="thEventsBody" class="divide-y divide-slate-100 max-h-[210px] overflow-y-auto text-[11.5px]"></div>
+      </div>
+    </div>
+  </div>
+</div>
 
 <!-- GLOBAL COMMAND SEARCH PALETTE (CTRL+K) -->
 <div id="globalSearchModal" class="cmdk-backdrop hidden" role="dialog" aria-modal="true" aria-label="Pencarian Global CIS" onclick="if(event.target===this)closeGlobalSearchPalette()">
