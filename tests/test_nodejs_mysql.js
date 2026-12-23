@@ -1,10 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const net = require('net');
 const dgram = require('dgram');
 const assert = require('assert');
 const { WizeHubRuntime, loadConfigHeaders } = require('../lib/gasRuntime');
-const { buildStandaloneHtml } = require('../lib/htmlRenderer');
+const { buildStandaloneHtml, buildSplitWebBundle } = require('../lib/htmlRenderer');
+const { sendSmtpEmail } = require('../lib/smtpMailer');
 const { SnmpTrapReceiver } = require('../lib/snmpTrapReceiver');
 const { SnmpPoller } = require('../lib/snmpPoller');
 const { IpamScanner, pingSingleIpv4Detailed } = require('../lib/ipamScanner');
@@ -1774,6 +1776,123 @@ async function run() {
               const p1After = (invAfterAlias.ports || []).find(p => p.PORT_ID === vlnPort1.PORT_ID);
               assert.ok(p1After && p1After.NOTES.includes('PT-NODE-BERUBAH') && !p1After.NOTES.includes('PT-NODE-AWAL'), 'Full sync must overwrite stale port NOTES with updated ifAlias');
               assert.strictEqual(p1After.SNMP_METRICS.ifAlias, 'PT-NODE-BERUBAH');
+
+              console.log('19. Testing Zero-Write Read Sessions, Split Immutable Assets, Real Outbound Webhook, SMTP Client, RPC Rate Limit & Daily Scheduler...');
+              // 19a. Zero MySQL commits on consecutive read-only RPCs (SESSION_ touch throttled)
+              await runtime2.callRpc('apiGetDashboardData', [token]);
+              const commitsBeforeReads = pool._stats().txCommits;
+              await runtime2.callRpc('apiGetDashboardData', [token]);
+              await runtime2.callRpc('apiGetInventoryOverview', [token]);
+              await runtime2.callRpc('apiGetVlanDatabaseOverview', [token, {}]);
+              assert.strictEqual(pool._stats().txCommits, commitsBeforeReads, 'Read-only RPCs within 10m window must trigger ZERO MySQL commits');
+
+              // 19b. Split static bundle (immutable hashed CSS/JS + lightweight HTML shell)
+              const splitBundle = buildSplitWebBundle(ROOT);
+              assert.ok(splitBundle.html.includes(splitBundle.cssUrl) && splitBundle.html.includes(splitBundle.jsUrl));
+              const rootHtmlRes = await httpRequest(`${baseUrl}/`);
+              assert.ok(rootHtmlRes.body.length < compiledHtml.length * 0.4, 'HTML shell must be dramatically smaller than monolith');
+              const cssAssetRes = await httpRequest(`${baseUrl}${splitBundle.cssUrl}`);
+              const jsAssetRes = await httpRequest(`${baseUrl}${splitBundle.jsUrl}`);
+              assert.strictEqual(cssAssetRes.status, 200);
+              assert.strictEqual(jsAssetRes.status, 200);
+              assert.ok(String(jsAssetRes.headers['cache-control'] || '').includes('immutable'), 'Hashed JS bundle must send Cache-Control: immutable');
+              const jsNotModRes = await httpRequest(`${baseUrl}${splitBundle.jsUrl}`, 'GET', null, { 'If-None-Match': `"${splitBundle.jsHash}"` });
+              assert.strictEqual(jsNotModRes.status, 304, 'Matching ETag must return 304 Not Modified');
+
+              // 19c. Real HTTP Webhook alert test via apiTestOutboundAlert
+              const receivedHooks = [];
+              const hookSrv = http.createServer((req, res) => {
+                let raw = '';
+                req.on('data', ch => { raw += ch; });
+                req.on('end', () => {
+                  receivedHooks.push(JSON.parse(raw || '{}'));
+                  res.writeHead(200, { 'Content-Type': 'application/json' });
+                  res.end(JSON.stringify({ received: true }));
+                });
+              });
+              await new Promise(resolve => hookSrv.listen(0, '127.0.0.1', resolve));
+              try {
+                const hookUrl = `http://127.0.0.1:${hookSrv.address().port}/hook`;
+                await runtime2.callRpc('apiSaveSystemSettings', [token, [{ key: 'SNMP_ALERT_WEBHOOK_URL', value: hookUrl }]]);
+                const testAlertRes = await runtime2.callRpc('apiTestOutboundAlert', [token]);
+                assert.strictEqual(testAlertRes.success, true);
+                assert.ok(testAlertRes.sentChannels.some(c => c.includes('Webhook')));
+                assert.strictEqual(receivedHooks.length, 1);
+                assert.strictEqual(receivedHooks[0].event, 'wizehub_alert_test');
+                await runtime2.callRpc('apiSaveSystemSettings', [token, [{ key: 'SNMP_ALERT_WEBHOOK_URL', value: '', clear: true }]]);
+              } finally {
+                await new Promise(resolve => hookSrv.close(resolve));
+              }
+
+              // 19d. Native Zero-Dependency SMTP client test against local mock TCP SMTP server
+              const smtpTranscript = [];
+              const smtpSrv = net.createServer(sock => {
+                sock.write('220 mock-smtp.local ESMTP Ready\r\n');
+                let inData = false;
+                let buf = '';
+                sock.on('data', chunk => {
+                  buf += chunk.toString('utf8');
+                  while (true) {
+                    const nl = buf.indexOf('\r\n');
+                    if (nl === -1) break;
+                    const line = buf.slice(0, nl);
+                    buf = buf.slice(nl + 2);
+                    if (inData) {
+                      if (line === '.') {
+                        inData = false;
+                        smtpTranscript.push('DATA_END');
+                        sock.write('250 2.0.0 OK queued\r\n');
+                      }
+                      continue;
+                    }
+                    smtpTranscript.push(line);
+                    if (/^EHLO\b/i.test(line)) sock.write('250-mock-smtp.local\r\n250 AUTH PLAIN LOGIN\r\n');
+                    else if (/^AUTH PLAIN\b/i.test(line)) sock.write('235 2.7.0 Authentication successful\r\n');
+                    else if (/^MAIL FROM:/i.test(line)) sock.write('250 OK\r\n');
+                    else if (/^RCPT TO:/i.test(line)) sock.write('250 OK\r\n');
+                    else if (/^DATA$/i.test(line)) { inData = true; sock.write('354 Start mail input\r\n'); }
+                    else if (/^QUIT$/i.test(line)) { sock.write('221 Bye\r\n'); sock.end(); }
+                    else sock.write('250 OK\r\n');
+                  }
+                });
+              });
+              await new Promise(resolve => smtpSrv.listen(0, '127.0.0.1', resolve));
+              try {
+                const smtpRes = await sendSmtpEmail({
+                  host: '127.0.0.1',
+                  port: smtpSrv.address().port,
+                  secure: false,
+                  user: 'noc@company.local',
+                  pass: 'SecretSmtp!',
+                  from: 'WizeHub CIS <noc@company.local>'
+                }, {
+                  to: 'admin@company.local',
+                  subject: 'Digest Test',
+                  htmlBody: '<p>Hello NOC</p>'
+                });
+                assert.strictEqual(smtpRes.success, true);
+                assert.ok(smtpTranscript.some(l => l.startsWith('AUTH PLAIN ')) && smtpTranscript.includes('DATA_END'));
+              } finally {
+                await new Promise(resolve => smtpSrv.close(resolve));
+              }
+
+              // 19e. Per-IP /api/rpc login rate limit (429) & Scheduled daily maintenance
+              const rlApp = createApp(runtime2, pool, { rootDir: ROOT, loginRateLimitPerMin: 5 });
+              const rlSrv = await new Promise(resolve => { const s = rlApp.listen(0, '127.0.0.1', () => resolve(s)); });
+              try {
+                const rlUrl = `http://127.0.0.1:${rlSrv.address().port}/api/rpc`;
+                let hit429 = false;
+                for (let k = 0; k < 7; k++) {
+                  const r = await httpRequest(rlUrl, 'POST', { fn: 'apiLogin', args: ['nobody@example.com', 'WrongPass123!'] });
+                  if (r.status === 429) { hit429 = true; break; }
+                }
+                assert.strictEqual(hit429, true, '/api/rpc login rate limiter must return HTTP 429 when burst limit exceeded');
+              } finally {
+                await new Promise(resolve => rlSrv.close(resolve));
+              }
+
+              const schedOut = await runtime2.runScheduledMaintenance();
+              assert.ok(schedOut && schedOut.ranAt && schedOut.validation, 'runScheduledMaintenance must execute cleanly via WizeHubRuntime');
             } finally {
               snmpPoller.port = prevPollerPort;
               if (savedVlnSwId) {

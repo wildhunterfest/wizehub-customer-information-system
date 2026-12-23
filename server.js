@@ -4,7 +4,7 @@ const zlib = require('zlib');
 const express = require('express');
 const mysql = require('mysql2/promise');
 const { WizeHubRuntime } = require('./lib/gasRuntime');
-const { buildStandaloneHtml } = require('./lib/htmlRenderer');
+const { buildSplitWebBundle } = require('./lib/htmlRenderer');
 const { SnmpTrapReceiver } = require('./lib/snmpTrapReceiver');
 const { SnmpPoller } = require('./lib/snmpPoller');
 const { IpamScanner } = require('./lib/ipamScanner');
@@ -45,8 +45,49 @@ function createApp(runtime, pool, opts = {}) {
     });
   }
 
-  const cachedHtml = buildStandaloneHtml(rootDir);
-  const cachedHtmlGzip = zlib.gzipSync(cachedHtml, { level: 6 });
+  const webBundle = buildSplitWebBundle(rootDir);
+
+  // Sliding-window per-IP rate limiter for /api/rpc (protects login & prevents runaway client floods)
+  const rpcRateBuckets = new Map();
+  function checkRpcRateLimit(bucketKey, limitPerMin) {
+    const now = Date.now();
+    const windowMs = 60 * 1000;
+    const limit = Math.max(5, Number(limitPerMin) || 600);
+    if (rpcRateBuckets.size > 4000) {
+      for (const [k, arr] of rpcRateBuckets.entries()) {
+        if (!arr.length || (now - arr[arr.length - 1]) > windowMs) rpcRateBuckets.delete(k);
+      }
+    }
+    let hits = rpcRateBuckets.get(bucketKey);
+    if (!hits) { hits = []; rpcRateBuckets.set(bucketKey, hits); }
+    while (hits.length && (now - hits[0]) > windowMs) hits.shift();
+    if (hits.length >= limit) {
+      const resetSec = Math.max(1, Math.ceil((windowMs - (now - hits[0])) / 1000));
+      return { allowed: false, limit, remaining: 0, resetSec };
+    }
+    hits.push(now);
+    return { allowed: true, limit, remaining: Math.max(0, limit - hits.length), resetSec: 60 };
+  }
+
+  function extractReqIp(req) {
+    const xff = String((req.headers && req.headers['x-forwarded-for']) || '').split(',')[0].trim();
+    return (xff || String(req.ip || (req.socket && req.socket.remoteAddress) || '')).replace(/^::ffff:/, '') || 'unknown';
+  }
+
+  function sendPrecompressedAsset(req, res, contentType, rawBuf, gzBuf, etag) {
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader('ETag', `"${etag}"`);
+    res.setHeader('Vary', 'Accept-Encoding');
+    if (req.headers['if-none-match'] === `"${etag}"`) {
+      return res.status(304).end();
+    }
+    if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
+      res.setHeader('Content-Encoding', 'gzip');
+      return res.send(gzBuf);
+    }
+    res.send(rawBuf);
+  }
 
   function sendJsonCompressed(req, res, payload, statusCode = 200) {
     const raw = JSON.stringify(payload);
@@ -83,6 +124,14 @@ function createApp(runtime, pool, opts = {}) {
     } catch (err) {
       res.status(503).json({ ok: false, error: err.message });
     }
+  });
+
+  app.get(webBundle.cssUrl, (req, res) => {
+    sendPrecompressedAsset(req, res, 'text/css; charset=utf-8', webBundle.cssBuf, webBundle.cssGzip, webBundle.cssHash);
+  });
+
+  app.get(webBundle.jsUrl, (req, res) => {
+    sendPrecompressedAsset(req, res, 'application/javascript; charset=utf-8', webBundle.jsBuf, webBundle.jsGzip, webBundle.jsHash);
   });
 
   app.use('/assets', express.static(path.join(rootDir, 'assets'), {
@@ -155,6 +204,25 @@ function createApp(runtime, pool, opts = {}) {
   app.post('/api/rpc', async (req, res) => {
     const fn = req.body && req.body.fn;
     const args = req.body && Array.isArray(req.body.args) ? req.body.args : [];
+    const clientIp = extractReqIp(req);
+    const generalLimit = Number(opts.rpcRateLimitPerMin || process.env.RPC_RATE_LIMIT_PER_MIN || 600);
+    const rlGen = checkRpcRateLimit('rpc:' + clientIp, generalLimit);
+    if (!rlGen.allowed) {
+      return res.status(429).json({
+        ok: false,
+        error: `Terlalu banyak permintaan dari IP Anda. Coba lagi dalam ${rlGen.resetSec} detik.`
+      });
+    }
+    if (fn === 'apiLogin' || fn === 'apiBootstrapSuperAdmin') {
+      const loginLimit = Number(opts.loginRateLimitPerMin || process.env.LOGIN_RATE_LIMIT_PER_MIN || 30);
+      const rlLogin = checkRpcRateLimit('login:' + clientIp, loginLimit);
+      if (!rlLogin.allowed) {
+        return res.status(429).json({
+          ok: false,
+          error: `Terlalu banyak percobaan login dari IP Anda. Coba lagi dalam ${rlLogin.resetSec} detik.`
+        });
+      }
+    }
     try {
       const result = await runtime.callRpc(fn, args);
       sendJsonCompressed(req, res, { ok: true, result }, 200);
@@ -173,9 +241,9 @@ function createApp(runtime, pool, opts = {}) {
     res.setHeader('Vary', 'Accept-Encoding');
     if (/\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''))) {
       res.setHeader('Content-Encoding', 'gzip');
-      return res.send(cachedHtmlGzip);
+      return res.send(webBundle.htmlGzip);
     }
-    res.send(cachedHtml);
+    res.send(webBundle.htmlBuf);
   });
 
   return app;
@@ -259,6 +327,20 @@ async function startServer() {
     });
   }
 
+  let dailySchedulerTimer = null;
+  if (String(process.env.ENABLE_SCHEDULER || 'true').toLowerCase() !== 'false') {
+    const runDailyJob = () => {
+      runtime.runScheduledMaintenance().catch(err => {
+        console.warn('[WizeHub Scheduler] Maintenance job error:', err && err.message ? err.message : err);
+      });
+    };
+    const intervalMs = Math.max(60 * 60 * 1000, Number(process.env.SCHEDULER_CHECK_INTERVAL_MINUTES || 60) * 60 * 1000);
+    setTimeout(runDailyJob, 45000).unref();
+    dailySchedulerTimer = setInterval(runDailyJob, intervalMs);
+    dailySchedulerTimer.unref();
+    console.log(`[WizeHub Scheduler] Daily validation, VLAN expiry, retention & SMTP digest active (check every ${Math.round(intervalMs / 60000)}m)`);
+  }
+
   const app = createApp(runtime, pool, { snmpReceiver, snmpPoller, ipamScanner });
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
@@ -270,6 +352,9 @@ async function startServer() {
 
   const shutdown = async signal => {
     console.log(`[WizeHub CIS] ${signal} received, shutting down gracefully...`);
+    if (dailySchedulerTimer) {
+      try { clearInterval(dailySchedulerTimer); } catch (e) {}
+    }
     if (snmpPoller) {
       try { snmpPoller.stop(); } catch (e) {}
     }
