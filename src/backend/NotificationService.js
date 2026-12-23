@@ -1,7 +1,64 @@
 /******************************************************
  * NOTIFICATIONSERVICE.JS
- * In-app Notification Center & Email Digest terjadwal.
+ * In-app Notification Center, Retention Pruning & Email Digest terjadwal.
  ******************************************************/
+
+var NOTIFICATION_RETENTION_LIMIT = 1500;
+
+function trimNotificationsRetention_(force) {
+  try {
+    var all = readObjects_(DB.NOTIFICATIONS, true);
+    var threshold = force ? NOTIFICATION_RETENTION_LIMIT : (NOTIFICATION_RETENTION_LIMIT + 50);
+    if (all.length <= threshold) return 0;
+    var overflow = all.length - NOTIFICATION_RETENTION_LIMIT;
+    // Prioritaskan hapus notifikasi yang sudah dibaca (terlama dulu), baru unread terlama
+    var ranked = all.slice().sort(function(a, b) {
+      var ra = isTrue_(a.IS_READ) ? 0 : 1;
+      var rb = isTrue_(b.IS_READ) ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      return new Date(a.CREATED_AT || 0).getTime() - new Date(b.CREATED_AT || 0).getTime();
+    });
+    var toDelete = ranked.slice(0, overflow).sort(function(a, b) { return b._row - a._row; });
+    var sheet = getSheet_(DB.NOTIFICATIONS);
+    toDelete.forEach(function(r) {
+      if (r._row) sheet.deleteRow(r._row);
+    });
+    invalidateSheetCache_(DB.NOTIFICATIONS);
+    return toDelete.length;
+  } catch (_e) {
+    return 0;
+  }
+}
+
+function createNotification_(targetUserOrRole, issueOrEventId, title, message, entityType, targetRecordId) {
+  try {
+    var existing = readObjects_(DB.NOTIFICATIONS);
+    var nextSeq = 0;
+    existing.forEach(function(n) {
+      var m = clean_(n.NOTIFICATION_ID).match(/^NTF-(\d+)$/i);
+      if (m) nextSeq = Math.max(nextSeq, parseInt(m[1], 10));
+    });
+    nextSeq++;
+    var numStr = String(nextSeq);
+    while (numStr.length < 4) numStr = "0" + numStr;
+    appendObject_(DB.NOTIFICATIONS, {
+      NOTIFICATION_ID: "NTF-" + numStr,
+      USER_ID: clean_(targetUserOrRole) || "admin",
+      RELATED_ISSUE_ID: clean_(issueOrEventId) || clean_(entityType),
+      TITLE: clean_(title),
+      MESSAGE: clean_(message),
+      TARGET_RECORD_ID: clean_(targetRecordId),
+      IS_READ: false,
+      CREATED_AT: new Date()
+    });
+    if (existing.length + 1 > NOTIFICATION_RETENTION_LIMIT + 50) {
+      trimNotificationsRetention_(false);
+    }
+    return true;
+  } catch (_e) {
+    return false;
+  }
+}
 
 function apiGetNotifications(sessionToken, unreadOnly) {
   var auth = requireAuth_(sessionToken, "customer:view");

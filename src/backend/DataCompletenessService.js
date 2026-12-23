@@ -196,7 +196,10 @@ function syncCustomerIssuesBatch_(customer, desiredIssues, openCustIssues, allNo
   });
 
   if (newIssues.length > 0) appendObjectsBatch_(DB.ISSUES, newIssues);
-  if (newNotifications.length > 0) appendObjectsBatch_(DB.NOTIFICATIONS, newNotifications);
+  if (newNotifications.length > 0) {
+    appendObjectsBatch_(DB.NOTIFICATIONS, newNotifications);
+    if (typeof trimNotificationsRetention_ === "function") trimNotificationsRetention_(false);
+  }
 }
 
 function runPeriodicValidationInternal_(actor, options) {
@@ -325,7 +328,10 @@ function runBatchValidationNoLock_(actor, options) {
   if (customerUpdates.length > 0) writeObjectsBatch_(DB.CUSTOMERS, customerUpdates);
   if (issueUpdates.length > 0) writeObjectsBatch_(DB.ISSUES, issueUpdates);
   if (newIssues.length > 0) appendObjectsBatch_(DB.ISSUES, newIssues);
-  if (newNotifications.length > 0) appendObjectsBatch_(DB.NOTIFICATIONS, newNotifications);
+  if (newNotifications.length > 0) {
+    appendObjectsBatch_(DB.NOTIFICATIONS, newNotifications);
+    if (typeof trimNotificationsRetention_ === "function") trimNotificationsRetention_(false);
+  }
 
   upsertSetting_("LAST_PERIODIC_VALIDATION_AT", now.toISOString(), actor || "SYSTEM");
   logAction_(actor || "SYSTEM", "VALIDATE_ALL", "DATA_QUALITY", "BATCH",

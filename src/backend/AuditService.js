@@ -3,6 +3,27 @@
  * Pencatatan dan pembacaan audit trail (LOG_AKTIVITAS).
  ******************************************************/
 
+var AUDIT_LOG_RETENTION_LIMIT = 5000;
+var _AUDIT_LOG_WRITE_SEQ = 0;
+
+function trimAuditLogsRetention_(force) {
+  try {
+    var all = readObjects_(DB.LOGS, true);
+    var threshold = force ? AUDIT_LOG_RETENTION_LIMIT : (AUDIT_LOG_RETENTION_LIMIT + 100);
+    if (all.length <= threshold) return 0;
+    var overflow = all.length - AUDIT_LOG_RETENTION_LIMIT;
+    var cutRows = all.slice(0, overflow).sort(function(a, b) { return b._row - a._row; });
+    var sheet = getSheet_(DB.LOGS);
+    cutRows.forEach(function(r) {
+      if (r._row) sheet.deleteRow(r._row);
+    });
+    invalidateSheetCache_(DB.LOGS);
+    return cutRows.length;
+  } catch (_e) {
+    return 0;
+  }
+}
+
 function logAction_(actor, action, entityType, entityId, description) {
   var actorLabel = clean_(actor) || getFallbackActor_();
   appendObject_(DB.LOGS, {
@@ -14,6 +35,10 @@ function logAction_(actor, action, entityType, entityId, description) {
     DESCRIPTION: clean_(description),
     CREATED_AT: new Date()
   });
+  _AUDIT_LOG_WRITE_SEQ++;
+  if (_AUDIT_LOG_WRITE_SEQ % 50 === 0) {
+    trimAuditLogsRetention_(false);
+  }
 }
 
 function getFallbackActor_() {

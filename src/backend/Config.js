@@ -365,7 +365,12 @@ var DEFAULT_SETTINGS = [
   ["SNMP_TRAP_PORT", "1162", "Port UDP listener SNMP Trap pada server Node.js standalone (contoh: 162 atau 1162).", "", "SYSTEM"],
   ["SNMP_DEFAULT_COMMUNITY", "public", "Community string SNMP default (kosongkan jika menerima semua community internal).", "", "SYSTEM"],
   ["SNMP_AUTO_UPDATE_PORT", "true", "Otomatis memperbarui status operasional port switch (Up/Down) saat trap linkUp/linkDown diterima.", "", "SYSTEM"],
-  ["SNMP_TRAP_WEBHOOK_SECRET", "", "Token rahasia opsional untuk validasi HTTP webhook /api/snmp/trap atau Google Apps Script doPost.", "", "SYSTEM"]
+  ["SNMP_TRAP_WEBHOOK_SECRET", "", "Token rahasia opsional untuk validasi HTTP webhook /api/snmp/trap atau Google Apps Script doPost.", "", "SYSTEM"],
+  ["SNMP_FLAP_COOLDOWN_SECONDS", "300", "Jeda anti-flapping (detik) per port agar port naik-turun berulang tidak membanjiri notifikasi/Telegram (0 = nonaktif).", "", "SYSTEM"],
+  ["SNMP_ALERT_MIN_SEVERITY", "High", "Tingkat keparahan minimal alert eksternal Telegram/Webhook (High = kritis saja, Warning = kritis + peringatan optik/port).", "", "SYSTEM"],
+  ["SNMP_ALERT_TELEGRAM_TOKEN", "", "Bot Token Telegram (dari @BotFather) untuk notifikasi gangguan NOC real-time.", "", "SYSTEM"],
+  ["SNMP_ALERT_TELEGRAM_CHAT_ID", "", "Chat ID / Group ID Telegram tujuan alert NOC (contoh: -1001234567890).", "", "SYSTEM"],
+  ["SNMP_ALERT_WEBHOOK_URL", "", "URL Webhook eksternal opsional (Slack, Discord, WhatsApp Gateway, atau sistem ticketing) untuk alert NOC JSON POST.", "", "SYSTEM"]
 ];
 
 var SHEET_COLUMN_GROUPS = [

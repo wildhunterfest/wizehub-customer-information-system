@@ -6,7 +6,8 @@
 
 var LOGIN_MAX_FAILED_ATTEMPTS = 5;
 var LOGIN_LOCKOUT_SECONDS = 300;
-var MIN_PASSWORD_LENGTH = 4;
+var MIN_PASSWORD_LENGTH = 8;
+var SESSION_TOUCH_INTERVAL_MS = 10 * 60 * 1000; // Perpanjang TTL sesi maks 1x per 10 menit agar request baca tidak menulis MySQL terus-menerus
 
 function getGoogleActiveEmailSafe_() {
   try {
@@ -57,7 +58,8 @@ function createSessionForUser_(user) {
     userId: clean_(user.USER_ID),
     email: clean_(user.EMAIL).toLowerCase(),
     role: clean_(user.ROLE),
-    issuedAt: new Date().toISOString()
+    issuedAt: new Date().toISOString(),
+    touchedAt: Date.now()
   }), CONFIG.SESSION_TTL_SECONDS);
   return token;
 }
@@ -75,7 +77,12 @@ function getUserBySessionToken_(sessionToken) {
       CacheService.getScriptCache().remove("SESSION_" + token);
       return null;
     }
-    CacheService.getScriptCache().put("SESSION_" + token, raw, CONFIG.SESSION_TTL_SECONDS);
+    var nowMs = Date.now();
+    var lastTouch = Number(sessionData.touchedAt || 0);
+    if (!lastTouch || (nowMs - lastTouch) >= SESSION_TOUCH_INTERVAL_MS) {
+      sessionData.touchedAt = nowMs;
+      CacheService.getScriptCache().put("SESSION_" + token, JSON.stringify(sessionData), CONFIG.SESSION_TTL_SECONDS);
+    }
     return user;
   } catch (e) {
     return null;

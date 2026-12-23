@@ -2216,3 +2216,106 @@ function apiCheckExternalVlanAvailability_(sessionToken, opts) {
   }
   return apiFindAvailableVlans(sessionToken, opts);
 }
+
+function apiExportVlanDatabaseCsv(sessionToken, filters) {
+  var auth = requireAuth_(sessionToken, "interconnection:view");
+  var idx = buildVlanInventoryIndex_(filters || {});
+  var csvEsc = function(v) {
+    var s = String(v === undefined || v === null ? "" : v);
+    if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  };
+  var headers = [
+    "VLAN_ID", "STATUS", "REGION_SCOPE", "CLIENT_OR_LABEL", "SWITCH_VLAN_NAMES",
+    "SWITCH_PORTS", "CARRY_UPLINKS", "MAC_COUNT", "BOOKINGS", "CONFLICT_REASON", "LAST_SEEN_AT"
+  ];
+  var lines = [headers.join(",")];
+  idx.items.forEach(function(it) {
+    var clientStr = (it.clients || []).map(function(c) {
+      return c.customerName + (c.customerId ? (" (" + c.customerId + ")") : "");
+    }).join(" | ") || it.primaryLabel || "";
+    var portStr = (it.edgeBindings || []).map(function(e) {
+      return e.switchHostname + ":" + e.portName + " [" + (e.vlanMode || "-") + "/" + (e.operStatus || "-") + "]";
+    }).concat((it.infraBindings || []).map(function(ib) {
+      return ib.switchHostname + ":" + ib.portName + " [INFRA]";
+    })).join(" | ");
+    var bkStr = (it.bookings || []).map(function(b) {
+      return b.bookingId + ":" + b.customerName + (b.expiresAt ? (" exp " + b.expiresAt) : "");
+    }).join(" | ");
+    lines.push([
+      it.vlanId,
+      it.statusLabel,
+      (it.domainBreakdown || []).map(function(d) { return d.domainLabel; }).join(" / ") || idx.activeDomainLabel,
+      clientStr,
+      (it.switchVlanNames || []).join(" | "),
+      portStr,
+      (it.carryUplinkPreview || []).join(" | "),
+      it.totalMacCount || 0,
+      bkStr,
+      it.conflictReason || "",
+      it.lastSeenAt || ""
+    ].map(csvEsc).join(","));
+  });
+  var safeDom = clean_(idx.activeDomainKey || "ALL").replace(/[^A-Z0-9_-]+/gi, "_");
+  var fileName = "VLAN_Database_" + safeDom + "_" + new Date().toISOString().slice(0, 10) + ".csv";
+  logAction_(auth.actor, "EXPORT", "VLAN_DATABASE", safeDom, "Export CSV Database VLAN (" + idx.items.length + " baris, scope " + idx.activeDomainLabel + ").");
+  return {
+    success: true,
+    fileName: fileName,
+    rowCount: idx.items.length,
+    csvContent: "\uFEFF" + lines.join("\r\n")
+  };
+}
+
+function checkExpiringVlanBookingsInternal_() {
+  var todayIso = new Date().toISOString().slice(0, 10);
+  var settings = getSettingsMap_();
+  if (clean_(settings.LAST_VLAN_EXPIRY_CHECK_DATE) === todayIso) {
+    return { skipped: true, reason: "Sudah dicek hari ini." };
+  }
+  var bookings = readVlanBookingsRaw_();
+  var soonLimitIso = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  var expiringSoon = [];
+  var newlyExpired = [];
+  var changed = false;
+
+  bookings.forEach(function(b) {
+    var st = clean_(b.status);
+    var exp = clean_(b.expiresAt).slice(0, 10);
+    if (!exp) return;
+    if (st === "Expired" && !b.expiryNotifiedAt) {
+      b.expiryNotifiedAt = new Date().toISOString();
+      newlyExpired.push(b);
+      changed = true;
+    } else if (st === "Booked" && exp <= soonLimitIso && !b.expiringWarnedOnDate || (st === "Booked" && exp <= soonLimitIso && b.expiringWarnedOnDate !== todayIso)) {
+      b.expiringWarnedOnDate = todayIso;
+      expiringSoon.push(b);
+      changed = true;
+    }
+  });
+
+  if (changed) writeVlanBookingsRaw_(bookings, "SCHEDULER");
+  upsertSetting_("LAST_VLAN_EXPIRY_CHECK_DATE", todayIso, "SCHEDULER");
+
+  if (newlyExpired.length > 0 && typeof createNotification_ === "function") {
+    createNotification_(
+      "admin",
+      "VLAN_BOOKING_EXPIRED",
+      "Booking VLAN Kedaluwarsa (" + newlyExpired.length + ")",
+      "Booking VLAN " + newlyExpired.slice(0, 5).map(function(b) { return b.vlanId + " (" + (b.customerName || "-") + ")"; }).join(", ") + " telah melewati batas kadaluarsa dan dilepas otomatis.",
+      "VLAN_BOOKING",
+      newlyExpired[0].bookingId
+    );
+  }
+  if (expiringSoon.length > 0 && typeof createNotification_ === "function") {
+    createNotification_(
+      "admin",
+      "VLAN_BOOKING_EXPIRING",
+      "Booking VLAN Segera Berakhir (" + expiringSoon.length + ")",
+      "Booking VLAN " + expiringSoon.slice(0, 5).map(function(b) { return b.vlanId + " (" + (b.customerName || "-") + ", exp " + b.expiresAt + ")"; }).join(", ") + " akan segera kedaluwarsa dalam 48 jam.",
+      "VLAN_BOOKING",
+      expiringSoon[0].bookingId
+    );
+  }
+  return { success: true, expiredCount: newlyExpired.length, expiringSoonCount: expiringSoon.length };
+}
