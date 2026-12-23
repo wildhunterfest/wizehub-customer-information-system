@@ -228,11 +228,31 @@ function matchSwitchForSnmpTrap_(switches, payload) {
   }
 
   var sourceIp = stripCidrSuffix_(payload.sourceIp || payload.agentAddr);
+  var trapVer = clean_(payload.version).toLowerCase();
+  var trapUser = clean_(payload.username);
+  var trapComm = clean_(payload.community);
+
   if (sourceIp) {
-    var byIp = switches.find(function(s) {
+    var ipMatches = switches.filter(function(s) {
       return stripCidrSuffix_(s.MANAGEMENT_IP) === sourceIp;
     });
-    if (byIp) return byIp;
+    if (ipMatches.length === 1) return ipMatches[0];
+    if (ipMatches.length > 1) {
+      if (trapVer === "v3") {
+        var v3Match = ipMatches.find(function(s) {
+          if (clean_(s.SNMP_VERSION).toLowerCase() !== "v3") return false;
+          var cfg = parseSwitchSnmpV3Config_(s);
+          return cfg && (!trapUser || cfg.username === trapUser);
+        });
+        if (v3Match) return v3Match;
+      } else if (trapComm) {
+        var commMatch = ipMatches.find(function(s) {
+          return clean_(s.SNMP_VERSION).toLowerCase() !== "v3" && clean_(s.SNMP_COMMUNITY) === trapComm;
+        });
+        if (commMatch) return commMatch;
+      }
+      return ipMatches[0];
+    }
   }
 
   var hostHint = clean_(payload.hostname).toLowerCase();
