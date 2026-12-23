@@ -6,6 +6,106 @@
  ******************************************************/
 
 var SNMP_TRAP_RETENTION_LIMIT = 1500;
+var SNMP_MAINTENANCE_SETTING_KEY = "SNMP_MAINTENANCE_JSON";
+
+function readSwitchMaintenanceMap_(settingsMap) {
+  var map = settingsMap || getSettingsMap_();
+  var parsed = parseJsonSafe_(map[SNMP_MAINTENANCE_SETTING_KEY] || "{}", {});
+  if (!parsed || typeof parsed !== "object") return {};
+  var nowMs = Date.now();
+  var active = {};
+  Object.keys(parsed).forEach(function(swId) {
+    var entry = parsed[swId];
+    if (!entry || !entry.untilIso) return;
+    var untilMs = Date.parse(entry.untilIso);
+    if (!isNaN(untilMs) && untilMs > nowMs) {
+      active[clean_(swId)] = {
+        untilIso: entry.untilIso,
+        reason: clean_(entry.reason),
+        setBy: clean_(entry.setBy),
+        setAt: clean_(entry.setAt)
+      };
+    }
+  });
+  return active;
+}
+
+function isSwitchInMaintenance_(switchId, settingsMap) {
+  var sid = clean_(switchId);
+  if (!sid) return null;
+  var mMap = readSwitchMaintenanceMap_(settingsMap);
+  return mMap[sid] || null;
+}
+
+function apiToggleSwitchMaintenance(sessionToken, switchId, durationMinutes, reason) {
+  var auth = requireAuth_(sessionToken, "master:manage");
+  var sid = clean_(switchId);
+  if (!sid) throw new Error("Switch ID wajib diisi.");
+  var sw = findById_(DB.SWITCH, "SWITCH_ID", sid);
+  if (!sw) throw new Error("Switch tidak ditemukan.");
+  var mins = parseInt(durationMinutes, 10);
+  if (isNaN(mins) || mins < 0) mins = 60;
+  if (mins > 1440) mins = 1440; // Maksimal 24 jam per sekali mute
+
+  return withLock_(function() {
+    var mMap = readSwitchMaintenanceMap_();
+    if (mins === 0) {
+      delete mMap[sid];
+      upsertSetting_(SNMP_MAINTENANCE_SETTING_KEY, JSON.stringify(mMap), auth.actor);
+      logAction_(auth.actor, "UPDATE", "MASTER_SWITCH", sid, "Menonaktifkan Maintenance Mode / Mute Alert untuk " + sw.HOSTNAME + ".");
+      return { success: true, active: false, switchId: sid, maintenance: null, message: "Maintenance Mode untuk " + sw.HOSTNAME + " dinonaktifkan." };
+    }
+    var nowMs = Date.now();
+    var untilIso = new Date(nowMs + mins * 60 * 1000).toISOString();
+    var entry = {
+      untilIso: untilIso,
+      reason: clean_(reason) || "Maintenance terjadwal",
+      setBy: auth.actor,
+      setAt: new Date(nowMs).toISOString()
+    };
+    mMap[sid] = entry;
+    upsertSetting_(SNMP_MAINTENANCE_SETTING_KEY, JSON.stringify(mMap), auth.actor);
+    logAction_(auth.actor, "UPDATE", "MASTER_SWITCH", sid, "Mengaktifkan Maintenance Mode / Mute Alert " + mins + " menit untuk " + sw.HOSTNAME + " (" + entry.reason + ").");
+    return {
+      success: true,
+      active: true,
+      switchId: sid,
+      maintenance: entry,
+      message: "Alert SNMP untuk " + sw.HOSTNAME + " di-mute selama " + mins + " menit."
+    };
+  });
+}
+
+function checkAndRecordSnmpFlapCooldown_(switchId, portId, trapType, cooldownSeconds) {
+  var cd = parseInt(cooldownSeconds, 10);
+  if (isNaN(cd) || cd <= 0) return { suppressed: false, count: 1 };
+  var swKey = clean_(switchId);
+  var pKey = clean_(portId);
+  var tKey = clean_(trapType);
+  if (!swKey || !pKey || !tKey) return { suppressed: false, count: 1 };
+  // Hanya terapkan anti-flapping pada event per-port (bukan recovery switch / reboot)
+  if (["linkDown", "linkUp", "opticWarn", "portErrors"].indexOf(tKey) === -1) {
+    return { suppressed: false, count: 1 };
+  }
+  try {
+    var cache = CacheService.getScriptCache();
+    var cKey = "SNMP_FLAP_" + swKey + "_" + pKey + "_" + tKey;
+    var raw = cache.get(cKey);
+    var nowMs = Date.now();
+    if (raw) {
+      var prev = parseJsonSafe_(raw, null);
+      if (prev && prev.lastSentMs && (nowMs - Number(prev.lastSentMs)) < (cd * 1000)) {
+        prev.count = Number(prev.count || 1) + 1;
+        cache.put(cKey, JSON.stringify(prev), Math.min(21600, Math.max(60, cd)));
+        return { suppressed: true, count: prev.count };
+      }
+    }
+    cache.put(cKey, JSON.stringify({ lastSentMs: nowMs, count: 1 }), Math.min(21600, Math.max(60, cd)));
+    return { suppressed: false, count: 1 };
+  } catch (_e) {
+    return { suppressed: false, count: 1 };
+  }
+}
 
 var STANDARD_SNMP_TRAP_OIDS = {
   "1.3.6.1.6.3.1.1.5.1": "coldStart",
@@ -282,53 +382,98 @@ function buildPortImpactContext_(port, connsByPort, custMap) {
   return { isCritical: false, customerId: "", customerCount: 0, label: "" };
 }
 
-function dispatchOutboundSnmpAlertIfConfigured_(title, message, severity) {
-  if (severity !== "High") return;
-  try {
-    var settings = getSettingsMap_();
-    var tgToken = clean_(settings.SNMP_ALERT_TELEGRAM_TOKEN);
-    var tgChat = clean_(settings.SNMP_ALERT_TELEGRAM_CHAT_ID);
-    var hookUrl = clean_(settings.SNMP_ALERT_WEBHOOK_URL);
-    if (!hookUrl && !(tgToken && tgChat)) return;
+function dispatchOutboundSnmpAlertIfConfigured_(title, message, severity, opts) {
+  opts = opts || {};
+  var settings = getSettingsMap_();
+  var minSev = clean_(settings.SNMP_ALERT_MIN_SEVERITY || "High").toLowerCase();
+  var sevLow = clean_(severity || "High").toLowerCase();
+  var allowed = opts.force === true ||
+    sevLow === "high" ||
+    (minSev === "warning" && sevLow === "warning") ||
+    (minSev === "info" && (sevLow === "warning" || sevLow === "info"));
+  if (!allowed) {
+    return { attempted: false, sentChannels: [], errors: [], skippedReason: "Severity di bawah ambang " + (settings.SNMP_ALERT_MIN_SEVERITY || "High") };
+  }
 
-    var textBody = title + "\n" + message;
-    var postJson = function(url, payloadObj) {
-      var bodyStr = JSON.stringify(payloadObj);
+  var tgToken = clean_(settings.SNMP_ALERT_TELEGRAM_TOKEN);
+  var tgChat = clean_(settings.SNMP_ALERT_TELEGRAM_CHAT_ID);
+  var hookUrl = clean_(settings.SNMP_ALERT_WEBHOOK_URL);
+  if (!hookUrl && !(tgToken && tgChat)) {
+    return { attempted: false, sentChannels: [], errors: [], skippedReason: "Telegram Token/Chat ID dan Webhook URL belum dikonfigurasi." };
+  }
+
+  var sentChannels = [];
+  var errors = [];
+  var textBody = title + "\n" + message;
+  var postJson = function(channelName, url, payloadObj) {
+    var bodyStr = JSON.stringify(payloadObj);
+    try {
       if (typeof UrlFetchApp !== "undefined" && UrlFetchApp && typeof UrlFetchApp.fetch === "function") {
-        UrlFetchApp.fetch(url, {
+        var resp = UrlFetchApp.fetch(url, {
           method: "post",
           contentType: "application/json",
           payload: bodyStr,
           muteHttpExceptions: true
         });
+        var code = resp && typeof resp.getResponseCode === "function" ? resp.getResponseCode() : 200;
+        if (code >= 200 && code < 300) sentChannels.push(channelName + " (HTTP " + code + ")");
+        else errors.push(channelName + " HTTP " + code);
       } else if (typeof fetch === "function") {
         fetch(url, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: bodyStr
         }).catch(function() {});
+        sentChannels.push(channelName + " (async)");
+      } else {
+        errors.push(channelName + ": HTTP client tidak tersedia di runtime.");
       }
-    };
+    } catch (postErr) {
+      errors.push(channelName + ": " + String(postErr && postErr.message ? postErr.message : postErr));
+    }
+  };
 
-    if (tgToken && tgChat) {
-      postJson("https://api.telegram.org/bot" + tgToken + "/sendMessage", {
-        chat_id: tgChat,
-        text: textBody
-      });
-    }
-    if (hookUrl) {
-      postJson(hookUrl, {
-        event: "wizehub_snmp_alert",
-        severity: severity,
-        title: title,
-        message: message,
-        text: textBody,
-        timestamp: new Date().toISOString()
-      });
-    }
-  } catch (_alertErr) {
-    // Outbound alert dispatch must never fail SNMP ingestion
+  if (tgToken && tgChat) {
+    postJson("Telegram", "https://api.telegram.org/bot" + tgToken + "/sendMessage", {
+      chat_id: tgChat,
+      text: textBody
+    });
   }
+  if (hookUrl) {
+    postJson("Webhook", hookUrl, {
+      event: opts.eventType || "wizehub_snmp_alert",
+      severity: severity || "High",
+      title: title,
+      message: message,
+      text: textBody,
+      timestamp: new Date().toISOString()
+    });
+  }
+  return { attempted: true, sentChannels: sentChannels, errors: errors };
+}
+
+function apiTestOutboundAlert(sessionToken) {
+  var auth = requireAuth_(sessionToken, "settings:manage");
+  var settings = getSettingsMap_();
+  var tgToken = clean_(settings.SNMP_ALERT_TELEGRAM_TOKEN);
+  var tgChat = clean_(settings.SNMP_ALERT_TELEGRAM_CHAT_ID);
+  var hookUrl = clean_(settings.SNMP_ALERT_WEBHOOK_URL);
+  if (!hookUrl && !(tgToken && tgChat)) {
+    throw new Error("Konfigurasi alert eksternal kosong. Isi Telegram Bot Token + Chat ID atau Webhook URL terlebih dahulu lalu klik Simpan Pengaturan.");
+  }
+  var title = "[WizeHub CIS] Uji Coba Alert NOC";
+  var msg = "Koneksi notifikasi eksternal berhasil diuji oleh " + auth.actor + " pada " + new Date().toISOString() + ".";
+  var res = dispatchOutboundSnmpAlertIfConfigured_(title, msg, "High", { force: true, eventType: "wizehub_alert_test" });
+  logAction_(auth.actor, "TEST_ALERT", "NOTIFICATION", "OUTBOUND", "Uji kirim alert eksternal: " + (res.sentChannels.join(", ") || res.errors.join("; ")));
+  if (!res.sentChannels.length && res.errors.length) {
+    throw new Error("Gagal mengirim uji alert: " + res.errors.join(" | "));
+  }
+  return {
+    success: true,
+    sentChannels: res.sentChannels,
+    errors: res.errors,
+    message: "Uji alert dikirim melalui: " + res.sentChannels.join(", ") + (res.errors.length ? (" (catatan: " + res.errors.join("; ") + ")") : ".")
+  };
 }
 
 function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor, overrideTitle, overrideMessage, targetRecordOverride) {
@@ -391,6 +536,9 @@ function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor, overrideT
   });
   if (toInsert.length) {
     appendObjectsBatch_(DB.NOTIFICATIONS, toInsert);
+    if (typeof trimNotificationsRetention_ === "function" && (notifs.length + toInsert.length) > 1550) {
+      trimNotificationsRetention_(false);
+    }
   }
   dispatchOutboundSnmpAlertIfConfigured_(title, msg, trapRec.SEVERITY);
 }
@@ -398,32 +546,52 @@ function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor, overrideT
 function recordSnmpEventAndNotify_(spec) {
   var sw = spec.sw || null;
   var port = spec.port || null;
+  var swId = sw ? clean_(sw.SWITCH_ID) : clean_(spec.switchId);
+  var pId = port ? clean_(port.PORT_ID) : clean_(spec.portId);
+  var trapType = clean_(spec.trapType) || "snmpEvent";
   var nowIso = clean_(spec.receivedAt) || new Date().toISOString();
+  var settings = getSettingsMap_();
+  var maintInfo = isSwitchInMaintenance_(swId, settings);
+  var cooldownSec = settings.SNMP_FLAP_COOLDOWN_SECONDS !== undefined && settings.SNMP_FLAP_COOLDOWN_SECONDS !== ""
+    ? parseInt(settings.SNMP_FLAP_COOLDOWN_SECONDS, 10)
+    : 300;
+  var flapCheck = (spec.notify && !maintInfo)
+    ? checkAndRecordSnmpFlapCooldown_(swId, pId, trapType, cooldownSec)
+    : { suppressed: false, count: 1 };
+
   var allTraps = readObjects_(DB.SNMP_TRAPS, true);
   var trapId = generateSequentialId_("TRP", allTraps, "TRAP_ID", 5);
+  var summaryStr = clean_(spec.summary);
+  if (maintInfo && summaryStr.indexOf("[MAINTENANCE]") === -1) {
+    summaryStr = "[MAINTENANCE] " + summaryStr;
+  } else if (flapCheck.suppressed && summaryStr.indexOf("[FLAP-MUTED]") === -1) {
+    summaryStr = "[FLAP-MUTED #" + flapCheck.count + "] " + summaryStr;
+  }
   var trapRecord = {
     TRAP_ID: trapId,
-    SWITCH_ID: sw ? clean_(sw.SWITCH_ID) : clean_(spec.switchId),
+    SWITCH_ID: swId,
     SOURCE_IP: stripCidrSuffix_(spec.sourceIp || (sw ? sw.MANAGEMENT_IP : "")),
     HOSTNAME: sw ? clean_(sw.HOSTNAME) : clean_(spec.hostname),
     SNMP_VERSION: clean_(spec.version || (sw ? sw.SNMP_VERSION : "") || "v2c"),
     COMMUNITY: "",
     TRAP_OID: clean_(spec.trapOid),
-    TRAP_TYPE: clean_(spec.trapType) || "snmpEvent",
+    TRAP_TYPE: trapType,
     SEVERITY: clean_(spec.severity) || "Info",
-    PORT_ID: port ? clean_(port.PORT_ID) : clean_(spec.portId),
+    PORT_ID: pId,
     PORT_NAME: port ? clean_(port.PORT_NAME) : clean_(spec.portName),
     IF_INDEX: clean_(spec.ifIndex),
     PREV_PORT_STATUS: clean_(spec.prevStatus),
     NEW_PORT_STATUS: clean_(spec.newStatus),
     AUTO_UPDATED: spec.autoUpdated !== undefined ? !!spec.autoUpdated : true,
-    SUMMARY: clean_(spec.summary),
+    SUMMARY: summaryStr,
     VARBINDS_JSON: spec.meta ? JSON.stringify(spec.meta) : "[]",
     RECEIVED_AT: nowIso
   };
   appendObject_(DB.SNMP_TRAPS, trapRecord);
-  trimSnmpTrapsRetention_();
-  if (spec.notify) {
+  if (allTraps.length >= SNMP_TRAP_RETENTION_LIMIT) {
+    trimSnmpTrapsRetention_();
+  }
+  if (spec.notify && !maintInfo && !flapCheck.suppressed) {
     buildSnmpNotificationsIfNeeded_(
       trapRecord,
       sw,

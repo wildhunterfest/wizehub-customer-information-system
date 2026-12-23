@@ -259,6 +259,32 @@ function sendDailyEmailDigest() {
   return sendDailyEmailDigestInternal_(false);
 }
 
+function runScheduledDailyMaintenance_() {
+  var out = { ranAt: new Date().toISOString() };
+  try {
+    out.validation = runPeriodicValidationInternal_("SCHEDULER");
+  } catch (e1) {
+    out.validationError = String(e1 && e1.message ? e1.message : e1);
+  }
+  try {
+    if (typeof checkExpiringVlanBookingsInternal_ === "function") {
+      out.vlanBookings = checkExpiringVlanBookingsInternal_();
+    }
+  } catch (e2) {
+    out.vlanBookingsError = String(e2 && e2.message ? e2.message : e2);
+  }
+  try {
+    out.digest = sendDailyEmailDigestInternal_(false);
+  } catch (e3) {
+    out.digestError = String(e3 && e3.message ? e3.message : e3);
+  }
+  try {
+    if (typeof trimAuditLogsRetention_ === "function") out.trimmedLogs = trimAuditLogsRetention_(true);
+    if (typeof trimNotificationsRetention_ === "function") out.trimmedNotifs = trimNotificationsRetention_(true);
+  } catch (_e4) {}
+  return out;
+}
+
 function installScheduledTriggers() {
   var existing = ScriptApp.getProjectTriggers();
   var hasValidation = existing.some(function(t) { return t.getHandlerFunction() === "runPeriodicValidation"; });

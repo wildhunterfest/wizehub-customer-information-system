@@ -1509,11 +1509,13 @@ function apiGetInventoryOverview(sessionToken) {
     portsBySw[sid].push(p);
   });
   var swPortMetricsMap = {};
+  var settingsMapForInv = getSettingsMap_();
   var switches = readObjects_(DB.SWITCH).map(function(sw) {
     var masked = maskSwitchForAuth_(auth, sw);
     masked.DETECTED_PORT_SPEC = detectSwitchPortSpec_(masked.VENDOR, masked.MODEL, masked.HOSTNAME);
     masked.BONDING_SPEC = detectSwitchBondingSpec_(masked.VENDOR, masked.MODEL, masked.HOSTNAME, portsBySw[clean_(masked.SWITCH_ID)] || []);
     masked.SNMP_HEALTH = typeof computeSwitchSnmpHealth_ === "function" ? computeSwitchSnmpHealth_(sw) : null;
+    masked.MAINTENANCE = typeof isSwitchInMaintenance_ === "function" ? isSwitchInMaintenance_(sw.SWITCH_ID, settingsMapForInv) : null;
     var rawTel = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, null);
     if (rawTel && typeof rawTel === "object") {
       if (rawTel.ports && typeof rawTel.ports === "object") {
@@ -1681,9 +1683,58 @@ function upsertSetting_(key, value, actor) {
   }
 }
 
+var INTERNAL_HIDDEN_SETTING_KEYS = {
+  VLAN_BOOKINGS_JSON: true,
+  VLAN_DOMAINS_JSON: true,
+  IPAM_GATEWAY_ROUTERS_JSON: true,
+  SNMP_MAINTENANCE_JSON: true,
+  LAST_VLAN_EXPIRY_CHECK_DATE: true
+};
+
+var SECRET_SETTING_KEYS = {
+  SNMP_TRAP_WEBHOOK_SECRET: true,
+  SNMP_ALERT_TELEGRAM_TOKEN: true,
+  SNMP_ALERT_WEBHOOK_URL: true
+};
+
 function apiGetSystemSettings(sessionToken) {
-  requireAuth_(sessionToken, "customer:view");
-  return readObjects_(DB.SETTINGS).map(toClientObject_);
+  var auth = requireAuth_(sessionToken, "customer:view");
+  var canManageSettings = !!(auth.permissions && auth.permissions["settings:manage"]);
+  var rows = readObjects_(DB.SETTINGS);
+  var byKey = {};
+  var out = [];
+
+  rows.forEach(function(r) {
+    var k = clean_(r.SETTING_KEY);
+    if (!k || INTERNAL_HIDDEN_SETTING_KEYS[k]) return;
+    byKey[k] = true;
+    var obj = toClientObject_(r);
+    if (SECRET_SETTING_KEYS[k]) {
+      var hasVal = clean_(obj.SETTING_VALUE) !== "";
+      obj.IS_SECRET = true;
+      obj.HAS_VALUE = hasVal;
+      obj.SETTING_VALUE = canManageSettings ? "" : (hasVal ? "Restricted" : "");
+    }
+    out.push(obj);
+  });
+
+  // Pastikan kunci baru di DEFAULT_SETTINGS otomatis tampil di UI Settings meski database produksi sudah lama berjalan
+  (typeof DEFAULT_SETTINGS !== "undefined" && Array.isArray(DEFAULT_SETTINGS) ? DEFAULT_SETTINGS : []).forEach(function(defRow) {
+    var dk = clean_(defRow[0]);
+    if (!dk || byKey[dk] || INTERNAL_HIDDEN_SETTING_KEYS[dk]) return;
+    var isSec = !!SECRET_SETTING_KEYS[dk];
+    out.push({
+      SETTING_KEY: dk,
+      SETTING_VALUE: isSec ? "" : clean_(defRow[1]),
+      DESCRIPTION: clean_(defRow[2]),
+      UPDATED_AT: "",
+      UPDATED_BY: "SYSTEM",
+      IS_SECRET: isSec,
+      HAS_VALUE: false
+    });
+  });
+
+  return out;
 }
 
 function apiSaveSystemSettings(sessionToken, items) {
@@ -1693,8 +1744,19 @@ function apiSaveSystemSettings(sessionToken, items) {
   return withLock_(function() {
     items.forEach(function(item) {
       var key = clean_(item.key);
-      if (!key) return;
-      upsertSetting_(key, clean_(item.value), auth.actor);
+      if (!key || INTERNAL_HIDDEN_SETTING_KEYS[key]) return;
+      var val = clean_(item.value);
+      if (SECRET_SETTING_KEYS[key]) {
+        if (isTrue_(item.clear)) {
+          upsertSetting_(key, "", auth.actor);
+          return;
+        }
+        // Bila input secret dikosongkan dari form UI (preserveIfEmpty=true) atau placeholder mask, pertahankan secret lama
+        if ((isTrue_(item.preserveIfEmpty) && !val) || /^•+$/.test(val)) {
+          return;
+        }
+      }
+      upsertSetting_(key, val, auth.actor);
     });
     logAction_(auth.actor, "UPDATE", "PENGATURAN", "SETTINGS", "Memperbarui konfigurasi aplikasi.");
     return { success: true, message: "Pengaturan aplikasi berhasil disimpan." };

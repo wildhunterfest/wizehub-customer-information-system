@@ -5180,6 +5180,8 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
                       <button type="button" class="text-[10.5px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-md px-2 py-0.5" onclick="toggleSwitchExpand('${escapeHtml(sw.SWITCH_ID)}', ${swDefaultOpen})">${isSwExpanded ? '▴ Show Less' : '▾ Show More'}</button>
+                      ${sw.MAINTENANCE ? `<span class="badge badge-amber !text-[9.5px]" title="Alert SNMP di-mute s.d. ${escapeHtml(formatDateTime(sw.MAINTENANCE.untilIso))}${sw.MAINTENANCE.reason ? ' — ' + escapeHtml(sw.MAINTENANCE.reason) : ''}">Maintenance s.d. ${escapeHtml(new Date(sw.MAINTENANCE.untilIso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' }))}</span>` : ''}
+                      ${canManage && snmpActive ? `<button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] ${sw.MAINTENANCE ? 'text-amber-700 font-semibold' : 'text-slate-600'}" title="${sw.MAINTENANCE ? 'Nonaktifkan Maintenance Mode / Mute Alert' : 'Aktifkan Maintenance Mode (Mute Alert SNMP sementara)'}" onclick="toggleSwitchMaintenancePrompt('${escapeHtml(sw.SWITCH_ID)}', '${escapeHtml(sw.HOSTNAME)}', ${sw.MAINTENANCE ? 'true' : 'false'})">${sw.MAINTENANCE ? 'Unmute' : 'Mute'}</button>` : ''}
                       ${canManage && snmpActive ? `<button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px] text-emerald-700" title="Sync status port, rate &amp; VLAN via SNMP sekarang" onclick="syncSwitchSnmpAction('${escapeHtml(sw.SWITCH_ID)}', this)">↻ SNMP</button>` : ''}
                       ${canManage ? `
                         <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10.5px]" onclick="openMasterSwitchModal('${escapeHtml(sw.SWITCH_ID)}')">Edit</button>
@@ -9866,6 +9868,38 @@ async function submitMasterSwitch(e, confirmImpact = false) {
 
 /**************** SNMP LIVE SYNC (NMS POLLING) ****************/
 
+async function toggleSwitchMaintenancePrompt(swId, hostname, isCurrentlyActive) {
+  if (!swId) return;
+  try {
+    if (isCurrentlyActive) {
+      const ok = await showConfirmDialog(
+        'Nonaktifkan Maintenance Mode?',
+        `Alert SNMP & notifikasi gangguan untuk ${hostname} akan diaktifkan kembali secara real-time.`,
+        '',
+        'Aktifkan Alert'
+      );
+      if (!ok) return;
+      const res = await apiCall('apiToggleSwitchMaintenance', swId, 0, '');
+      showToast(res.message || 'Maintenance Mode dimatikan.');
+      await refreshAfterMasterSave();
+      return;
+    }
+    const minsStr = window.prompt(`Mute alert SNMP untuk ${hostname} selama berapa menit? (contoh: 60 = 1 jam, maks 1440 = 24 jam):`, '60');
+    if (minsStr === null) return;
+    const mins = parseInt(minsStr, 10);
+    if (isNaN(mins) || mins <= 0) {
+      showToast('Masukkan durasi menit yang valid (> 0).', 'warning');
+      return;
+    }
+    const reason = window.prompt(`Catatan maintenance untuk ${hostname} (opsional):`, 'Maintenance / upgrade terjadwal') || '';
+    const res = await apiCall('apiToggleSwitchMaintenance', swId, mins, reason);
+    showToast(res.message || 'Maintenance Mode diaktifkan.');
+    await refreshAfterMasterSave();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
 async function syncSwitchSnmpAction(swId, btnEl) {
   if (!swId) return;
   const prevText = btnEl ? btnEl.innerHTML : '';
@@ -10496,14 +10530,52 @@ async function loadAuditLogs(page = 1) {
 async function loadSystemSettings() {
   try {
     const items = await apiCall('apiGetSystemSettings');
-    document.getElementById('systemSettingsForm').innerHTML = (items || []).map(s => `
-      <div class="grid grid-cols-1 md:grid-cols-[240px_1fr] gap-2 items-center border-b border-slate-100 pb-3">
-        <div>
-          <div class="font-mono text-[11.5px] font-bold text-slate-800">${escapeHtml(s.SETTING_KEY)}</div>
-          <div class="text-[10.5px] text-slate-400">${escapeHtml(s.DESCRIPTION || '')}</div>
-        </div>
-        <input class="field setting-input" data-key="${escapeHtml(s.SETTING_KEY)}" value="${escapeHtml(s.SETTING_VALUE)}">
-      </div>`).join('');
+    const priorityKeys = [
+      'SNMP_ALERT_TELEGRAM_TOKEN', 'SNMP_ALERT_TELEGRAM_CHAT_ID', 'SNMP_ALERT_WEBHOOK_URL',
+      'SNMP_ALERT_MIN_SEVERITY', 'SNMP_FLAP_COOLDOWN_SECONDS', 'SNMP_TRAP_WEBHOOK_SECRET',
+      'EMAIL_DIGEST_ENABLED', 'EMAIL_DIGEST_RECIPIENTS'
+    ];
+    const sorted = (items || []).slice().sort((a, b) => {
+      const ia = priorityKeys.indexOf(a.SETTING_KEY);
+      const ib = priorityKeys.indexOf(b.SETTING_KEY);
+      if (ia !== -1 || ib !== -1) {
+        if (ia === -1) return 1;
+        if (ib === -1) return -1;
+        return ia - ib;
+      }
+      return String(a.SETTING_KEY || '').localeCompare(String(b.SETTING_KEY || ''));
+    });
+
+    document.getElementById('systemSettingsForm').innerHTML = sorted.map(s => {
+      const isSecret = !!s.IS_SECRET;
+      const hasVal = !!s.HAS_VALUE;
+      let controlHtml = '';
+      if (s.SETTING_KEY === 'SNMP_ALERT_MIN_SEVERITY') {
+        const cur = String(s.SETTING_VALUE || 'High');
+        controlHtml = `<select class="field setting-input" data-key="${escapeHtml(s.SETTING_KEY)}">
+          <option value="High"${cur === 'High' ? ' selected' : ''}>High (Kritis Saja: Port Client/Uplink Down, SNMP Putus, Optik Kritis)</option>
+          <option value="Warning"${cur === 'Warning' ? ' selected' : ''}>Warning (Kritis + Peringatan Optik Lemah, CRC, Reboot)</option>
+        </select>`;
+      } else if (isSecret) {
+        controlHtml = `<div class="flex items-center gap-2">
+          <input type="password" autocomplete="new-password" class="field setting-input flex-1" data-key="${escapeHtml(s.SETTING_KEY)}" data-secret="1" data-has-value="${hasVal ? '1' : '0'}" value="" placeholder="${hasVal ? '•••••••• (tersimpan — biarkan kosong agar tetap)' : 'Belum diisi'}">
+          ${hasVal ? `<label class="inline-flex items-center gap-1 text-[10.5px] text-rose-600 font-semibold whitespace-nowrap cursor-pointer"><input type="checkbox" class="setting-secret-clear" data-clear-key="${escapeHtml(s.SETTING_KEY)}"><span>Hapus</span></label>` : ''}
+        </div>`;
+      } else {
+        controlHtml = `<input class="field setting-input" data-key="${escapeHtml(s.SETTING_KEY)}" value="${escapeHtml(s.SETTING_VALUE)}">`;
+      }
+      return `
+        <div class="grid grid-cols-1 md:grid-cols-[260px_1fr] gap-2 items-center border-b border-slate-100 pb-3">
+          <div>
+            <div class="font-mono text-[11.5px] font-bold text-slate-800 flex items-center gap-1.5">
+              <span>${escapeHtml(s.SETTING_KEY)}</span>
+              ${isSecret && hasVal ? '<span class="badge badge-green !text-[9px]">Configured</span>' : ''}
+            </div>
+            <div class="text-[10.5px] text-slate-400">${escapeHtml(s.DESCRIPTION || '')}</div>
+          </div>
+          ${controlHtml}
+        </div>`;
+    }).join('');
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -10511,12 +10583,38 @@ async function loadSystemSettings() {
 
 async function saveSystemSettings() {
   const inputs = [...document.querySelectorAll('.setting-input')];
-  const items = inputs.map(i => ({ key: i.dataset.key, value: i.value.trim() }));
+  const clearMap = {};
+  document.querySelectorAll('.setting-secret-clear:checked').forEach(cb => {
+    clearMap[cb.getAttribute('data-clear-key')] = true;
+  });
+  const items = inputs.map(i => {
+    const key = i.dataset.key;
+    const isSec = i.dataset.secret === '1';
+    return {
+      key,
+      value: i.value.trim(),
+      preserveIfEmpty: isSec && !clearMap[key],
+      clear: !!clearMap[key]
+    };
+  });
   try {
     const res = await apiCall('apiSaveSystemSettings', items);
     showToast(res.message);
+    await loadSystemSettings();
   } catch (err) {
     showToast(err.message, 'error');
+  }
+}
+
+async function testOutboundAlertAction() {
+  setBtnLoading('btnTestOutboundAlert', true, 'Mengirim...');
+  try {
+    const res = await apiCall('apiTestOutboundAlert');
+    showToast(res.message || 'Uji alert berhasil dikirim.');
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnTestOutboundAlert', false, 'Uji Kirim Alert (Telegram / Webhook)');
   }
 }
 
@@ -15958,6 +16056,28 @@ async function markVlanUsageAsInfraAction() {
     await loadVlanDatabaseView(true);
   } catch (err) {
     showToast(err.message, 'error');
+  }
+}
+
+async function exportVlanDatabaseCsvAction() {
+  setBtnLoading('btnVlanExportCsv', true, 'Menyiapkan...');
+  try {
+    const res = await apiCall('apiExportVlanDatabaseCsv', getVlanDbFilterPayload());
+    if (!res || !res.csvContent) throw new Error('Data CSV kosong.');
+    const blob = new Blob([res.csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = res.fileName || 'VLAN_Database.csv';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast(`Export CSV selesai (${res.rowCount || 0} VLAN).`);
+  } catch (err) {
+    showToast(err.message, 'error');
+  } finally {
+    setBtnLoading('btnVlanExportCsv', false, 'Export CSV');
   }
 }
 

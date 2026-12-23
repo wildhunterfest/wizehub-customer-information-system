@@ -476,7 +476,7 @@ function runTests() {
   assert.throws(() => gas.apiGetCustomers('stale_legacy_token', {}), /Sesi tidak valid/);
 
   // Weak password rejected on bootstrap
-  assert.throws(() => gas.apiBootstrapSuperAdmin({ email: 'deployer@company.local', name: 'Super Admin', password: '123' }), /4 karakter/);
+  assert.throws(() => gas.apiBootstrapSuperAdmin({ email: 'deployer@company.local', name: 'Super Admin', password: '123' }), /8 karakter/);
 
   // Activate Super Admin via bootstrap
   const authState = gas.apiBootstrapSuperAdmin({
@@ -507,16 +507,16 @@ function runTests() {
   console.log('3. Testing Active Login Portal, Brute-Force Guard, Change Password, Logout & RBAC...');
   const superToken = authState.sessionToken;
 
-  // Creating new user without >= 4 char password must fail
-  assert.throws(() => gas.apiSaveUser(superToken, { name: 'NoPw', email: 'nopw@company.local', role: 'Staff', status: 'Active' }), /Password minimal 4 karakter/);
+  // Creating new user without >= 8 char password must fail
+  assert.throws(() => gas.apiSaveUser(superToken, { name: 'NoPw', email: 'nopw@company.local', role: 'Staff', status: 'Active' }), /Password minimal 8 karakter/);
 
   // Create Admin, Staff, Viewer with passwords + Inactive account + username-style login account
   gas.apiSaveUser(superToken, { name: 'Admin Satu', email: 'admin@company.local', password: 'AdminPass123!', role: 'Admin', status: 'Active' });
   gas.apiSaveUser(superToken, { name: 'Staff Scoped', email: 'staff@company.local', password: 'StaffPass123!', role: 'Staff', status: 'Active', permissionsObj: { scope: 'assigned' } });
   gas.apiSaveUser(superToken, { name: 'Viewer Satu', email: 'viewer@company.local', password: 'ViewerPass123!', role: 'Viewer', status: 'Active' });
   gas.apiSaveUser(superToken, { name: 'Inactive User', email: 'inactive@company.local', password: 'InactivePass123!', role: 'Viewer', status: 'Inactive' });
-  gas.apiSaveUser(superToken, { name: 'Demo Operator', email: 'demo.ops', password: 'demo5', role: 'Viewer', status: 'Active' });
-  const demoOpsLogin = gas.apiLogin('demo.ops', 'demo5');
+  gas.apiSaveUser(superToken, { name: 'Demo Operator', email: 'demo.ops', password: 'demo5678!', role: 'Viewer', status: 'Active' });
+  const demoOpsLogin = gas.apiLogin('demo.ops', 'demo5678!');
   assert.strictEqual(demoOpsLogin.authenticated, true);
   assert.strictEqual(demoOpsLogin.user.email, 'demo.ops');
 
@@ -5805,6 +5805,87 @@ function runTests() {
   assert.ok(extOv.summary && extOv.summary.totalPool === 4093);
   assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2500', domainKey: 'JKT' }).available, false);
   assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2501', domainKey: 'JKT' }).available, true);
+
+  // =========================================================================
+  // 36. Platform Hardening: Session Touch Throttle, Secret Settings Masking,
+  //     Anti-Flapping Cooldown, Switch Maintenance Mode, Retention & VLAN Export
+  // =========================================================================
+  console.log('Stage 36: Hardening (Session Throttle, Secret Settings, Anti-Flap, Maintenance Mode, Retention & VLAN CSV)...');
+  // 36a. Session touch throttle must avoid rewriting SESSION_ cache on consecutive reads
+  let sessionPutCalls = 0;
+  const origCacheSvc = vlanBox.CacheService.getScriptCache();
+  const origPut = origCacheSvc.put.bind(origCacheSvc);
+  vlanBox.CacheService.getScriptCache = () => Object.assign({}, origCacheSvc, {
+    put: (k, v, ttl) => {
+      if (String(k).startsWith('SESSION_')) sessionPutCalls++;
+      return origPut(k, v, ttl);
+    }
+  });
+  vlanBox.apiGetDashboardData(vlanTok);
+  vlanBox.apiGetDashboardData(vlanTok);
+  assert.strictEqual(sessionPutCalls, 0, 'Consecutive read RPCs within 10m window must NOT rewrite SESSION_ cache');
+
+  // 36b. Secret settings masking, internal JSON exclusion & preserveIfEmpty
+  vlanBox.apiSaveSystemSettings(vlanTok, [
+    { key: 'SNMP_ALERT_TELEGRAM_TOKEN', value: '123456:ABC-REAL-SECRET-TOKEN' },
+    { key: 'SNMP_ALERT_TELEGRAM_CHAT_ID', value: '-10099887766' },
+    { key: 'SNMP_FLAP_COOLDOWN_SECONDS', value: '300' }
+  ]);
+  const adminSets = vlanBox.apiGetSystemSettings(vlanTok);
+  assert.ok(!adminSets.some(s => s.SETTING_KEY === 'VLAN_BOOKINGS_JSON' || s.SETTING_KEY === 'VLAN_DOMAINS_JSON'), 'Internal JSON blobs must be hidden from System Settings UI');
+  const tgRowAdmin = adminSets.find(s => s.SETTING_KEY === 'SNMP_ALERT_TELEGRAM_TOKEN');
+  assert.ok(tgRowAdmin && tgRowAdmin.IS_SECRET === true && tgRowAdmin.HAS_VALUE === true && tgRowAdmin.SETTING_VALUE === '', 'Secret token value must never be returned plaintext to UI');
+  const viewerSets = vlanBox.apiGetSystemSettings(viewVlanTok);
+  const tgRowViewer = viewerSets.find(s => s.SETTING_KEY === 'SNMP_ALERT_TELEGRAM_TOKEN');
+  assert.strictEqual(tgRowViewer.SETTING_VALUE, 'Restricted');
+  // Saving empty value with preserveIfEmpty=true must keep existing secret intact!
+  vlanBox.apiSaveSystemSettings(vlanTok, [{ key: 'SNMP_ALERT_TELEGRAM_TOKEN', value: '', preserveIfEmpty: true }]);
+  assert.strictEqual(vlanBox.getSettingsMap_().SNMP_ALERT_TELEGRAM_TOKEN, '123456:ABC-REAL-SECRET-TOKEN');
+  // Explicit clear=true wipes secret cleanly
+  vlanBox.apiSaveSystemSettings(vlanTok, [{ key: 'SNMP_ALERT_TELEGRAM_TOKEN', value: '', clear: true }]);
+  assert.strictEqual(vlanBox.getSettingsMap_().SNMP_ALERT_TELEGRAM_TOKEN, '');
+
+  // 36c. Per-Port Anti-Flapping Cooldown & Switch Maintenance Mode
+  const swEdgeObj = vlanBox.findById_(vlanBox.DB.SWITCH, 'SWITCH_ID', swEdge.switchId);
+  const p1FlapObj = vlanBox.apiGetPortsBySwitch(vlanTok, swEdge.switchId, true).find(p => p.PORT_NAME === '10GE1/0/1');
+  const notifCountBeforeFlap = vlanBox.readObjects_(vlanBox.DB.NOTIFICATIONS).length;
+  const rFlap1 = vlanBox.recordSnmpEventAndNotify_({
+    sw: swEdgeObj, port: p1FlapObj, trapType: 'linkDown', severity: 'High',
+    summary: 'Port 1 Down #1', notify: true, actor: 'TEST'
+  });
+  const notifAfterFlap1 = vlanBox.readObjects_(vlanBox.DB.NOTIFICATIONS).length;
+  assert.ok(notifAfterFlap1 > notifCountBeforeFlap, 'First linkDown must emit notification');
+  const rFlap2 = vlanBox.recordSnmpEventAndNotify_({
+    sw: swEdgeObj, port: p1FlapObj, trapType: 'linkDown', severity: 'High',
+    summary: 'Port 1 Down #2', notify: true, actor: 'TEST'
+  });
+  const notifAfterFlap2 = vlanBox.readObjects_(vlanBox.DB.NOTIFICATIONS).length;
+  assert.strictEqual(notifAfterFlap2, notifAfterFlap1, 'Repeated linkDown within cooldown must suppress duplicate notification');
+  assert.ok(rFlap2.SUMMARY.includes('[FLAP-MUTED #2]'));
+
+  // Toggle Maintenance Mode on swEdge -> suppresses even NEW event type alerts + exposes MAINTENANCE in Inventory Overview
+  const maintOn = vlanBox.apiToggleSwitchMaintenance(vlanTok, swEdge.switchId, 60, 'Upgrade OS');
+  assert.strictEqual(maintOn.active, true);
+  const invWithMaint = vlanBox.apiGetInventoryOverview(vlanTok);
+  const swEdgeInv = invWithMaint.switches.find(s => s.SWITCH_ID === swEdge.switchId);
+  assert.ok(swEdgeInv && swEdgeInv.MAINTENANCE && swEdgeInv.MAINTENANCE.reason === 'Upgrade OS');
+  const notifBeforeMaintEv = vlanBox.readObjects_(vlanBox.DB.NOTIFICATIONS).length;
+  const rMaint = vlanBox.recordSnmpEventAndNotify_({
+    sw: swEdgeObj, port: p1FlapObj, trapType: 'opticWarn', severity: 'High',
+    summary: 'Optic drop during upgrade', notify: true, actor: 'TEST'
+  });
+  assert.strictEqual(vlanBox.readObjects_(vlanBox.DB.NOTIFICATIONS).length, notifBeforeMaintEv, 'Active maintenance mode must mute notifications');
+  assert.ok(rMaint.SUMMARY.includes('[MAINTENANCE]'));
+  const maintOff = vlanBox.apiToggleSwitchMaintenance(vlanTok, swEdge.switchId, 0, '');
+  assert.strictEqual(maintOff.active, false);
+
+  // 36d. VLAN Database CSV Export & Scheduled Daily Maintenance helper
+  const csvExp = vlanBox.apiExportVlanDatabaseCsv(vlanTok, { domainKey: 'JKT' });
+  assert.strictEqual(csvExp.success, true);
+  assert.ok(csvExp.fileName.includes('VLAN_Database_JKT') && csvExp.csvContent.includes('VLAN_ID,STATUS,REGION_SCOPE'));
+  assert.ok(csvExp.rowCount > 0);
+  const maintJobRes = vlanBox.runScheduledDailyMaintenance_();
+  assert.ok(maintJobRes && maintJobRes.ranAt && maintJobRes.validation && maintJobRes.vlanBookings);
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
