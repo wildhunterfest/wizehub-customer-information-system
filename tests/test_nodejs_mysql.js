@@ -14,7 +14,10 @@ const { IpamScanner, pingSingleIpv4Detailed } = require('../lib/ipamScanner');
 const {
   encodeSnmpV2TrapPacket,
   decodeSnmpPduPacket,
-  encodeSnmpResponsePacket
+  encodeSnmpResponsePacket,
+  encodeSnmpV3Packet,
+  peekSnmpV3Header,
+  decodeSnmpV3Packet
 } = require('../lib/snmpTrapCodec');
 const { createApp } = require('../server');
 const { seedIpamWithRuntime } = require('../scripts/seed-ipam');
@@ -33,6 +36,7 @@ function createMockMysqlPool() {
   let forceNextWriteFail = false;
   let txCommits = 0;
   let txRollbacks = 0;
+  let histAutoInc = 1;
 
   function cloneMapOfMaps(src) {
     const out = new Map();
@@ -97,6 +101,44 @@ function createMockMysqlPool() {
     if (/^CREATE TABLE/i.test(trimmed)) {
       parseCreateTable(trimmed);
       return [{ affectedRows: 0 }, []];
+    }
+    // Direct SQL queries for SNMP_TELEMETRY_HISTORY (auto-increment time-series table)
+    if (/^INSERT INTO\s+`SNMP_TELEMETRY_HISTORY`/i.test(trimmed)) {
+      const mH = trimmed.match(/^INSERT INTO\s+`SNMP_TELEMETRY_HISTORY`\s*\(([^)]+)\)\s*VALUES\s*([\s\S]+)/i);
+      const cols = mH[1].split(',').map(c => c.replace(/`/g, '').trim());
+      const rowsMap = tables.get('SNMP_TELEMETRY_HISTORY') || new Map();
+      tables.set('SNMP_TELEMETRY_HISTORY', rowsMap);
+      const rowCount = Math.floor(params.length / cols.length);
+      for (let r = 0; r < rowCount; r++) {
+        const id = histAutoInc++;
+        const obj = { ID: id };
+        for (let c = 0; c < cols.length; c++) {
+          obj[cols[c]] = params[r * cols.length + c];
+        }
+        rowsMap.set(String(id), obj);
+      }
+      return [{ affectedRows: rowCount }, []];
+    }
+    if (/^SELECT\s+[\s\S]+?\s+FROM\s+`SNMP_TELEMETRY_HISTORY`\s+WHERE\s+`SWITCH_ID`\s*=\s*\?\s+AND\s+`PORT_ID`\s*=\s*\?\s+AND\s+`SAMPLED_AT_MS`\s*>=\s*\?/i.test(trimmed)) {
+      const rowsMap = tables.get('SNMP_TELEMETRY_HISTORY') || new Map();
+      const [swId, portId, minTs] = params;
+      const list = Array.from(rowsMap.values())
+        .filter(r => String(r.SWITCH_ID) === String(swId) && String(r.PORT_ID) === String(portId) && Number(r.SAMPLED_AT_MS) >= Number(minTs))
+        .sort((a, b) => Number(a.SAMPLED_AT_MS) - Number(b.SAMPLED_AT_MS))
+        .map(r => Object.assign({}, r));
+      return [list, []];
+    }
+    if (/^DELETE FROM\s+`SNMP_TELEMETRY_HISTORY`\s+WHERE\s+`SAMPLED_AT_MS`\s*<\s*\?/i.test(trimmed)) {
+      const rowsMap = tables.get('SNMP_TELEMETRY_HISTORY') || new Map();
+      const cutoff = Number(params[0]);
+      let deleted = 0;
+      for (const [k, r] of Array.from(rowsMap.entries())) {
+        if (Number(r.SAMPLED_AT_MS) < cutoff) {
+          rowsMap.delete(k);
+          deleted++;
+        }
+      }
+      return [{ affectedRows: deleted }, []];
     }
     const selM = trimmed.match(/^SELECT\s+([\s\S]+?)\s+FROM\s+`([^`]+)`(?:\s+ORDER BY\s+`([^`]+)`\s+ASC)?/i);
     if (selM) {
@@ -1907,6 +1949,306 @@ async function run() {
 
               const schedOut = await runtime2.runScheduledMaintenance();
               assert.ok(schedOut && schedOut.ranAt && schedOut.validation, 'runScheduledMaintenance must execute cleanly via WizeHubRuntime');
+
+              console.log('20. Testing Real UDP SNMPv3 (Discovery + authPriv SHA256/AES-128 + authNoPriv + Bad Auth + Live Poll + v3 Trap) & MySQL Time-Series History (7d)...');
+              const agentEngineId = Buffer.from('800007db03001122334455', 'hex');
+              const agentBoots = 7;
+              const agentTime = 4200;
+              const v3Users = {
+                noc_aes256: {
+                  username: 'noc_aes256',
+                  securityLevel: 'authPriv',
+                  authProtocol: 'SHA256',
+                  authPassword: 'V3AuthPassword256!',
+                  privProtocol: 'AES',
+                  privPassword: 'V3PrivPassword128!'
+                },
+                noc_sha1: {
+                  username: 'noc_sha1',
+                  securityLevel: 'authNoPriv',
+                  authProtocol: 'SHA',
+                  authPassword: 'V3Sha1AuthPass!'
+                }
+              };
+              let v3InOctets = 500000000;
+              let v3OutOctets = 250000000;
+              let v3Port1Oper = 1;
+              let v3DiscoveryCount = 0;
+              const buildV3Mib = () => ([
+                { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Huawei Versatile Routing Platform Software CE6881-48S6CQ' },
+                { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2011.2.239.42' },
+                { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 18000000 },
+                { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-SNMPV3-LIVE-01' },
+                { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '10GE1/0/1' },
+                { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: '100GE1/0/1' },
+                { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+                { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+                { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: v3Port1Oper },
+                { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
+                { oid: '1.3.6.1.2.1.2.2.1.9.1', type: 'timeticks', value: 17900000 },
+                { oid: '1.3.6.1.2.1.2.2.1.14.1', type: 'counter32', value: 4 },
+                { oid: '1.3.6.1.2.1.31.1.1.1.6.1', type: 'gauge', value: v3InOctets },
+                { oid: '1.3.6.1.2.1.31.1.1.1.10.1', type: 'gauge', value: v3OutOctets },
+                { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 10000 },
+                { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 100000 },
+                { oid: '1.3.6.1.2.1.31.1.1.1.18.1', type: 'octet', value: 'PT-CLIENT-SNMPV3-VIP' },
+                { oid: '1.3.6.1.2.1.47.1.1.1.1.7.101', type: 'octet', value: '10GE1/0/1' },
+                { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.5.1', type: 'int', value: 24 },
+                { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.7.1', type: 'int', value: 49 },
+                { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.1.1.11.1', type: 'int', value: 39 },
+                { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.3.1.8.101', type: 'int', value: -1450 }, // -14.5 dBm
+                { oid: '1.3.6.1.4.1.2011.5.25.31.1.1.3.1.9.101', type: 'int', value: -230 }   // -2.3 dBm
+              ]).sort((a, b) => oidCmp(a.oid, b.oid));
+
+              const v3Agent = dgram.createSocket('udp4');
+              v3Agent.on('message', (msg, rinfo) => {
+                try {
+                  // Peek header/USM first without attempting decryption
+                  const peek = peekSnmpV3Header(msg);
+                  if (!peek.engineId || peek.engineId.length === 0) {
+                    v3DiscoveryCount++;
+                    const repBuf = encodeSnmpV3Packet({
+                      msgId: peek.msgId,
+                      requestId: 0,
+                      pduType: 'report',
+                      varbinds: [{ oid: '1.3.6.1.6.3.15.1.1.4.0', type: 'counter32', value: v3DiscoveryCount }],
+                      engineId: agentEngineId,
+                      engineBoots: agentBoots,
+                      engineTime: agentTime,
+                      username: '',
+                      securityLevel: 'noAuthNoPriv',
+                      reportable: false
+                    });
+                    v3Agent.send(repBuf, rinfo.port, rinfo.address);
+                    return;
+                  }
+                  const userRec = v3Users[peek.username];
+                  if (!userRec) {
+                    const repBuf = encodeSnmpV3Packet({
+                      msgId: peek.msgId,
+                      requestId: 0,
+                      pduType: 'report',
+                      varbinds: [{ oid: '1.3.6.1.6.3.15.1.1.3.0', type: 'counter32', value: 1 }],
+                      engineId: agentEngineId,
+                      engineBoots: agentBoots,
+                      engineTime: agentTime,
+                      username: peek.username,
+                      securityLevel: 'noAuthNoPriv',
+                      reportable: false
+                    });
+                    v3Agent.send(repBuf, rinfo.port, rinfo.address);
+                    return;
+                  }
+                  let reqPdu;
+                  try {
+                    reqPdu = decodeSnmpV3Packet(msg, userRec);
+                  } catch (cryptoErr) {
+                    const reportOid = /decryptionError/i.test(String(cryptoErr.message))
+                      ? '1.3.6.1.6.3.15.1.1.6.0'
+                      : '1.3.6.1.6.3.15.1.1.5.0';
+                    const repBuf = encodeSnmpV3Packet({
+                      msgId: peek.msgId,
+                      requestId: 0,
+                      pduType: 'report',
+                      varbinds: [{ oid: reportOid, type: 'counter32', value: 1 }],
+                      engineId: agentEngineId,
+                      engineBoots: agentBoots,
+                      engineTime: agentTime,
+                      username: peek.username,
+                      securityLevel: 'noAuthNoPriv',
+                      reportable: false
+                    });
+                    v3Agent.send(repBuf, rinfo.port, rinfo.address);
+                    return;
+                  }
+
+                  const mib = buildV3Mib();
+                  let outVbs = [];
+                  if (reqPdu.pduTag === 0xA0) {
+                    outVbs = (reqPdu.varbinds || []).map(vb => mib.find(item => item.oid === vb.oid) || { oid: vb.oid, type: 'noSuchObject' });
+                  } else {
+                    const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+                    const maxRep = reqPdu.pduTag === 0xA5 ? 10 : 1;
+                    let cursor = startOid;
+                    for (let i = 0; i < maxRep; i++) {
+                      const nextEntry = mib.find(item => oidCmp(item.oid, cursor) > 0);
+                      if (!nextEntry) { outVbs.push({ oid: cursor, type: 'endOfMibView' }); break; }
+                      outVbs.push(nextEntry);
+                      cursor = nextEntry.oid;
+                    }
+                  }
+                  const respBuf = encodeSnmpV3Packet({
+                    msgId: reqPdu.msgId,
+                    requestId: reqPdu.requestId,
+                    pduType: 'response',
+                    varbinds: outVbs,
+                    engineId: agentEngineId,
+                    engineBoots: agentBoots,
+                    engineTime: agentTime,
+                    username: userRec.username,
+                    securityLevel: userRec.securityLevel,
+                    authProtocol: userRec.authProtocol,
+                    authPassword: userRec.authPassword,
+                    privProtocol: userRec.privProtocol || '',
+                    privPassword: userRec.privPassword || '',
+                    contextName: reqPdu.contextName || '',
+                    reportable: false
+                  });
+                  v3Agent.send(respBuf, rinfo.port, rinfo.address);
+                } catch (_e) {}
+              });
+              await new Promise(resolve => v3Agent.bind(0, '127.0.0.1', resolve));
+              const v3AgentPort = v3Agent.address().port;
+              const prevPort20 = snmpPoller.port;
+              let savedV3SwId = '';
+              try {
+                snmpPoller.port = v3AgentPort;
+                const inv20 = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+                const rack20 = inv20.racks[0];
+
+                // 20a. Save SNMPv3 authPriv (SHA-256 + AES-128) switch & run real UDP Discovery + Walk!
+                const saveV3 = await runtime2.callRpc('apiSaveSwitch', [token, {
+                  dcId: rack20.DC_ID,
+                  rackId: rack20.RACK_ID,
+                  managementIp: '127.0.0.1',
+                  snmpVersion: 'v3',
+                  snmpV3: v3Users.noc_aes256,
+                  status: 'Active'
+                }]);
+                savedV3SwId = saveV3.switchId;
+                assert.ok(runtime2.getPollerTargets().some(s => s.SWITCH_ID === savedV3SwId), 'getPollerTargets must include SNMPv3 switches');
+
+                const v3Sync1 = await snmpPoller.syncSwitchNow(savedV3SwId, 'TEST_V3_1');
+                assert.ok(v3DiscoveryCount >= 1, 'SNMPv3 poller must perform RFC 3414 engine discovery');
+                assert.strictEqual(v3Sync1.hostname, 'SW-SNMPV3-LIVE-01');
+                assert.strictEqual(v3Sync1.vendor, 'Huawei');
+                assert.strictEqual(v3Sync1.telemetry.cpuPct, 24);
+                assert.strictEqual(v3Sync1.telemetry.tempC, 39);
+
+                // 20b. Real UDP Live 2s Port Polling over SNMPv3 authPriv!
+                const invAfterV3 = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+                const v3P1 = invAfterV3.ports.find(p => p.SWITCH_ID === savedV3SwId && p.PORT_NAME === '10GE1/0/1');
+                assert.ok(v3P1 && v3P1.SNMP_METRICS && v3P1.SNMP_METRICS.rxDbm === -14.5, 'SNMPv3 authPriv walk must populate optical Rx -14.5 dBm');
+                assert.ok(v3P1.NOTES.includes('PT-CLIENT-SNMPV3-VIP'));
+
+                await new Promise(r => setTimeout(r, 850));
+                v3InOctets += 30000000;
+                v3OutOctets += 15000000;
+                const v3Live1 = await runtime2.callRpc('apiPollPortLiveTraffic', [token, savedV3SwId, v3P1.PORT_ID]);
+                assert.strictEqual(v3Live1.supported, true);
+                assert.strictEqual(v3Live1.live, true);
+                assert.strictEqual(v3Live1.ifAlias, 'PT-CLIENT-SNMPV3-VIP');
+                assert.ok(v3Live1.inBps > 0 && v3Live1.outBps > 0, 'SNMPv3 live port poll must compute bps over encrypted Counter64 GET');
+
+                // 20c. Wrong SNMPv3 Auth Password must fail fast with SNMP Auth Error!
+                const badSw = await runtime2.callRpc('apiSaveSwitch', [token, {
+                  dcId: rack20.DC_ID,
+                  rackId: rack20.RACK_ID,
+                  hostname: 'SW-V3-WRONG-AUTH',
+                  managementIp: '127.0.0.1',
+                  snmpVersion: 'v3',
+                  snmpV3: Object.assign({}, v3Users.noc_aes256, { authPassword: 'CompletelyWrongPassword!' }),
+                  status: 'Active'
+                }]);
+                let badAuthMsg = '';
+                try {
+                  await snmpPoller.syncSwitchNow(badSw.switchId, 'TEST_V3_BAD');
+                } catch (e) {
+                  badAuthMsg = String(e.message || e);
+                }
+                assert.ok(/Auth Error|wrongDigest|usmStatsWrongDigests/i.test(badAuthMsg), 'Wrong SNMPv3 password must be rejected with USM Auth Error, got: ' + badAuthMsg);
+                const invAfterBad = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+                const badSwRec = invAfterBad.switches.find(s => s.SWITCH_ID === badSw.switchId);
+                assert.strictEqual(badSwRec.SNMP_HEALTH.state, 'auth_error', 'Failed SNMPv3 auth must classify switch health as auth_error');
+                await runtime2.callRpc('apiDeleteSwitch', [token, badSw.switchId, true]);
+
+                // 20d. Real UDP SNMPv3 Trap (authPriv SHA-256 + AES-128) -> auto-updates port Down!
+                const v3TrapBuf = encodeSnmpV3Packet({
+                  msgId: 9001,
+                  requestId: 9001,
+                  pduType: 'trap',
+                  varbinds: [
+                    { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 18500000 },
+                    { oid: '1.3.6.1.6.3.1.1.4.1.0', type: 'oid', value: '1.3.6.1.6.3.1.1.5.3' },
+                    { oid: '1.3.6.1.2.1.2.2.1.1.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '10GE1/0/1' },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 2 }
+                  ],
+                  engineId: agentEngineId,
+                  engineBoots: agentBoots,
+                  engineTime: agentTime + 10,
+                  username: v3Users.noc_aes256.username,
+                  securityLevel: v3Users.noc_aes256.securityLevel,
+                  authProtocol: v3Users.noc_aes256.authProtocol,
+                  authPassword: v3Users.noc_aes256.authPassword,
+                  privProtocol: v3Users.noc_aes256.privProtocol,
+                  privPassword: v3Users.noc_aes256.privPassword,
+                  reportable: false
+                });
+                const v3TrapSender = dgram.createSocket('udp4');
+                await new Promise((resolve, reject) => v3TrapSender.send(v3TrapBuf, snmpReceiver.boundPort, '127.0.0.1', err => err ? reject(err) : resolve()));
+                v3TrapSender.close();
+                await new Promise(r => setTimeout(r, 250));
+                const invAfterV3Trap = await runtime2.callRpc('apiGetInventoryOverview', [token]);
+                const v3P1AfterTrap = invAfterV3Trap.ports.find(p => p.PORT_ID === v3P1.PORT_ID);
+                assert.strictEqual(v3P1AfterTrap.OPERATIONAL_STATUS, 'Down', 'Encrypted SNMPv3 UDP linkDown trap must auto-update port status to Down');
+
+                // 20e. MySQL SNMP_TELEMETRY_HISTORY time-series recording, REST API v1 /api/v1/telemetry/history & 7-day retention pruning!
+                const now20 = Date.now();
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now20 - 10 * 86400 * 1000, // 10 days old -> must be pruned!
+                  force: true,
+                  switchSample: { operUp: 1, inBps: 1000000, outBps: 500000, cpuPct: 10, memPct: 20, tempC: 30, upPorts: 2, downPorts: 0 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 1, inBps: 1000000, outBps: 500000, rxDbm: -13.0, txDbm: -2.0, errDelta: 0 }]
+                });
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now20 - 2 * 3600 * 1000,
+                  force: true,
+                  switchSample: { operUp: 1, inBps: 350000000, outBps: 140000000, cpuPct: 33, memPct: 51, tempC: 42, upPorts: 2, downPorts: 0 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 1, inBps: 350000000, outBps: 140000000, rxDbm: -14.8, txDbm: -2.3, errDelta: 2 }]
+                });
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now20 - 1 * 3600 * 1000,
+                  force: true,
+                  switchSample: { operUp: 1, inBps: 0, outBps: 0, cpuPct: 31, memPct: 50, tempC: 41, upPorts: 1, downPorts: 1 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 0, inBps: 0, outBps: 0, rxDbm: -27.2, txDbm: -2.4, errDelta: 8 }]
+                });
+
+                const histRpc = await runtime2.callRpc('apiGetTelemetryHistory', [token, { switchId: savedV3SwId, portId: v3P1.PORT_ID, range: '7d' }]);
+                assert.strictEqual(histRpc.success, true);
+                assert.strictEqual(histRpc.source, 'mysql_history', 'Node.js runtime must serve time-series history from MySQL SNMP_TELEMETRY_HISTORY');
+                assert.ok(histRpc.points.length >= 3, 'MySQL history must include polled + recorded samples');
+                assert.strictEqual(histRpc.stats.peakInBps, 350000000);
+                assert.strictEqual(histRpc.stats.minRxDbm, -27.2);
+                assert.ok(histRpc.sla.uptimePct < 100 && histRpc.sla.outageCount >= 1);
+
+                // Verify REST API v1 /api/v1/telemetry/history (RBAC + OpenAPI)
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/telemetry/history?switchId=${savedV3SwId}`, 'GET')).status, 401);
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/telemetry/history?switchId=${savedV3SwId}`, 'GET', null, limHdr)).status, 403);
+                const histApiRes = await httpRequest(`${baseUrl}/api/v1/telemetry/history?switchId=${savedV3SwId}&portId=${v3P1.PORT_ID}&range=24h`, 'GET', null, fullKeyHdr);
+                assert.strictEqual(histApiRes.status, 200);
+                const histApiJson = JSON.parse(histApiRes.body).result;
+                assert.strictEqual(histApiJson.source, 'mysql_history');
+                assert.strictEqual(histApiJson.stats.peakInBps, 350000000);
+                const oapi20 = JSON.parse((await httpRequest(`${baseUrl}/api/v1/openapi.json`, 'GET')).body);
+                assert.ok(oapi20.paths['/telemetry/history'], 'OpenAPI must document /telemetry/history');
+
+                // Verify CSV export & 7-day retention pruning
+                const csv20 = await runtime2.callRpc('apiExportTelemetryHistoryCsv', [token, { switchId: savedV3SwId, portId: v3P1.PORT_ID, range: '7d' }]);
+                assert.strictEqual(csv20.success, true);
+                assert.ok(csv20.content.includes('Timestamp_ISO,Switch,Port') && csv20.rowCount >= 3);
+                const pruneRes = await runtime2.telemetryHistory.pruneOlderThan(7);
+                assert.ok(pruneRes.deleted >= 2, '7-day retention pruner must remove 10-day-old switch + port samples');
+              } finally {
+                snmpPoller.port = prevPort20;
+                if (savedV3SwId) {
+                  try { await runtime2.callRpc('apiDeleteSwitch', [token, savedV3SwId, true]); } catch (_e) {}
+                }
+                try { await new Promise(resolve => v3Agent.close(resolve)); } catch (_e) {}
+              }
             } finally {
               snmpPoller.port = prevPollerPort;
               if (savedVlnSwId) {
