@@ -2628,6 +2628,22 @@ async function run() {
                   await new Promise(r => setTimeout(r, 120));
                   assert.ok(sseEvents.some(e => e.event === 'snmp_event' && e.data.switchId === savedV3SwId && e.data.trapType === 'linkDown'), 'SNMP trap must push live snmp_event over SSE');
 
+                  // Trigger Router Gateway snapshot with brand-new unregistered CIDR -> verify real-time discovery_alert arrives on SSE!
+                  const rtDisc22 = await runtime2.callRpc('apiSaveIpamRouter', [token, {
+                    name: 'RO-SSE-DISC-22', vendor: 'MikroTik', managementIp: '10.88.88.1',
+                    snmpCommunity: 'sse-ro', vrf: 'Global Public', snmpEnabled: true
+                  }]);
+                  await runtime2.callRpc('apiIngestRouterGatewaySnapshot_', [{
+                    routerId: rtDisc22.router.routerId,
+                    connectedSubnets: [{ cidr: '103.56.80.104/30', ip: '103.56.80.105', prefixLen: 30 }],
+                    interfaceIpCount: 1, arpCount: 1, routeCount: 1
+                  }, '']);
+                  await new Promise(r => setTimeout(r, 120));
+                  assert.ok(sseEvents.some(e => e.event === 'discovery_alert' && e.data.kind === 'ip' && Array.isArray(e.data.cidrs) && e.data.cidrs.includes('103.56.80.104/30')), 'New unregistered router subnet must push live discovery_alert over SSE');
+                  const pend22 = await runtime2.callRpc('apiGetPendingDiscoveryItems', [token]);
+                  assert.ok((pend22.ipItems || []).some(i => i.cidr === '103.56.80.104/30'));
+                  await runtime2.callRpc('apiDeleteIpamRouter', [token, rtDisc22.router.routerId]);
+
                   // Admin revokes login22 session -> verify targeted session_revoked event arrives on SSE stream!
                   await runtime2.callRpc('apiRevokeSession', [token, login22.sessionMeta.sessionId]);
                   await new Promise(r => setTimeout(r, 120));
