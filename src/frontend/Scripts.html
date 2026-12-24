@@ -458,6 +458,7 @@ function showAuthPortalMode(mode, message = '', bootDefaults = {}) {
 
 function resetSessionToAuthPortal(reasonMsg = '', mode = 'login', bootDefaults = {}) {
   if (typeof disconnectLiveEventStream === 'function') disconnectLiveEventStream();
+  if (typeof stopDiscoveryReminderLoop_ === 'function') stopDiscoveryReminderLoop_();
   if (state.sessionWatchTimer) { clearInterval(state.sessionWatchTimer); state.sessionWatchTimer = null; }
   document.getElementById('sessionExpiryBanner')?.classList.add('hidden');
   state.sessionToken = '';
@@ -491,6 +492,7 @@ function completeAuthSession_(res) {
   onAuthenticated(res.sessionToken, res.user, res.operators);
   startSessionExpiryWatch_();
   if (typeof connectLiveEventStream === 'function') connectLiveEventStream();
+  if (typeof startDiscoveryReminderLoop_ === 'function') startDiscoveryReminderLoop_();
 
   if (res.bundlingNeedsSeed && !state.bundlingAutoTriggered && res.user?.permissions?.['customer:edit']) {
     state.bundlingAutoTriggered = true;
@@ -662,11 +664,17 @@ function connectLiveEventStream() {
           if (typeof loadNotifications === 'function') loadNotifications();
           const hasOpenModal = !!document.querySelector('.modal-backdrop:not(.hidden)');
           if (!hasOpenModal && state.currentView === 'connections') {
-            if (state.connTab === 'inventory' && typeof loadDcInventory === 'function') loadDcInventory();
-            else if (state.connTab === 'topology' && typeof loadNetworkTopologyView === 'function') loadNetworkTopologyView();
+            if (state.activeConnectionTab === 'inventory' && typeof loadDcInventoryView === 'function') loadDcInventoryView();
+            else if (state.activeConnectionTab === 'topology' && typeof loadNetworkTopologyView === 'function') loadNetworkTopologyView();
           }
         } catch (_e) {}
       }, 1500);
+    });
+
+    es.addEventListener('discovery_alert', () => {
+      if (typeof checkPendingDiscoveryPopups === 'function') {
+        checkPendingDiscoveryPopups({ forceNew: true });
+      }
     });
 
     es.addEventListener('session_revoked', ev => {
@@ -692,6 +700,283 @@ function connectLiveEventStream() {
   } catch (_e) {
     updateLiveStreamIndicator_('standby');
   }
+}
+
+/**************** COMPACT 8-BIT IP & VLAN DISCOVERY POP-UP + 2H REMINDER ****************/
+
+const DISCOVERY_POPUP_DURATION_MS = 5500;
+const DISCOVERY_REMINDER_INTERVAL_MS = 2 * 60 * 60 * 1000;
+const DISCOVERY_POLL_CHECK_MS = 5 * 60 * 1000;
+const DISCOVERY_REMINDER_STORAGE_KEY = 'cis_discovery_remind_v1';
+
+let _discoveryInitialTimer = null;
+let _discoveryLoopTimer = null;
+let _discoveryCardTimers = new Map();
+let _discoveryLastData = null;
+let _discoveryFetchInFlight = false;
+
+function readDiscoveryRemindLog_() {
+  try {
+    const raw = localStorage.getItem(DISCOVERY_REMINDER_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return (parsed && typeof parsed === 'object') ? parsed : {};
+  } catch (_e) {
+    return {};
+  }
+}
+
+function writeDiscoveryRemindLog_(obj) {
+  try {
+    const now = Date.now();
+    const cleaned = {};
+    Object.keys(obj || {}).forEach(k => {
+      const ts = Number(obj[k] || 0);
+      if (ts > 0 && (now - ts) < 14 * 86400 * 1000) cleaned[k] = ts;
+    });
+    localStorage.setItem(DISCOVERY_REMINDER_STORAGE_KEY, JSON.stringify(cleaned));
+  } catch (_e) {}
+}
+
+function stopDiscoveryReminderLoop_() {
+  if (_discoveryInitialTimer) { clearTimeout(_discoveryInitialTimer); _discoveryInitialTimer = null; }
+  if (_discoveryLoopTimer) { clearInterval(_discoveryLoopTimer); _discoveryLoopTimer = null; }
+  _discoveryCardTimers.forEach(st => { if (st && st.tid) clearTimeout(st.tid); });
+  _discoveryCardTimers.clear();
+  const stack = document.getElementById('discoveryPopupStack');
+  if (stack) stack.innerHTML = '';
+  const bar = document.getElementById('discoveryPendingBar');
+  if (bar) bar.classList.add('hidden');
+  _discoveryLastData = null;
+}
+
+function startDiscoveryReminderLoop_() {
+  stopDiscoveryReminderLoop_();
+  if (!state.sessionToken) return;
+  const canAny = !!(state.permissions?.['ipam:manage'] || state.permissions?.['interconnection:manage']);
+  if (!canAny) return;
+  _discoveryInitialTimer = setTimeout(() => {
+    checkPendingDiscoveryPopups({ reason: 'login' });
+  }, 2400);
+  _discoveryLoopTimer = setInterval(() => {
+    if (!document.hidden && state.sessionToken) {
+      checkPendingDiscoveryPopups({ reason: 'reminder' });
+    }
+  }, DISCOVERY_POLL_CHECK_MS);
+}
+
+function updateDiscoveryPendingBar_(data) {
+  const bar = document.getElementById('discoveryPendingBar');
+  const txt = document.getElementById('discoveryPendingText');
+  if (!bar || !txt) return;
+  const ipCnt = Number(data?.counts?.ip || 0);
+  const vlCnt = Number(data?.counts?.vlan || 0);
+  const total = ipCnt + vlCnt;
+  if (!total) {
+    bar.classList.add('hidden');
+    return;
+  }
+  const parts = [];
+  if (ipCnt > 0) parts.push(`${ipCnt} IP Baru`);
+  if (vlCnt > 0) parts.push(`${vlCnt} VLAN Baru`);
+  txt.textContent = `Belum didata: ${parts.join(' · ')}`;
+  bar.classList.remove('hidden');
+}
+
+function dismissDiscoveryCardEl_(cardEl) {
+  if (!cardEl || cardEl.classList.contains('px-disc-leaving')) return;
+  const st = _discoveryCardTimers.get(cardEl);
+  if (st && st.tid) clearTimeout(st.tid);
+  _discoveryCardTimers.delete(cardEl);
+  cardEl.classList.add('px-disc-leaving');
+  setTimeout(() => { try { cardEl.remove(); } catch (_e) {} }, 190);
+}
+
+async function openDiscoveryItemForCatalog_(item) {
+  if (!item) return;
+  if (item.kind === 'ip') {
+    switchView('ipam');
+    if (!state.ipamData) {
+      await loadIpamView();
+    }
+    quickAddSubnetFromRouter(
+      item.cidr || '',
+      item.gatewayIp || '',
+      item.routerName || 'Router Gateway',
+      item.vrf || 'Global Public',
+      item.dcId || '',
+      item.regionCode || ''
+    );
+    return;
+  }
+  if (item.kind === 'vlan') {
+    if (item.domainKey && item.domainKey !== 'ALL') {
+      state.vlanDbDomainKey = item.domainKey;
+      state.vlanDbDomainInitialized = true;
+    }
+    switchView('connections');
+    switchConnectionTab('vlans');
+    if (item.switchId && item.portId) {
+      openVlanLinkModal(item.vlanId, item.switchId, item.portId, item.switchHostname || '', item.portName || '');
+    } else {
+      openVlanDetailModal(item.vlanId);
+    }
+  }
+}
+
+async function ignoreDiscoveryItemFromCard_(cardEl, item) {
+  dismissDiscoveryCardEl_(cardEl);
+  if (!item || !item.itemKey) return;
+  try {
+    const res = await apiCall('apiIgnoreDiscoveryItem', item.itemKey, false);
+    showToast(res?.message || 'Pengingat item diabaikan.');
+    checkPendingDiscoveryPopups({ silent: true });
+  } catch (err) {
+    showToast(err.message || 'Gagal mengabaikan item.', 'error');
+  }
+}
+
+function showCompactDiscoveryCard_(item, extraCount) {
+  const stack = document.getElementById('discoveryPopupStack');
+  if (!stack || !item) return;
+
+  // Hindari duplikasi kartu yang sama jika masih tampil di layar
+  const existing = stack.querySelector(`[data-disc-key="${CSS.escape ? CSS.escape(item.itemKey) : item.itemKey.replace(/"/g, '')}"]`);
+  if (existing) dismissDiscoveryCardEl_(existing);
+
+  // Jaga agar layar tetap rapi: maks. 2 kartu kotak sekaligus
+  while (stack.children.length >= 2) {
+    dismissDiscoveryCardEl_(stack.firstElementChild);
+  }
+
+  const isIp = item.kind === 'ip';
+  const badgeText = isIp ? 'IP BARU' : 'VLAN BARU';
+  const titleText = isIp ? 'Prefix Belum Didata' : 'VLAN Belum Ditautkan';
+  const codeText = isIp ? (item.cidr || '-') : (`VLAN ${item.vlanId}`);
+  const srcText = isIp
+    ? [item.routerName, item.dcLabel].filter(Boolean).join(' · ')
+    : [item.switchHostname, item.portName, item.description].filter(Boolean).join(' · ');
+  const moreHtml = extraCount > 0 ? `<span class="px-disc-more">+${extraCount}</span>` : '';
+
+  const cardEl = document.createElement('div');
+  cardEl.className = 'px-disc-card';
+  cardEl.setAttribute('data-disc-key', item.itemKey);
+  cardEl.innerHTML = `
+    <div class="px-disc-body">
+      <div class="px-disc-head">
+        <div class="flex items-center gap-1.5 min-w-0">
+          <span class="px-disc-tag ${isIp ? '' : 'vlan'}">${badgeText}</span>
+          <span class="px-disc-title">${escapeHtml(titleText)}</span>
+          ${moreHtml}
+        </div>
+        <button type="button" class="px-disc-close" data-disc-action="close" title="Tutup (pengingat muncul lagi 2 jam jika belum didata)">&times;</button>
+      </div>
+      <div class="px-disc-meta">
+        <span class="px-disc-code ${isIp ? '' : 'vlan'}">${escapeHtml(codeText)}</span>
+        <span class="px-disc-src" title="${escapeHtml(srcText)}">${escapeHtml(srcText || 'Terdeteksi SNMP')}</span>
+      </div>
+      <div class="px-disc-foot">
+        <span class="px-disc-hint">Reminder 2 jam</span>
+        <div class="flex items-center gap-2">
+          <button type="button" class="px-disc-ignore" data-disc-action="ignore" title="Jangan ingatkan item ini lagi">Abaikan</button>
+          <button type="button" class="px-disc-cta ${isIp ? '' : 'vlan'}" data-disc-action="catalog">Data &rsaquo;</button>
+        </div>
+      </div>
+    </div>
+    <div class="px-disc-bar-track"><div class="px-disc-bar-fill ${isIp ? '' : 'vlan'}"></div></div>
+  `;
+
+  cardEl.addEventListener('click', ev => {
+    const actBtn = ev.target.closest('[data-disc-action]');
+    const act = actBtn ? actBtn.getAttribute('data-disc-action') : 'catalog';
+    if (act === 'close') {
+      ev.stopPropagation();
+      dismissDiscoveryCardEl_(cardEl);
+      return;
+    }
+    if (act === 'ignore') {
+      ev.stopPropagation();
+      ignoreDiscoveryItemFromCard_(cardEl, item);
+      return;
+    }
+    dismissDiscoveryCardEl_(cardEl);
+    openDiscoveryItemForCatalog_(item);
+  });
+
+  // Auto-dismiss 5,5 detik dengan pause otomatis saat hover
+  const timerState = { remaining: DISCOVERY_POPUP_DURATION_MS, startedAt: Date.now(), tid: null };
+  const startT = () => {
+    timerState.startedAt = Date.now();
+    timerState.tid = setTimeout(() => dismissDiscoveryCardEl_(cardEl), timerState.remaining);
+  };
+  const pauseT = () => {
+    if (timerState.tid) {
+      clearTimeout(timerState.tid);
+      timerState.tid = null;
+      timerState.remaining = Math.max(400, timerState.remaining - (Date.now() - timerState.startedAt));
+    }
+  };
+  cardEl.addEventListener('mouseenter', pauseT);
+  cardEl.addEventListener('mouseleave', () => { if (!cardEl.classList.contains('px-disc-leaving')) startT(); });
+
+  _discoveryCardTimers.set(cardEl, timerState);
+  stack.appendChild(cardEl);
+  startT();
+}
+
+async function checkPendingDiscoveryPopups(opts = {}) {
+  if (!state.sessionToken || _discoveryFetchInFlight) return;
+  const canAny = !!(state.permissions?.['ipam:manage'] || state.permissions?.['interconnection:manage']);
+  if (!canAny) return;
+  _discoveryFetchInFlight = true;
+  try {
+    const data = await apiCall('apiGetPendingDiscoveryItems');
+    if (!data || !data.success) return;
+    _discoveryLastData = data;
+    updateDiscoveryPendingBar_(data);
+    if (opts.silent) return;
+
+    const now = Date.now();
+    const intervalMs = Number(data.reminderIntervalMs || DISCOVERY_REMINDER_INTERVAL_MS);
+    const remindLog = readDiscoveryRemindLog_();
+    const forceShow = !!opts.forceShow;
+
+    const pickDue = (items) => {
+      if (!Array.isArray(items) || !items.length) return null;
+      if (forceShow) return { item: items[0], extra: items.length - 1 };
+      const dueItem = items.find(it => {
+        const lastAt = Number(remindLog[it.itemKey] || 0);
+        return !lastAt || (now - lastAt) >= intervalMs;
+      });
+      if (!dueItem) return null;
+      return { item: dueItem, extra: items.length - 1 };
+    };
+
+    const dueCards = [];
+    const dueIp = pickDue(data.ipItems || []);
+    const dueVlan = pickDue(data.vlanItems || []);
+    if (dueIp) dueCards.push(dueIp);
+    if (dueVlan) dueCards.push(dueVlan);
+
+    // Jika hanya 1 kategori yang punya pending dan ada >= 2 item due, tetap cukup 1 kartu ringkas (+N) agar halaman tidak penuh
+    if (!dueCards.length) return;
+
+    // Tandai seluruh item kategori yang sudah diwakili agar tidak muncul bertubi-tubi sebelum 2 jam berikutnya
+    if (dueIp) (data.ipItems || []).forEach(it => { remindLog[it.itemKey] = now; });
+    if (dueVlan) (data.vlanItems || []).forEach(it => { remindLog[it.itemKey] = now; });
+    writeDiscoveryRemindLog_(remindLog);
+
+    dueCards.slice(0, 2).forEach((entry, idx) => {
+      setTimeout(() => showCompactDiscoveryCard_(entry.item, entry.extra), idx * 180);
+    });
+  } catch (_e) {
+    // Senyap jika jaringan sementara terganggu
+  } finally {
+    _discoveryFetchInFlight = false;
+  }
+}
+
+function triggerDiscoveryPopupNow() {
+  checkPendingDiscoveryPopups({ forceShow: true });
 }
 
 async function submitBootstrap(e) {
@@ -14272,6 +14557,7 @@ async function submitIpamSubnet(e) {
     closeModal('ipamSubnetModal');
     showToast(res.message);
     await loadIpamView();
+    if (typeof checkPendingDiscoveryPopups === 'function') checkPendingDiscoveryPopups({ silent: true });
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
@@ -17935,6 +18221,7 @@ async function submitVlanBooking(e) {
     closeModal('vlanBookingModal');
     showToast(res.message || 'Booking VLAN disimpan.');
     await loadVlanDatabaseView(true);
+    if (typeof checkPendingDiscoveryPopups === 'function') checkPendingDiscoveryPopups({ silent: true });
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
@@ -18036,6 +18323,7 @@ async function submitVlanLinkClient(e) {
     closeModal('vlanLinkClientModal');
     showToast(res.message || 'VLAN ditautkan.');
     await loadVlanDatabaseView(true);
+    if (typeof checkPendingDiscoveryPopups === 'function') checkPendingDiscoveryPopups({ silent: true });
   } catch (err) {
     showToast(err.message, 'error');
   } finally {
@@ -18054,6 +18342,7 @@ async function markVlanUsageAsInfraAction() {
     closeModal('vlanLinkClientModal');
     showToast(res.message || 'Ditandai sebagai Infrastruktur.');
     await loadVlanDatabaseView(true);
+    if (typeof checkPendingDiscoveryPopups === 'function') checkPendingDiscoveryPopups({ silent: true });
   } catch (err) {
     showToast(err.message, 'error');
   }

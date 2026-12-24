@@ -293,6 +293,10 @@
                 <button type="button" id="ntfFilter-snmp" class="sw-filter-pill" onclick="setNotificationFilter('snmp')">SNMP &amp; Port</button>
                 <button type="button" id="ntfFilter-issue" class="sw-filter-pill" onclick="setNotificationFilter('issue')">Data Issue</button>
               </div>
+              <div id="discoveryPendingBar" class="hidden px-4 py-2 border-b border-amber-200/80 bg-amber-50/75 flex items-center justify-between gap-2 text-[10.5px]">
+                <span id="discoveryPendingText" class="font-semibold text-amber-900 truncate">0 item belum didata</span>
+                <button type="button" class="text-[10px] font-bold text-brand hover:underline shrink-0" onclick="document.getElementById('notificationPanel').classList.add('hidden'); triggerDiscoveryPopupNow();">Tampilkan Pop-Up</button>
+              </div>
               <div id="notificationList" class="max-h-[320px] overflow-y-auto">
                 <div class="empty-state !py-7"><div class="text-xs">No notifications</div></div>
               </div>
@@ -342,6 +346,7 @@
   <?!= include('frontend/partials/CustomerForm'); ?>
   <?!= include('frontend/partials/Components'); ?>
 
+  <div id="discoveryPopupStack" class="px-disc-stack" aria-live="polite"></div>
   <div id="toast" class="toast hidden"></div>
 
   <?!= include('frontend/Scripts'); ?>

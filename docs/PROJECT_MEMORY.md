@@ -147,6 +147,14 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
   - **UX Rule (SNMP SSE):** Never show floating `showToast` popups for incoming background SSE `snmp_event` updates — route them silently to Notification Center (`loadNotifications()`) and debounced view refresh, and only emit poll SSE from `lib/gasRuntime.js` on actual `statusChanges` (not steady-state optic/CRC counts every 60s).
 - **Verification:** `node tests/run_tests.js` (**39/39 passed**); `node tests/test_nodejs_mysql.js` (**22/22 passed**).
 
+### 2026-12-24 — Compact 8-Bit IP & VLAN Discovery Pop-Up + 2-Hour Reminder Engine
+- **Goal / Context:** User selected compact **Opsi A (8-Bit Pixel Cabinet)** square popup (`276px`, non-crowding) to alert operators when unregistered Router Gateway IP prefixes or unlinked active switch VLANs are detected, auto-dismissing in 5.5s (pause on hover), closable via `×`, clickable straight into cataloging modals, and reminding every **2 hours** until cataloged or ignored.
+- **Changes:**
+  - Added `apiGetPendingDiscoveryItems` & `apiIgnoreDiscoveryItem` (`OperationsInsightsService.js`) + hidden setting key `DISCOVERY_IGNORED_JSON` (`ReportService.js`).
+  - Added compact 8-bit square popup stack (`#discoveryPopupStack` in `Index.html`, `.px-disc-*` styles in `Styles.html`, max 2 stacked cards with `+N` overflow badge, 5.5s stepped pixel countdown bar with hover-pause) and 2-hour `localStorage` reminder loop + Notification Center pending bar (`#discoveryPendingBar`) in `Scripts.html`.
+  - Wired SSE `discovery_alert` event on `nodejs-sql` (`lib/gasRuntime.js`, `lib/ipamScanner.js`) when SNMP poller discovers new VLANs (`createdVlans > 0`) or Router Gateway SNMP sync discovers unregistered subnets.
+- **Verification:** `node tests/run_tests.js` (**39/39 passed**); `node tests/test_nodejs_mysql.js` (**22/22 passed**).
+
 ---
 
 ## 7. Entry Template for Future AI Sessions
