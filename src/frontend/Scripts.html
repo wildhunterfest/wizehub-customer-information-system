@@ -755,8 +755,9 @@ function startDiscoveryReminderLoop_() {
   const canAny = !!(state.permissions?.['ipam:manage'] || state.permissions?.['interconnection:manage']);
   if (!canAny) return;
   _discoveryInitialTimer = setTimeout(() => {
-    checkPendingDiscoveryPopups({ reason: 'login' });
-  }, 2400);
+    // Selalu tampilkan setiap login atau reload halaman selama masih ada IP/VLAN yang belum didata
+    checkPendingDiscoveryPopups({ reason: 'login', forceShow: true });
+  }, 1600);
   _discoveryLoopTimer = setInterval(() => {
     if (!document.hidden && state.sessionToken) {
       checkPendingDiscoveryPopups({ reason: 'reminder' });
