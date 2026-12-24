@@ -29,8 +29,8 @@ This repository (`https://github.com/wildhunterfest/wizehub-customer-information
 
 | Branch | Purpose | Test Suite |
 | :--- | :--- | :--- |
-| `main` | Core domain logic (`src/backend/*.js`), UI views (`src/frontend/*.html`, `src/frontend/views/*.html`), domain tests (`tests/run_tests.js`), docs (`docs/*`). | `node tests/run_tests.js` (**38 stages**) |
-| `nodejs-sql` | **Live On-Premises Production Server** (Ubuntu, `/var/www/CustomerApp`, Node.js + Express + MySQL + Supervisor `customer-app` + Nginx on `127.0.0.1:3000`). Merges `main` and adds `server.js`, `lib/*`, `scripts/*`, `tests/test_nodejs_mysql.js`. | `node tests/run_tests.js` (**38 stages**) + `node tests/test_nodejs_mysql.js` (**21 stages**) |
+| `main` | Core domain logic (`src/backend/*.js`), UI views (`src/frontend/*.html`, `src/frontend/views/*.html`), domain tests (`tests/run_tests.js`), docs (`docs/*`). | `node tests/run_tests.js` (**39 stages**) |
+| `nodejs-sql` | **Live On-Premises Production Server** (Ubuntu, `/var/www/CustomerApp`, Node.js + Express + MySQL + Supervisor `customer-app` + Nginx on `127.0.0.1:3000`). Merges `main` and adds `server.js`, `lib/*`, `scripts/*`, `tests/test_nodejs_mysql.js`. | `node tests/run_tests.js` (**39 stages**) + `node tests/test_nodejs_mysql.js` (**22 stages**) |
 
 ### Strict Git Rules
 - Edit shared domain/frontend files (`src/*`, `docs/*`, `AGENTS.md`) on **`main`** first, run `node tests/run_tests.js`, commit, and `git push origin main`.
@@ -59,7 +59,7 @@ This repository (`https://github.com/wildhunterfest/wizehub-customer-information
 
 ### Node.js On-Premises Runtime (`nodejs-sql` only)
 - `server.js` (Express, gzip, `/api/rpc` rate limiter, HTTP 502-safe keepAlive/headers timeouts, daily maintenance scheduler).
-- `lib/mysqlStore.js` (20 tables + `KV_STORE` + `ROW_SEQ` migration), `lib/telemetryHistoryStore.js` (`SNMP_TELEMETRY_HISTORY` MySQL 7d time-series + SLA), `lib/gasRuntime.js` (VM sandbox bridge).
+- `lib/mysqlStore.js` (20 tables + `KV_STORE` + `ROW_SEQ` migration), `lib/telemetryHistoryStore.js` (`SNMP_TELEMETRY_HISTORY` MySQL 30d time-series + Monthly SLA & optical degradation), `lib/liveEventBus.js` (zero-dep SSE real-time NOC & session push), `lib/gasRuntime.js` (VM sandbox bridge).
 - `lib/htmlRenderer.js` (`buildSplitWebBundle` immutable hashed CSS/JS assets), `lib/restApiV1.js` (full `/api/v1/*` + OpenAPI 3.0), `lib/smtpMailer.js` (zero-dep SMTP + webhook dispatcher).
 - `lib/snmpTrapCodec.js` (pure Node BER + native RFC 3412/3414/3826/7860 SNMPv3 USM MD5/SHA/SHA256 + AES-128/DES), `lib/snmpPoller.js` (tiered fast/slow UDP poller, 6-layer LAG, optical DDM, multi-vendor MSTP), `lib/snmpTrapReceiver.js` (UDP v1/v2c/v3 traps), `lib/ipamScanner.js` (ARP, MikroTik Router Gateway SNMP, live ICMP ping).
 - `scripts/*.js` (CLI migration, IPAM seeder, dedup, technical mismatch audit, 3-stage hygiene fix, infra port reclassifier).
