@@ -2254,13 +2254,23 @@ async function run() {
                   }
                   return buf;
                 };
+                const makeHwVlanBitmaskHigh = (vids) => {
+                  const buf = Buffer.alloc(256, 0);
+                  for (const v of vids) {
+                    const bitPos = v - 2048;
+                    if (bitPos >= 0 && bitPos < 2048) {
+                      buf[Math.floor(bitPos / 8)] |= (0x80 >> (bitPos % 8));
+                    }
+                  }
+                  return buf;
+                };
                 const makeBridgeIdBuf = (prio, macHex) => {
                   const bytes = macHex.split(':').map(h => parseInt(h, 16));
                   return Buffer.from([(prio >> 8) & 0xff, prio & 0xff, ...bytes]);
                 };
                 const msti1Range = [];
                 for (let v = 3900; v <= 3950; v++) msti1Range.push(v);
-                const hwVlanMask4k = makeVlanBitmask4k(msti1Range, false);
+                const hwVlanMaskHigh = makeHwVlanBitmaskHigh(msti1Range);
                 const ieeeVlanMask3 = makeVlanBitmask4k(msti1Range, true);
                 const rootBidBuf = makeBridgeIdBuf(4096, 'AA:00:00:00:00:01');
                 const ariBidBuf = makeBridgeIdBuf(16384, 'BB:00:00:00:00:02');
@@ -2330,19 +2340,23 @@ async function run() {
                     { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.2.1', type: 'octet', value: 'Te0/1' },
                     { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.1.1', type: 'octet', value: 'SW-MSTP-ARI-AGG' },
                     { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.2.1', type: 'octet', value: 'SW-MSTP-RUI-EDGE' },
-                    // HUAWEI-MSTP-MIB
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.2.0', type: 'octet', value: 'CIFO-CORE' },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.3.0', type: 'int', value: 2 },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.3.1', type: 'int', value: 4096 },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.5.1', type: 'octet', value: rootBidBuf },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.6.1', type: 'int', value: 0 },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.16.1', type: 'octet', value: hwVlanMask4k },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.3.1.1', type: 'int', value: 200 },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.3.1.2', type: 'int', value: 200 },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.4.1.1', type: 'int', value: 4 }, // Huawei 4=forwarding
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.4.1.2', type: 'int', value: 4 },
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.5.1.1', type: 'int', value: 3 }, // Huawei 3=designated
-                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.5.1.2', type: 'int', value: 3 }
+                    // Official HUAWEI-MSTP-MIB (.4.1.11/12 region/rev, .4.1.19 instance table, .4.1.20 port table)
+                    // Include real-world .4.1.2=3 (hwMstpMode=mstp), .4.1.3=65535 & empty MSTI 17 to prove zero phantom pollution!
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.2.0', type: 'int', value: 3 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.3.0', type: 'int', value: 65535 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.11.0', type: 'octet', value: 'CIFO-CORE' },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.12.0', type: 'int', value: 2 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.19.1.3.1', type: 'int', value: 4096 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.19.1.4.1', type: 'octet', value: rootBidBuf },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.19.1.4.17', type: 'octet', value: rootBidBuf }, // Empty phantom MSTI 17 -> must be ignored!
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.19.1.5.1', type: 'int', value: 0 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.19.1.12.1', type: 'octet', value: hwVlanMaskHigh },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.2.1.1', type: 'int', value: 5 }, // hwMstpiState 5=forwarding
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.2.1.2', type: 'int', value: 5 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.4.1.1', type: 'int', value: 200 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.4.1.2', type: 'int', value: 200 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.33.1.1', type: 'int', value: 5 }, // hwMstpiPortRole 5=designated
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.33.1.2', type: 'int', value: 5 }
                   ],
                   // Switch 2: Arista DCS-7050S (IEEE8021-MSTP-MIB, Non-root, VLAN 3910 Access + FDB MAC)
                   'mstp-ari': [
@@ -2474,7 +2488,8 @@ async function run() {
                   const hwNode21 = topo21.nodes.find(n => n.switchId === swHw21.switchId);
                   const ariNode21 = topo21.nodes.find(n => n.switchId === swAri21.switchId);
                   const ruiNode21 = topo21.nodes.find(n => n.switchId === swRui21.switchId);
-                  assert.ok(hwNode21 && hwNode21.mstp && hwNode21.mstp.regionName === 'CIFO-CORE' && hwNode21.mstp.instances['1'] && hwNode21.mstp.instances['1'].isRoot === true, 'Huawei switch must be detected as MSTI 1 Root Bridge');
+                  assert.ok(hwNode21 && hwNode21.mstp && hwNode21.mstp.regionName === 'CIFO-CORE' && hwNode21.mstp.revision === 2 && hwNode21.mstp.instances['1'] && hwNode21.mstp.instances['1'].isRoot === true, 'Huawei switch must be detected as MSTI 1 Root Bridge with official .4.1.11/12 region & revision');
+                  assert.strictEqual(hwNode21.mstp.instances['17'], undefined, 'Unconfigured empty Huawei MSTI 17 must be filtered out');
                   assert.strictEqual(hwNode21.mstp.instances['1'].vlans, '3900-3950');
                   assert.ok(ariNode21 && ariNode21.mstp && ariNode21.mstp.instances['1'] && ariNode21.mstp.instances['1'].vlans === '3900-3950', 'Arista IEEE8021-MSTP-MIB 1-based VLAN bitmask must decode to 3900-3950');
                   assert.ok(ruiNode21 && ruiNode21.mstp && ruiNode21.mstp.regionName === 'CIFO-CORE' && ruiNode21.mstp.instances['0'], 'Ruijie switch must expose Region + BRIDGE-MIB CIST');
