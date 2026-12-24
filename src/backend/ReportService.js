@@ -1521,6 +1521,19 @@ function apiGetInventoryOverview(sessionToken) {
       if (rawTel.ports && typeof rawTel.ports === "object") {
         swPortMetricsMap[clean_(sw.SWITCH_ID)] = rawTel.ports;
       }
+      var mstpSum = null;
+      if (rawTel.mstp && typeof rawTel.mstp === "object") {
+        var mInstKeys = rawTel.mstp.instances ? Object.keys(rawTel.mstp.instances) : [];
+        var cist = rawTel.mstp.instances ? (rawTel.mstp.instances["0"] || null) : null;
+        mstpSum = {
+          protocol: clean_(rawTel.mstp.protocol),
+          regionName: clean_(rawTel.mstp.regionName),
+          revision: Number(rawTel.mstp.revision || 0),
+          bridgePriority: rawTel.mstp.bridgePriority !== undefined ? Number(rawTel.mstp.bridgePriority) : null,
+          isCistRoot: !!(cist && cist.isRoot),
+          instanceCount: mInstKeys.length
+        };
+      }
       masked.SNMP_TELEMETRY = {
         uptimeSeconds: rawTel.uptimeSeconds || 0,
         cpuPct: rawTel.cpuPct !== undefined && rawTel.cpuPct !== null ? rawTel.cpuPct : null,
@@ -1532,7 +1545,8 @@ function apiGetInventoryOverview(sessionToken) {
         opticAlertCount: rawTel.opticAlertCount || 0,
         errorPortCount: rawTel.errorPortCount || 0,
         polledTier: clean_(rawTel.polledTier),
-        updatedAt: clean_(rawTel.updatedAt)
+        updatedAt: clean_(rawTel.updatedAt),
+        mstpSummary: mstpSum
       };
     } else {
       masked.SNMP_TELEMETRY = null;

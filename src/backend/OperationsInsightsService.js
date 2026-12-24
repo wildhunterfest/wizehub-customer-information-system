@@ -1200,6 +1200,54 @@ function buildNetworkTopologyInternal_(auth, options) {
       tier = "distribution";
     }
 
+    var rawMstp = (tel.mstp && typeof tel.mstp === "object") ? tel.mstp : null;
+    var mstpNodeSummary = null;
+    if (rawMstp && rawMstp.instances && typeof rawMstp.instances === "object") {
+      var instOut = {};
+      var instIds = [];
+      Object.keys(rawMstp.instances).forEach(function(ik) {
+        var ins = rawMstp.instances[ik];
+        if (!ins || typeof ins !== "object") return;
+        var idNum = parseInt(ins.instanceId !== undefined ? ins.instanceId : ik, 10);
+        if (isNaN(idNum) || idNum < 0) return;
+        instIds.push(idNum);
+        var fwdCnt = 0;
+        var blkCnt = 0;
+        var pMap = ins.ports && typeof ins.ports === "object" ? ins.ports : {};
+        Object.keys(pMap).forEach(function(pk) {
+          var st = clean_(pMap[pk] && pMap[pk].state).toLowerCase();
+          var rl = clean_(pMap[pk] && pMap[pk].role).toLowerCase();
+          if (st === "forwarding") fwdCnt++;
+          else if (st === "discarding" || st === "blocking" || rl === "alternate" || rl === "backup") blkCnt++;
+        });
+        instOut[String(idNum)] = {
+          instanceId: idNum,
+          name: clean_(ins.name) || (idNum === 0 ? "CIST (Instance 0)" : ("MSTI " + idNum)),
+          isRoot: isTrue_(ins.isRoot),
+          rootBridgeId: clean_(ins.rootBridgeId),
+          rootCost: Number(ins.rootCost || 0),
+          rootPortId: clean_(ins.rootPortId),
+          vlans: clean_(ins.vlans) || (idNum === 0 ? "default" : ""),
+          bridgePriority: ins.bridgePriority !== undefined && ins.bridgePriority !== null ? Number(ins.bridgePriority) : Number(rawMstp.bridgePriority || 32768),
+          forwardingCount: fwdCnt,
+          blockingCount: blkCnt
+        };
+      });
+      instIds.sort(function(a, b) { return a - b; });
+      mstpNodeSummary = {
+        enabled: true,
+        protocol: clean_(rawMstp.protocol) || (instIds.length > 1 || clean_(rawMstp.regionName) ? "MSTP" : "STP/RSTP"),
+        regionName: clean_(rawMstp.regionName),
+        revision: Number(rawMstp.revision || 0),
+        digest: clean_(rawMstp.digest),
+        bridgeId: clean_(rawMstp.bridgeId),
+        bridgeMac: clean_(rawMstp.bridgeMac),
+        bridgePriority: Number(rawMstp.bridgePriority || 32768),
+        instanceIds: instIds,
+        instances: instOut
+      };
+    }
+
     var node = {
       nodeId: swId,
       switchId: swId,
@@ -1225,7 +1273,8 @@ function buildNetworkTopologyInternal_(auth, options) {
       clientPorts: clientOccupiedCnt,
       uplinkPorts: uplinkCnt,
       opticAlertCount: Number(tel.opticAlertCount || 0),
-      errorPortCount: Number(tel.errorPortCount || 0)
+      errorPortCount: Number(tel.errorPortCount || 0),
+      mstp: mstpNodeSummary
     };
     nodes.push(node);
     nodeById[swId] = node;
@@ -1374,6 +1423,7 @@ function buildNetworkTopologyInternal_(auth, options) {
     return {
       key: g.key,
       switchId: g.switchId,
+      logicalLagId: g.logicalLagId || "",
       remoteSwitchId: g.remoteSwitchId,
       remotePortHint: g.remotePortHint,
       bondingGroup: g.bondingGroup,
@@ -1484,16 +1534,82 @@ function buildNetworkTopologyInternal_(auth, options) {
     else if (combinedOptic === "warn" || utilPct >= 65 || combinedErrTotal >= 100) healthState = "warn";
     else if (!srcSnmpConnected && peakBps === 0) healthState = "standby";
 
+    var lookupGroupMstpPort_ = function(grp, instKey) {
+      if (!grp) return null;
+      var telSw = telemetryBySw[grp.switchId] || {};
+      var mstpSw = telSw.mstp;
+      if (!mstpSw || !mstpSw.instances || !mstpSw.instances[instKey]) return null;
+      var pMap = mstpSw.instances[instKey].ports || {};
+      if (grp.logicalLagId && pMap[grp.logicalLagId]) return pMap[grp.logicalLagId];
+      for (var mi = 0; mi < grp.members.length; mi++) {
+        var pid = grp.members[mi].portId;
+        if (pid && pMap[pid]) return pMap[pid];
+      }
+      return null;
+    };
+
+    var mstpByInstance = {};
+    var instUnion = {};
+    [gA.switchId, dstNode ? dstNode.switchId : ""].forEach(function(sid) {
+      if (!sid) return;
+      var mSw = telemetryBySw[sid] && telemetryBySw[sid].mstp;
+      if (mSw && mSw.instances) {
+        Object.keys(mSw.instances).forEach(function(k) { instUnion[k] = true; });
+      }
+    });
+    Object.keys(instUnion).forEach(function(ik) {
+      var pA = lookupGroupMstpPort_(gA, ik);
+      var pB = gB ? lookupGroupMstpPort_(gB, ik) : null;
+      if (!pA && !pB) return;
+      var sA = pA ? clean_(pA.state) : "";
+      var rA = pA ? clean_(pA.role) : "";
+      var sB = pB ? clean_(pB.state) : "";
+      var rB = pB ? clean_(pB.role) : "";
+      var isBlkA = sA === "Discarding" || rA === "Alternate" || rA === "Backup";
+      var isBlkB = sB === "Discarding" || rB === "Alternate" || rB === "Backup";
+      var eff = "unknown";
+      var blkSide = "";
+      if (isBlkA || isBlkB) {
+        eff = "blocked";
+        blkSide = (isBlkA && isBlkB) ? "both" : (isBlkA ? "source" : "target");
+      } else if (sA === "Forwarding" || sB === "Forwarding") {
+        eff = "forwarding";
+      } else if (sA === "Learning" || sB === "Learning" || sA === "Listening" || sB === "Listening") {
+        eff = "learning";
+      } else if (sA === "Disabled" || sB === "Disabled") {
+        eff = "disabled";
+      }
+      var dir = "flat";
+      if (rA === "Root" || rB === "Designated") dir = "src_to_dst";
+      else if (rB === "Root" || rA === "Designated") dir = "dst_to_src";
+      mstpByInstance[ik] = {
+        instanceId: parseInt(ik, 10) || 0,
+        srcState: sA,
+        srcRole: rA,
+        srcCost: pA && pA.cost !== undefined ? pA.cost : null,
+        dstState: sB,
+        dstRole: rB,
+        dstCost: pB && pB.cost !== undefined ? pB.cost : null,
+        effectiveState: eff,
+        blockingSide: blkSide,
+        direction: dir
+      };
+    });
+
     var linkObj = {
       linkId: "LNK-" + (links.length + 1),
       sourceId: gA.switchId,
       sourceHostname: srcNodeA ? srcNodeA.hostname : gA.switchId,
       sourceDcCode: srcNodeA ? srcNodeA.dcCode : "",
       sourcePortLabel: gA.portLabel,
+      sourceLogicalLagId: gA.logicalLagId || "",
+      sourceMemberIds: gA.members.map(function(m) { return m.portId; }),
       targetId: targetId,
       targetLabel: targetLabel,
       targetDcCode: dstNode ? dstNode.dcCode : "",
       targetPortLabel: gB ? gB.portLabel : (gA.remotePortHint || stripInfraTagText_(gA.primaryPort.UPLINK_TARGET || gA.primaryPort.NOTES)),
+      targetLogicalLagId: gB ? (gB.logicalLagId || "") : "",
+      targetMemberIds: gB ? gB.members.map(function(m) { return m.portId; }) : [],
       isInternal: isInternal,
       isInterDc: isInterDc,
       bidirectional: !!gB,
@@ -1513,6 +1629,7 @@ function buildNetworkTopologyInternal_(auth, options) {
       upMembers: allUp,
       downMembers: allDown,
       health: healthState,
+      mstpByInstance: mstpByInstance,
       ports: allMembers
     };
     links.push(linkObj);
@@ -1588,12 +1705,126 @@ function buildNetworkTopologyInternal_(auth, options) {
     return b.utilizationPct - a.utilizationPct || b.peakBps - a.peakBps;
   });
 
+  // Bangun Ringkasan & Audit Konsistensi MSTP Lintas Switch
+  var mstpRegionMap = {};
+  var mstpInstSummaryMap = {};
+  var stpEnabledCount = 0;
+  var mstpMultiInstCount = 0;
+  var mstpAudits = [];
+
+  nodes.forEach(function(n) {
+    if (!n.mstp || !n.mstp.enabled) return;
+    stpEnabledCount++;
+    if ((n.mstp.instanceIds || []).length > 1 || clean_(n.mstp.regionName)) mstpMultiInstCount++;
+    if (clean_(n.mstp.regionName) || clean_(n.mstp.digest)) {
+      var rKey = (clean_(n.mstp.regionName) || "(Unnamed)") + "|rev:" + (n.mstp.revision || 0) + "|" + (clean_(n.mstp.digest) || "-");
+      if (!mstpRegionMap[rKey]) {
+        mstpRegionMap[rKey] = {
+          key: rKey,
+          regionName: clean_(n.mstp.regionName) || "(Tanpa Nama)",
+          revision: Number(n.mstp.revision || 0),
+          digest: clean_(n.mstp.digest),
+          switchIds: [],
+          hostnames: []
+        };
+      }
+      mstpRegionMap[rKey].switchIds.push(n.switchId);
+      mstpRegionMap[rKey].hostnames.push(n.hostname);
+    }
+    Object.keys(n.mstp.instances || {}).forEach(function(ik) {
+      var ins = n.mstp.instances[ik];
+      if (!mstpInstSummaryMap[ik]) {
+        mstpInstSummaryMap[ik] = {
+          instanceId: ins.instanceId,
+          name: ins.name,
+          vlansSet: {},
+          rootSwitchIds: [],
+          rootHostnames: [],
+          switchCount: 0,
+          forwardingLinks: 0,
+          blockedLinks: 0
+        };
+      }
+      var bucket = mstpInstSummaryMap[ik];
+      bucket.switchCount++;
+      if (ins.vlans && ins.vlans !== "default") bucket.vlansSet[ins.vlans] = true;
+      if (ins.isRoot) {
+        bucket.rootSwitchIds.push(n.switchId);
+        bucket.rootHostnames.push(n.hostname);
+      }
+    });
+  });
+
+  links.forEach(function(lk) {
+    if (!lk.isInternal || !lk.mstpByInstance) return;
+    Object.keys(lk.mstpByInstance).forEach(function(ik) {
+      var st = lk.mstpByInstance[ik];
+      var b = mstpInstSummaryMap[ik];
+      if (!b || !st) return;
+      if (st.effectiveState === "forwarding") b.forwardingLinks++;
+      else if (st.effectiveState === "blocked") b.blockedLinks++;
+    });
+  });
+
+  var availableInstances = Object.keys(mstpInstSummaryMap).map(function(ik) {
+    var b = mstpInstSummaryMap[ik];
+    var vList = Object.keys(b.vlansSet);
+    return {
+      instanceId: b.instanceId,
+      name: b.name,
+      vlans: vList.length ? vList.join("; ") : (b.instanceId === 0 ? "Default / Unmapped VLANs" : ""),
+      rootSwitchIds: b.rootSwitchIds,
+      rootHostnames: b.rootHostnames,
+      switchCount: b.switchCount,
+      forwardingLinks: b.forwardingLinks,
+      blockedLinks: b.blockedLinks
+    };
+  }).sort(function(a, b) { return a.instanceId - b.instanceId; });
+
+  var regionsList = Object.keys(mstpRegionMap).map(function(k) { return mstpRegionMap[k]; });
+  if (regionsList.length > 1) {
+    mstpAudits.push({
+      severity: "WARNING",
+      code: "REGION_MISMATCH",
+      title: "Perbedaan MST Region / Revision / Digest Terdeteksi (" + regionsList.length + " Region)",
+      detail: regionsList.map(function(r) { return r.regionName + " rev " + r.revision + " (" + r.hostnames.join(", ") + ")"; }).join(" vs "),
+      switchIds: regionsList.reduce(function(acc, r) { return acc.concat(r.switchIds); }, [])
+    });
+  }
+  availableInstances.forEach(function(inst) {
+    if (inst.rootSwitchIds.length > 1) {
+      mstpAudits.push({
+        severity: "WARNING",
+        code: "SPLIT_ROOT",
+        title: inst.name + " Memiliki " + inst.rootSwitchIds.length + " Root Bridge Berbeda",
+        detail: "Root Bridge: " + inst.rootHostnames.join(", ") + ". Periksa apakah jaringan terpisah menjadi beberapa domain L2 atau terjadi split-region MSTP.",
+        switchIds: inst.rootSwitchIds
+      });
+    }
+    inst.rootSwitchIds.forEach(function(rSwId) {
+      var rNode = nodeById[rSwId];
+      if (!rNode || !rNode.mstp || !rNode.mstp.instances) return;
+      var rIns = rNode.mstp.instances[String(inst.instanceId)];
+      if (rNode.tier === "access" || (rIns && rIns.bridgePriority >= 32768 && nodes.length >= 3)) {
+        mstpAudits.push({
+          severity: "WARNING",
+          code: "SUBOPTIMAL_ROOT",
+          title: "Root Bridge " + inst.name + " Kurang Ideal: " + rNode.hostname,
+          detail: rNode.hostname + " bertipe " + rNode.tier.toUpperCase() + " dengan Bridge Priority " + (rIns ? rIns.bridgePriority : 32768) + ". Disarankan set priority 4096/8192 pada Core Switch.",
+          switchIds: [rSwId]
+        });
+      }
+    });
+  });
+
   return {
     generatedAt: new Date().toISOString(),
     summary: {
       totalDataCenters: dcsOut.length,
       totalSwitches: nodes.length,
       snmpConnectedSwitches: nodes.filter(function(n) { return n.snmpState === "connected"; }).length,
+      stpEnabledSwitches: stpEnabledCount,
+      mstpMultiInstanceSwitches: mstpMultiInstCount,
       totalLinks: links.length,
       interDcLinks: interDcCnt,
       intraDcLinks: intraDcCnt,
@@ -1606,6 +1837,13 @@ function buildNetworkTopologyInternal_(auth, options) {
       totalBackboneCapacityGbps: Math.round(totalCapGbps * 10) / 10,
       totalLiveTrafficBps: totalLiveBps
     },
+    mstpOverview: {
+      stpEnabledSwitches: stpEnabledCount,
+      mstpMultiInstanceSwitches: mstpMultiInstCount,
+      availableInstances: availableInstances,
+      regions: regionsList,
+      audits: mstpAudits
+    },
     dataCenters: dcsOut,
     nodes: nodes,
     externalNodes: externalNodes,
@@ -1616,6 +1854,548 @@ function buildNetworkTopologyInternal_(auth, options) {
 function apiGetNetworkTopology(sessionToken, options) {
   var auth = requireAuth_(sessionToken, "interconnection:view");
   return buildNetworkTopologyInternal_(auth, options || {});
+}
+
+/******************************************************
+ * MSTP & VLAN PATH TRACER + FAILOVER SIMULATOR
+ ******************************************************/
+
+function resolveSwitchMstiForVlan_(mstpObj, vlanNum) {
+  if (!mstpObj || !mstpObj.instances || !vlanNum) return 0;
+  var keys = Object.keys(mstpObj.instances);
+  for (var i = 0; i < keys.length; i++) {
+    var k = keys[i];
+    if (String(k) === "0") continue;
+    var ins = mstpObj.instances[k];
+    if (ins && clean_(ins.vlans) && vlanSpecContainsId_(ins.vlans, vlanNum)) {
+      return parseInt(k, 10) || 0;
+    }
+  }
+  return 0;
+}
+
+function checkPortSideCarriesVlan_(swId, portIds, logicalLagId, portMap, telBySw, swVlanPolicyMap, vlanNum) {
+  var tel = telBySw[swId] || {};
+  var pMetrics = (tel.ports && typeof tel.ports === "object") ? tel.ports : {};
+  var checkList = [];
+  if (logicalLagId) checkList.push(logicalLagId);
+  (portIds || []).forEach(function(pid) { if (pid && checkList.indexOf(pid) === -1) checkList.push(pid); });
+
+  var fdbMacs = [];
+  var seenMac = {};
+  var explicitHit = "";
+  var hasExplicitPortVlanData = false;
+
+  for (var i = 0; i < checkList.length; i++) {
+    var pid = checkList[i];
+    var pObj = portMap[pid] || null;
+    var pm = pMetrics[pid] || null;
+    if (pm) {
+      if (Array.isArray(pm.macList)) {
+        pm.macList.forEach(function(mc) {
+          var mVlan = parseInt(clean_(mc && mc.vlan), 10);
+          var mAddr = clean_(mc && mc.mac);
+          if (mVlan === vlanNum && mAddr && !seenMac[mAddr]) {
+            seenMac[mAddr] = true;
+            fdbMacs.push(mAddr);
+          }
+        });
+      }
+      if (pm.isBulkVlanAll) {
+        hasExplicitPortVlanData = true;
+        if (!explicitHit) explicitHit = "vlan_all";
+      } else {
+        var hasLists = (Array.isArray(pm.allowedVlans) && pm.allowedVlans.length > 0) ||
+          (Array.isArray(pm.taggedVlans) && pm.taggedVlans.length > 0) ||
+          (Array.isArray(pm.untaggedVlans) && pm.untaggedVlans.length > 0) ||
+          !!clean_(pm.allowedVlanRanges) ||
+          !!clean_(pm.pvid) ||
+          !!clean_(pm.vlan);
+        if (hasLists) {
+          hasExplicitPortVlanData = true;
+          var inAllowed = (Array.isArray(pm.allowedVlans) && pm.allowedVlans.some(function(v) { return parseInt(v, 10) === vlanNum; })) ||
+            (Array.isArray(pm.taggedVlans) && pm.taggedVlans.some(function(v) { return parseInt(v, 10) === vlanNum; })) ||
+            (Array.isArray(pm.untaggedVlans) && pm.untaggedVlans.some(function(v) { return parseInt(v, 10) === vlanNum; })) ||
+            (clean_(pm.allowedVlanRanges) && vlanSpecContainsId_(pm.allowedVlanRanges, vlanNum)) ||
+            (clean_(pm.pvid) && parseInt(clean_(pm.pvid), 10) === vlanNum) ||
+            (clean_(pm.vlan) && parseInt(clean_(pm.vlan), 10) === vlanNum);
+          if (inAllowed) explicitHit = "snmp_trunk";
+        }
+      }
+    }
+    if (!explicitHit && pObj && clean_(pObj.NOTES)) {
+      var nVlanM = clean_(pObj.NOTES).match(/\b(?:trunk|access|hybrid|allowed)?\s*vlans?[:\s]+([0-9,\-\s]+)/i);
+      if (nVlanM && vlanSpecContainsId_(nVlanM[1], vlanNum)) {
+        hasExplicitPortVlanData = true;
+        explicitHit = "port_notes";
+      }
+    }
+  }
+
+  if (fdbMacs.length > 0 && !explicitHit) explicitHit = "fdb_confirmed";
+  if (explicitHit) {
+    return { carries: true, mode: explicitHit, fdbMacs: fdbMacs };
+  }
+  // Fallback when switch has VLAN policy in MASTER_VLAN but port didn't expose Q-BRIDGE egress table
+  if (!hasExplicitPortVlanData && swVlanPolicyMap[swId] && swVlanPolicyMap[swId][vlanNum]) {
+    return { carries: true, mode: "switch_policy_inferred", fdbMacs: fdbMacs };
+  }
+  return { carries: false, mode: hasExplicitPortVlanData ? "pruned" : "unknown", fdbMacs: fdbMacs };
+}
+
+function traceVlanMstpPathInternal_(auth, options) {
+  options = options || {};
+  var topo = buildNetworkTopologyInternal_(auth, { dcId: clean_(options.dcId) });
+  var maps = buildMasterMaps_();
+  var allSwitches = readObjects_(DB.SWITCH) || [];
+  var allPorts = readObjects_(DB.PORT) || [];
+  var allVlans = readObjects_(DB.VLAN) || [];
+  var allConns = (readObjects_(DB.CONNECTIONS) || []).filter(function(c) {
+    return !isTrue_(c.IS_DELETED) && ["active", "pending"].indexOf(clean_(c.CONNECTION_STATUS).toLowerCase()) !== -1;
+  });
+  var allCusts = (readObjects_(DB.CUSTOMERS) || []).filter(function(c) { return !isTrue_(c.IS_DELETED); });
+  var custById = {};
+  allCusts.forEach(function(c) { custById[clean_(c.CUSTOMER_ID)] = c; });
+
+  var telBySw = {};
+  allSwitches.forEach(function(sw) {
+    telBySw[clean_(sw.SWITCH_ID)] = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, {}) || {};
+  });
+  var swVlanPolicyMap = {};
+  allVlans.forEach(function(v) {
+    var sid = clean_(v.SWITCH_ID);
+    var vid = parseInt(clean_(v.VLAN_ID), 10);
+    if (!sid || !vid) return;
+    if (!swVlanPolicyMap[sid]) swVlanPolicyMap[sid] = {};
+    swVlanPolicyMap[sid][vid] = clean_(v.VLAN_NAME) || ("VLAN " + vid);
+  });
+
+  var rawQuery = clean_(options.query || options.vlanId);
+  var vlanNum = null;
+  var matchedCustomer = null;
+  var candidateVlans = [];
+
+  if (rawQuery) {
+    var numOnly = rawQuery.replace(/^vlan\s*/i, "").trim();
+    if (/^\d{1,4}$/.test(numOnly)) {
+      var parsedV = parseInt(numOnly, 10);
+      if (parsedV >= 1 && parsedV <= 4094) vlanNum = parsedV;
+    } else {
+      // Cari pelanggan berdasarkan nama / perusahaan / ID Pelanggan -> ambil VLAN aktifnya
+      var qLow = rawQuery.toLowerCase();
+      var matchedCusts = allCusts.filter(function(c) {
+        return [c.CUSTOMER_NAME, c.COMPANY_NAME, c.CUSTOMER_ID, c.ID_PELANGGAN].join(" ").toLowerCase().indexOf(qLow) !== -1;
+      });
+      var matchedCustSet = {};
+      matchedCusts.forEach(function(c) { matchedCustSet[clean_(c.CUSTOMER_ID)] = c; });
+      var custConns = allConns.filter(function(cn) { return !!matchedCustSet[clean_(cn.CUSTOMER_ID)]; });
+      var seenCand = {};
+      custConns.forEach(function(cn) {
+        var cObj = matchedCustSet[clean_(cn.CUSTOMER_ID)];
+        var vToks = [clean_(cn.VLAN_ID), clean_(cn.ALLOWED_VLANS)].join(",").split(/[^0-9]+/).filter(Boolean);
+        vToks.forEach(function(vt) {
+          var vn = parseInt(vt, 10);
+          if (vn >= 2 && vn <= 4094 && !seenCand[vn]) {
+            seenCand[vn] = true;
+            candidateVlans.push({
+              vlanId: vn,
+              customerId: clean_(cn.CUSTOMER_ID),
+              customerName: clean_(cObj && (cObj.COMPANY_NAME || cObj.CUSTOMER_NAME)) || clean_(cn.CUSTOMER_ID)
+            });
+          }
+        });
+      });
+      if (candidateVlans.length > 0) {
+        vlanNum = candidateVlans[0].vlanId;
+        matchedCustomer = { customerId: candidateVlans[0].customerId, customerName: candidateVlans[0].customerName };
+      } else {
+        // Cari juga pada deskripsi port (NOTES / ifAlias) jika pelanggan belum punya record INTERKONEKSI
+        for (var pi = 0; pi < allPorts.length; pi++) {
+          var pt = allPorts[pi];
+          var pm = (telBySw[clean_(pt.SWITCH_ID)] && telBySw[clean_(pt.SWITCH_ID)].ports) ? telBySw[clean_(pt.SWITCH_ID)].ports[clean_(pt.PORT_ID)] : null;
+          var descHay = [pt.NOTES, pt.UPLINK_TARGET, pm && pm.ifAlias].join(" ").toLowerCase();
+          if (descHay.indexOf(qLow) !== -1) {
+            var pVlan = (pm && (pm.pvid || pm.vlan)) ? parseInt(pm.pvid || pm.vlan, 10) : null;
+            if (!pVlan && pm && Array.isArray(pm.untaggedVlans) && pm.untaggedVlans.length === 1) pVlan = parseInt(pm.untaggedVlans[0], 10);
+            if (!pVlan && pm && Array.isArray(pm.allowedVlans) && pm.allowedVlans.length === 1) pVlan = parseInt(pm.allowedVlans[0], 10);
+            if (pVlan && pVlan >= 2 && pVlan <= 4094) {
+              vlanNum = pVlan;
+              matchedCustomer = { customerId: "", customerName: clean_(pm && pm.ifAlias) || clean_(pt.NOTES) };
+              break;
+            }
+          }
+        }
+      }
+    }
+  }
+
+  var failedLinkId = clean_(options.failedLinkId);
+  var requestedInst = (options.instanceId !== undefined && options.instanceId !== null && clean_(options.instanceId) !== "")
+    ? parseInt(options.instanceId, 10)
+    : null;
+  var traceMode = vlanNum ? "vlan" : "mstp_instance";
+
+  // Determine effective MST instance ID per switch
+  var nodeInstMap = {};
+  var resolvedInstanceId = (requestedInst !== null && !isNaN(requestedInst)) ? requestedInst : 0;
+  var instVotes = {};
+  topo.nodes.forEach(function(n) {
+    var instId = traceMode === "vlan"
+      ? resolveSwitchMstiForVlan_(telBySw[n.switchId] && telBySw[n.switchId].mstp, vlanNum)
+      : resolvedInstanceId;
+    nodeInstMap[n.switchId] = instId;
+    instVotes[instId] = (instVotes[instId] || 0) + 1;
+  });
+  if (traceMode === "vlan") {
+    var bestInst = 0;
+    var bestVotes = 0;
+    Object.keys(instVotes).forEach(function(k) {
+      var ki = parseInt(k, 10);
+      if (ki > 0 && instVotes[k] >= bestVotes) {
+        bestInst = ki;
+        bestVotes = instVotes[k];
+      }
+    });
+    resolvedInstanceId = bestVotes > 0 ? bestInst : 0;
+  }
+
+  // Find endpoints & FDB live MAC hops when tracing a specific VLAN
+  var endpoints = [];
+  var endpointSwitchIds = {};
+  var fdbHops = [];
+  var fdbSwitchIds = {};
+  if (traceMode === "vlan") {
+    allConns.forEach(function(cn) {
+      var matchV = vlanSpecContainsId_(cn.VLAN_ID, vlanNum) || vlanSpecContainsId_(cn.ALLOWED_VLANS, vlanNum) || parseInt(clean_(cn.NATIVE_VLAN), 10) === vlanNum;
+      if (!matchV) return;
+      var sw = maps.switchMap[clean_(cn.SWITCH_ID)];
+      var pt = maps.portMap[clean_(cn.PORT_ID)];
+      var dc = maps.dcMap[clean_(cn.DATA_CENTER_ID)];
+      var cu = custById[clean_(cn.CUSTOMER_ID)];
+      if (!sw) return;
+      endpointSwitchIds[clean_(sw.SWITCH_ID)] = true;
+      endpoints.push({
+        switchId: clean_(sw.SWITCH_ID),
+        hostname: clean_(sw.HOSTNAME),
+        dcCode: dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
+        portId: pt ? clean_(pt.PORT_ID) : clean_(cn.PORT_ID),
+        portName: pt ? clean_(pt.PORT_NAME) : "",
+        operStatus: pt ? clean_(pt.OPERATIONAL_STATUS) : "",
+        vlanMode: clean_(cn.VLAN_MODE) || "Access",
+        customerId: clean_(cn.CUSTOMER_ID),
+        customerName: clean_(cu && (cu.COMPANY_NAME || cu.CUSTOMER_NAME)) || clean_(cn.CUSTOMER_ID),
+        source: "interconnection"
+      });
+    });
+
+    // Scan SNMP FDB MAC list & Access ports for live confirmation on this VLAN
+    allPorts.forEach(function(pt) {
+      var swId = clean_(pt.SWITCH_ID);
+      var pid = clean_(pt.PORT_ID);
+      var sw = maps.switchMap[swId];
+      if (!sw) return;
+      var pm = (telBySw[swId] && telBySw[swId].ports) ? telBySw[swId].ports[pid] : null;
+      if (!pm) return;
+      if (Array.isArray(pm.macList)) {
+        var matchingMacs = [];
+        pm.macList.forEach(function(mc) {
+          if (parseInt(clean_(mc && mc.vlan), 10) === vlanNum && clean_(mc && mc.mac)) {
+            matchingMacs.push(clean_(mc.mac));
+          }
+        });
+        if (matchingMacs.length > 0) {
+          fdbSwitchIds[swId] = true;
+          fdbHops.push({
+            switchId: swId,
+            hostname: clean_(sw.HOSTNAME),
+            portId: pid,
+            portName: clean_(pt.PORT_NAME),
+            macCount: matchingMacs.length,
+            sampleMacs: matchingMacs.slice(0, 5)
+          });
+        }
+      }
+      // Access/non-uplink port carrying this VLAN even without INTERKONEKSI record
+      var pmCarriesAccessVlan = (parseInt(clean_(pm.pvid || pm.vlan), 10) === vlanNum) ||
+        (Array.isArray(pm.untaggedVlans) && pm.untaggedVlans.some(function(v) { return parseInt(v, 10) === vlanNum; })) ||
+        (!pm.isBulkVlanAll && Array.isArray(pm.allowedVlans) && pm.allowedVlans.length <= 20 && pm.allowedVlans.some(function(v) { return parseInt(v, 10) === vlanNum; }));
+      if (!isBondingPortRow_(pt) && normalizePortRole_(pt.PORT_ROLE) !== "Uplink" &&
+          pmCarriesAccessVlan && !endpoints.some(function(e) { return e.portId === pid; })) {
+        var rk = maps.rackMap[clean_(sw.RACK_ID)];
+        var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+        endpointSwitchIds[swId] = true;
+        endpoints.push({
+          switchId: swId,
+          hostname: clean_(sw.HOSTNAME),
+          dcCode: dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "",
+          portId: pid,
+          portName: clean_(pt.PORT_NAME),
+          operStatus: clean_(pt.OPERATIONAL_STATUS),
+          vlanMode: "Access",
+          customerId: "",
+          customerName: clean_(pm.ifAlias || pt.NOTES) || "Port Akses SNMP",
+          source: "snmp_access_port"
+        });
+      }
+    });
+  }
+
+  // Classify every internal link under the active trace mode
+  var linkStates = {};
+  var activeAdj = {};
+  var activeNodeIds = {};
+  var blockedLinks = [];
+  var mismatchLinks = [];
+  var activeForwardLinks = [];
+  var failedLinkObj = null;
+
+  (topo.links || []).forEach(function(lk) {
+    if (!lk.isInternal) {
+      linkStates[lk.linkId] = { status: "external", carriesVlan: false, mstpState: null };
+      return;
+    }
+    var instKey = String(nodeInstMap[lk.sourceId] !== undefined ? nodeInstMap[lk.sourceId] : resolvedInstanceId);
+    var mstpInfo = (lk.mstpByInstance && (lk.mstpByInstance[instKey] || lk.mstpByInstance["0"])) || null;
+    var isSimulatedFailed = !!(failedLinkId && lk.linkId === failedLinkId);
+    if (isSimulatedFailed) failedLinkObj = lk;
+
+    if (traceMode === "mstp_instance") {
+      var st = "active_forward";
+      if (isSimulatedFailed || lk.health === "down") st = "link_down";
+      else if (mstpInfo && mstpInfo.effectiveState === "blocked") st = "mstp_blocked";
+      else if (mstpInfo && mstpInfo.effectiveState === "disabled") st = "link_down";
+
+      linkStates[lk.linkId] = {
+        status: st,
+        carriesVlan: true,
+        mstpState: mstpInfo,
+        isSimulatedFailed: isSimulatedFailed
+      };
+      activeNodeIds[lk.sourceId] = true;
+      activeNodeIds[lk.targetId] = true;
+      if (st === "active_forward") {
+        activeForwardLinks.push(lk);
+        if (!activeAdj[lk.sourceId]) activeAdj[lk.sourceId] = [];
+        if (!activeAdj[lk.targetId]) activeAdj[lk.targetId] = [];
+        activeAdj[lk.sourceId].push({ to: lk.targetId, link: lk });
+        activeAdj[lk.targetId].push({ to: lk.sourceId, link: lk });
+      } else if (st === "mstp_blocked") {
+        blockedLinks.push(lk);
+      }
+      return;
+    }
+
+    // VLAN trace mode
+    var srcCheck = checkPortSideCarriesVlan_(lk.sourceId, lk.sourceMemberIds, lk.sourceLogicalLagId, maps.portMap, telBySw, swVlanPolicyMap, vlanNum);
+    var dstCheck = lk.bidirectional
+      ? checkPortSideCarriesVlan_(lk.targetId, lk.targetMemberIds, lk.targetLogicalLagId, maps.portMap, telBySw, swVlanPolicyMap, vlanNum)
+      : { carries: srcCheck.carries, mode: srcCheck.carries ? "inferred_peer" : "unknown", fdbMacs: [] };
+
+    var status = "not_carried";
+    if (srcCheck.carries && dstCheck.carries) {
+      if (isSimulatedFailed || lk.health === "down") status = "link_down";
+      else if (mstpInfo && mstpInfo.effectiveState === "blocked") status = "mstp_blocked";
+      else status = "active_forward";
+    } else if (srcCheck.carries !== dstCheck.carries) {
+      status = "vlan_mismatch";
+      mismatchLinks.push(lk);
+    }
+
+    linkStates[lk.linkId] = {
+      status: status,
+      carriesVlan: srcCheck.carries || dstCheck.carries,
+      srcVlanMode: srcCheck.mode,
+      dstVlanMode: dstCheck.mode,
+      fdbConfirmed: (srcCheck.fdbMacs.length + dstCheck.fdbMacs.length) > 0,
+      mstpState: mstpInfo,
+      isSimulatedFailed: isSimulatedFailed
+    };
+
+    if (status !== "not_carried") {
+      activeNodeIds[lk.sourceId] = true;
+      activeNodeIds[lk.targetId] = true;
+    }
+    if (status === "active_forward") {
+      activeForwardLinks.push(lk);
+      if (!activeAdj[lk.sourceId]) activeAdj[lk.sourceId] = [];
+      if (!activeAdj[lk.targetId]) activeAdj[lk.targetId] = [];
+      activeAdj[lk.sourceId].push({ to: lk.targetId, link: lk });
+      activeAdj[lk.targetId].push({ to: lk.sourceId, link: lk });
+    } else if (status === "mstp_blocked") {
+      blockedLinks.push(lk);
+    }
+  });
+
+  // Also include endpoint & FDB switches in activeNodeIds
+  Object.keys(endpointSwitchIds).forEach(function(sid) { activeNodeIds[sid] = true; });
+  Object.keys(fdbSwitchIds).forEach(function(sid) { activeNodeIds[sid] = true; });
+
+  // Failover Simulation: if failedLinkId was cut, find which blocked (Alternate) link restores connectivity!
+  var failoverRerouteLinkIds = [];
+  if (failedLinkObj) {
+    // Compute connected components on remaining activeAdj
+    var compOf = {};
+    var compId = 0;
+    Object.keys(activeNodeIds).forEach(function(startId) {
+      if (compOf[startId]) return;
+      compId++;
+      var q = [startId];
+      compOf[startId] = compId;
+      while (q.length) {
+        var cur = q.shift();
+        (activeAdj[cur] || []).forEach(function(edge) {
+          if (!compOf[edge.to]) {
+            compOf[edge.to] = compId;
+            q.push(edge.to);
+          }
+        });
+      }
+    });
+    // Any blocked link bridging two different components will unblock during MSTP reconvergence!
+    var mergedComps = {};
+    var findRootComp = function(c) {
+      while (mergedComps[c]) c = mergedComps[c];
+      return c;
+    };
+    blockedLinks.forEach(function(blkLk) {
+      var cA = findRootComp(compOf[blkLk.sourceId]);
+      var cB = findRootComp(compOf[blkLk.targetId]);
+      if (cA && cB && cA !== cB) {
+        failoverRerouteLinkIds.push(blkLk.linkId);
+        linkStates[blkLk.linkId].status = "failover_reroute";
+        mergedComps[cB] = cA;
+      }
+    });
+  }
+
+  // Compute Hop-by-Hop ordered paths (from Root Bridge or first Endpoint Switch)
+  var rootNodeIds = [];
+  topo.nodes.forEach(function(n) {
+    if (!n.mstp || !n.mstp.instances) return;
+    var ins = n.mstp.instances[String(resolvedInstanceId)] || n.mstp.instances["0"];
+    if (ins && ins.isRoot) rootNodeIds.push(n.switchId);
+  });
+
+  var nodeMap = {};
+  topo.nodes.forEach(function(n) { nodeMap[n.switchId] = n; });
+  var bfsStart = (rootNodeIds.find(function(rid) { return !!activeNodeIds[rid]; })) ||
+    Object.keys(endpointSwitchIds)[0] ||
+    Object.keys(activeNodeIds)[0] || "";
+
+  var hopSteps = [];
+  if (bfsStart) {
+    var visited = {};
+    visited[bfsStart] = true;
+    var queue = [{ id: bfsStart, depth: 0 }];
+    while (queue.length) {
+      var item = queue.shift();
+      (activeAdj[item.id] || []).forEach(function(edge) {
+        if (visited[edge.to]) return;
+        visited[edge.to] = true;
+        var fromN = nodeMap[item.id];
+        var toN = nodeMap[edge.to];
+        var ls = linkStates[edge.link.linkId] || {};
+        var isSrc = edge.link.sourceId === item.id;
+        hopSteps.push({
+          hop: hopSteps.length + 1,
+          depth: item.depth + 1,
+          linkId: edge.link.linkId,
+          fromSwitchId: item.id,
+          fromHostname: fromN ? fromN.hostname : item.id,
+          fromDcCode: fromN ? fromN.dcCode : "",
+          fromPort: isSrc ? edge.link.sourcePortLabel : edge.link.targetPortLabel,
+          toSwitchId: edge.to,
+          toHostname: toN ? toN.hostname : edge.to,
+          toDcCode: toN ? toN.dcCode : "",
+          toPort: isSrc ? edge.link.targetPortLabel : edge.link.sourcePortLabel,
+          capacityLabel: edge.link.capacityLabel,
+          peakBps: edge.link.peakBps,
+          mstpRoleFrom: ls.mstpState ? (isSrc ? ls.mstpState.srcRole : ls.mstpState.dstRole) : "",
+          mstpRoleTo: ls.mstpState ? (isSrc ? ls.mstpState.dstRole : ls.mstpState.srcRole) : "",
+          fdbConfirmed: !!ls.fdbConfirmed
+        });
+        queue.push({ id: edge.to, depth: item.depth + 1 });
+      });
+    }
+  }
+
+  var traceAudits = [];
+  if (mismatchLinks.length > 0) {
+    traceAudits.push({
+      severity: "CRITICAL",
+      code: "VLAN_BLACKHOLE",
+      title: "VLAN " + vlanNum + " Tidak Sinkron (Pruning Mismatch) di " + mismatchLinks.length + " Link",
+      detail: mismatchLinks.map(function(lk) { return lk.sourceHostname + " ↔ " + lk.targetLabel + " (" + lk.sourcePortLabel + ")"; }).join("; ")
+    });
+  }
+  if (failedLinkObj) {
+    if (failoverRerouteLinkIds.length > 0) {
+      traceAudits.push({
+        severity: "INFO",
+        code: "FAILOVER_READY",
+        title: "Simulasi Failover Berhasil: " + failoverRerouteLinkIds.length + " Jalur Alternate Siap Mengambil Alih",
+        detail: "Jika " + failedLinkObj.sourceHostname + " ↔ " + failedLinkObj.targetLabel + " putus, MSTP membuka jalur backup (" + failoverRerouteLinkIds.join(", ") + ")."
+      });
+    } else {
+      traceAudits.push({
+        severity: "CRITICAL",
+        code: "FAILOVER_SPOF",
+        title: "Single Point of Failure: Tidak Ada Jalur Backup MSTP!",
+        detail: "Jika " + failedLinkObj.sourceHostname + " ↔ " + failedLinkObj.targetLabel + " putus, tidak ada link Alternate/Blocked yang bisa menyambungkan ulang jalur."
+      });
+    }
+  } else if (traceMode === "vlan" && activeForwardLinks.length > 0 && blockedLinks.length === 0) {
+    traceAudits.push({
+      severity: "INFO",
+      code: "NO_BACKUP_PATH",
+      title: "Jalur VLAN " + vlanNum + " Tidak Memiliki Link Backup MSTP (Linear / Non-Ring)",
+      detail: "Ditemukan " + activeForwardLinks.length + " link aktif Forwarding tanpa jalur Alternate/Blocked cadangan."
+    });
+  }
+  if (topo.mstpOverview && topo.mstpOverview.stpEnabledSwitches === 0) {
+    traceAudits.push({
+      severity: "INFO",
+      code: "NO_STP_TELEMETRY",
+      title: "Telemetri MSTP Belum Tersinkron — Klik ↻ SNMP pada Switch",
+      detail: "Jalur VLAN tetap dipetakan dari LLDP/LAG & VLAN port; jalankan sinkronisasi SNMP agar Root Bridge & status Forwarding/Blocking tampil real-time."
+    });
+  }
+
+  return {
+    success: true,
+    mode: traceMode,
+    query: rawQuery,
+    vlanId: vlanNum,
+    vlanName: vlanNum ? (Object.keys(swVlanPolicyMap).map(function(s) { return swVlanPolicyMap[s][vlanNum]; }).find(Boolean) || ("VLAN " + vlanNum)) : "",
+    matchedCustomer: matchedCustomer,
+    candidateVlans: candidateVlans,
+    instanceId: resolvedInstanceId,
+    instanceName: resolvedInstanceId === 0 ? "CIST (Instance 0)" : ("MSTI " + resolvedInstanceId),
+    rootSwitchIds: rootNodeIds,
+    activeNodeIds: Object.keys(activeNodeIds),
+    endpointSwitchIds: Object.keys(endpointSwitchIds),
+    fdbSwitchIds: Object.keys(fdbSwitchIds),
+    endpoints: endpoints,
+    fdbHops: fdbHops,
+    linkStates: linkStates,
+    hopSteps: hopSteps,
+    failedLinkId: failedLinkId,
+    failoverRerouteLinkIds: failoverRerouteLinkIds,
+    summary: {
+      activeNodes: Object.keys(activeNodeIds).length,
+      activeForwardLinks: activeForwardLinks.length,
+      blockedBackupLinks: blockedLinks.length,
+      mismatchLinks: mismatchLinks.length,
+      endpointsCount: endpoints.length,
+      fdbConfirmedNodes: Object.keys(fdbSwitchIds).length
+    },
+    audits: traceAudits.concat((topo.mstpOverview && topo.mstpOverview.audits) || [])
+  };
+}
+
+function apiTraceVlanMstpPath(sessionToken, options) {
+  var auth = requireAuth_(sessionToken, "interconnection:view");
+  return traceVlanMstpPathInternal_(auth, options || {});
 }
 
 /**

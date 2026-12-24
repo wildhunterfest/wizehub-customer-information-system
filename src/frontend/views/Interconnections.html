@@ -114,34 +114,64 @@
     <div id="dcInventoryContainer" class="space-y-4"></div>
   </div>
 
-  <!-- TAB 3: AUTOMATIC NETWORK TOPOLOGY MAP (LLDP + LAG + IXP/TRANSIT/BACKBONE) -->
+  <!-- TAB 3: AUTOMATIC NETWORK TOPOLOGY MAP (LLDP + LAG + MSTP + VLAN PATH TRACER) -->
   <div id="connPanel-topology" class="hidden space-y-4">
     <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
       <div>
-        <div class="font-display font-bold text-[14px] text-ink">Peta Topologi Otomatis Antar-Switch &amp; Antar-DC</div>
-        <div class="text-[11px] text-slate-500">Dipetakan otomatis dari LLDP/CDP neighbor, Bonding/LAG, klasifikasi IXP / IP Transit / Content, serta telemetri traffic SNMP live.</div>
+        <div class="font-display font-bold text-[14.5px] text-ink">Peta Topologi Otomatis, MSTP &amp; Pelacak Jalur VLAN</div>
+        <div class="text-[11px] text-slate-500">Dipetakan otomatis dari LLDP/CDP neighbor, Bonding/LAG, Spanning Tree (MSTP Root/Forwarding/Blocked), FDB MAC &amp; telemetri SNMP live.</div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
+          <button type="button" id="topoModeBtn-general" class="tab-pill active !py-1 !px-2.5 !text-[11px]" onclick="setTopologyViewMode('general')">Topologi Umum</button>
+          <button type="button" id="topoModeBtn-mstp" class="tab-pill !py-1 !px-2.5 !text-[11px]" onclick="setTopologyViewMode('mstp')">Peta MSTP</button>
+          <button type="button" id="topoModeBtn-vlan" class="tab-pill !py-1 !px-2.5 !text-[11px]" onclick="setTopologyViewMode('vlan')">Trace Jalur VLAN</button>
+        </div>
         <button type="button" class="btn-secondary !py-1.5 !text-[11px]" onclick="openSnmpAuditCenter()">
           <span class="ui-ico ui-ico-xs" data-ui-icon="activity"></span><span>Log SNMP</span>
         </button>
         <button type="button" class="btn-secondary !py-1.5 !text-[11px]" onclick="loadNetworkTopologyView()">
-          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Refresh Topologi</span>
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Refresh</span>
         </button>
       </div>
     </div>
 
-    <div id="topoSummaryStrip" class="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-6 gap-3"></div>
+    <div id="topoSummaryStrip" class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3"></div>
+
+    <!-- MSTP & VLAN PATH TRACER CONTROL BAR -->
+    <div id="topoMstpControlBar" class="hidden card p-4 border-brand/30 bg-orange-50/30 space-y-3">
+      <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+        <div class="md:col-span-3">
+          <label class="field-label" for="topoMstpInstSel">MST Instance (Spanning Tree)</label>
+          <select id="topoMstpInstSel" class="field bg-white" onchange="onTopoMstpInstanceChange()">
+            <option value="0">CIST (Instance 0)</option>
+          </select>
+        </div>
+        <div class="md:col-span-5">
+          <label class="field-label" for="topoVlanTraceInput">Lacak Pergerakan VLAN ID atau Nama Pelanggan</label>
+          <div class="flex gap-1.5">
+            <input id="topoVlanTraceInput" type="search" class="field bg-white" placeholder="Contoh: 3061 atau ketik nama client..." onkeydown="if(event.key==='Enter'){event.preventDefault();runTopoVlanTrace();}">
+            <button type="button" id="topoVlanTraceBtn" class="btn-primary !px-3.5 shrink-0 !text-[11.5px]" onclick="runTopoVlanTrace()">Lacak Jalur</button>
+            <button type="button" class="btn-secondary !px-2.5 shrink-0 !text-[11px]" onclick="clearTopoVlanTrace()">Reset</button>
+          </div>
+        </div>
+        <div class="md:col-span-4 flex flex-wrap items-center justify-end gap-2">
+          <span id="topoTraceStatusPill" class="badge badge-blue !text-[10.5px]">Mode MSTP Aktif</span>
+          <button type="button" id="topoClearFailoverBtn" class="hidden btn-danger !py-1 !px-2.5 !text-[10.5px]" onclick="clearTopoFailoverSim()">Batalkan Simulasi Putus</button>
+        </div>
+      </div>
+      <div id="topoMstpAuditBar" class="hidden space-y-1.5"></div>
+    </div>
 
     <div class="card p-4">
       <div class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
-        <div class="sm:col-span-4">
+        <div class="sm:col-span-3">
           <label class="field-label">Filter Data Center / POP</label>
           <select id="topoDcFilter" class="field" onchange="loadNetworkTopologyView()">
             <option value="">Semua Data Center / POP</option>
           </select>
         </div>
-        <div class="sm:col-span-4">
+        <div class="sm:col-span-3">
           <label class="field-label">Kategori Link Infrastruktur</label>
           <select id="topoCatFilter" class="field" onchange="loadNetworkTopologyView()">
             <option value="ALL">Semua Link (Backbone, IXP, Transit, CDN)</option>
@@ -153,37 +183,55 @@
             <option value="ALERTS">Hanya Link Bermasalah / Alert</option>
           </select>
         </div>
-        <div class="sm:col-span-4">
+        <div class="sm:col-span-3">
+          <label class="field-label">Tata Letak Peta (Layout)</label>
+          <select id="topoLayoutModeSel" class="field" onchange="onTopoLayoutOptionChange()">
+            <option value="hierarchy" selected>Hierarki Tier (Root / Core → Dist → Access)</option>
+            <option value="dc">Kelompok per Data Center / POP</option>
+          </select>
+        </div>
+        <div class="sm:col-span-3">
           <label class="field-label">Cari Switch / Neighbor / Port</label>
           <input id="topoSearchInput" type="search" class="field" placeholder="Ketik hostname, APJII, Transit, Po1..." oninput="onTopoSearchInput()">
         </div>
       </div>
     </div>
 
-    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
-      <div class="xl:col-span-8 card p-4 overflow-hidden">
+    <div id="topoCanvasGrid" class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+      <div id="topoStageCard" class="xl:col-span-8 card p-4 overflow-hidden">
         <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <div class="text-[11px] font-bold text-slate-600">Diagram Interkoneksi Multi-DC &amp; Upstream (Klik node atau garis link untuk detail)</div>
-          <div class="flex flex-wrap items-center gap-3 text-[10px] text-slate-500">
-            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>Up / Sehat</span>
-            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span>Warning / ≥65%</span>
-            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>Down / Kritis</span>
-            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-purple-500 inline-block"></span>IXP / Peering</span>
-            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span>Transit / CDN</span>
+          <div id="topoCanvasTitle" class="text-[11.5px] font-bold text-slate-700">Diagram Interkoneksi Multi-DC (Seret kanvas untuk geser · Scroll/Tombol untuk zoom)</div>
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-600 cursor-pointer">
+              <input type="checkbox" id="topoShowExtChk" checked onchange="onTopoLayoutOptionChange()">
+              <span>Eksternal</span>
+            </label>
+            <label class="inline-flex items-center gap-1 text-[10.5px] font-semibold text-slate-600 cursor-pointer">
+              <input type="checkbox" id="topoShowLabelsChk" checked onchange="onTopoLayoutOptionChange()">
+              <span>Label Link</span>
+            </label>
+            <div class="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 overflow-hidden text-[11px] font-mono">
+              <button type="button" class="px-2 py-1 hover:bg-slate-200/70" title="Zoom Out" onclick="zoomTopologyBy(0.84)">−</button>
+              <span id="topoZoomLabel" class="px-1.5 text-[10px] text-slate-500 min-w-[38px] text-center">100%</span>
+              <button type="button" class="px-2 py-1 hover:bg-slate-200/70" title="Zoom In" onclick="zoomTopologyBy(1.18)">+</button>
+              <button type="button" class="px-2 py-1 border-l border-slate-200 hover:bg-slate-200/70 font-sans text-[10.5px] font-bold" title="Pas ke Layar" onclick="fitTopologyToView()">Fit</button>
+              <button type="button" id="topoFullscreenBtn" class="px-2 py-1 border-l border-slate-200 hover:bg-slate-200/70 font-sans text-[10.5px] font-bold" title="Perbesar / Layar Penuh" onclick="toggleTopologyFullscreen()">Lebar</button>
+            </div>
           </div>
         </div>
         <div id="topoMapContainer" class="topo-stage"></div>
+        <div id="topoLegendBar" class="flex flex-wrap items-center justify-between gap-2 mt-2.5 pt-2 border-t border-slate-100 text-[10.5px] text-slate-500"></div>
       </div>
 
       <div id="topoInspectorCard" class="xl:col-span-4 card p-4">
-        <div class="empty-state !py-10 text-xs">Klik salah satu node switch, cloud IXP/Transit, atau garis link pada peta topologi untuk melihat rincian port &amp; traffic live.</div>
+        <div class="empty-state !py-10 text-xs">Klik salah satu node switch, cloud IXP/Transit, atau garis link pada peta topologi untuk melihat rincian port, MSTP, &amp; traffic live.</div>
       </div>
     </div>
 
     <div class="card overflow-hidden">
       <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between">
         <div>
-          <div class="font-display font-bold text-[13px]">Tabel Kesehatan &amp; Utilisasi Link Topologi</div>
+          <div class="font-display font-bold text-[13px]">Tabel Kesehatan, MSTP &amp; Utilisasi Link Topologi</div>
           <div id="topoLinksCount" class="text-[10.5px] text-slate-400 mt-0.5">—</div>
         </div>
       </div>
