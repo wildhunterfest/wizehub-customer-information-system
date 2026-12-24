@@ -14,6 +14,7 @@
     <button class="tab-pill active" id="repTab-customers" onclick="switchReportTab('customers')">Customer Reports</button>
     <button class="tab-pill" id="repTab-interconnections" onclick="switchReportTab('interconnections')">Interconnection Reports</button>
     <button class="tab-pill" id="repTab-quality" onclick="switchReportTab('quality')">Data Quality Reports</button>
+    <button class="tab-pill" id="repTab-sla" onclick="switchReportTab('sla')">SLA &amp; Optik Bulanan</button>
     <button class="tab-pill" id="repTab-import" onclick="switchReportTab('import')">⇵ Import &amp; Export Center</button>
   </div>
 
@@ -75,6 +76,53 @@
       <button class="btn-primary permission-report-export" onclick="exportReport('quality')">↓ Export Data Quality CSV</button>
     </div>
     <div id="repQualityPreview" class="card overflow-hidden"></div>
+  </div>
+
+  <!-- REPORT: MONTHLY SLA & OPTICAL DEGRADATION -->
+  <div id="repPanel-sla" class="hidden space-y-4">
+    <div class="card p-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="repSlaPeriod" class="field !w-auto" onchange="loadSlaMonthlyReport()">
+          <option value="30" selected>Periode 30 Hari (Bulanan)</option>
+          <option value="7">Periode 7 Hari (Mingguan)</option>
+        </select>
+        <select id="repSlaCorridor" class="field !w-auto" onchange="loadSlaMonthlyReport()">
+          <option value="ALL">Semua Koridor Wilayah</option>
+          <option value="JKT">01 · Jakarta Core</option>
+          <option value="BKS_PNT">02 · Bekasi &amp; Pantura</option>
+          <option value="BDG">03 · Bandung Raya</option>
+          <option value="PRI_TIM">04 · Priangan Timur</option>
+        </select>
+        <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadSlaMonthlyReport()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Refresh</span>
+        </button>
+      </div>
+      <button type="button" id="btnExportSlaMonthlyXlsx" class="btn-primary permission-report-export !text-[11.5px]" onclick="exportSlaMonthlyExcelAction()">
+        <span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Laporan SLA &amp; Optik (.xlsx)</span>
+      </button>
+    </div>
+
+    <div id="repSlaKpiStrip" class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3"></div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+        <div>
+          <div class="font-display font-bold text-[13.5px]">Peringatan Dini Degradasi Optik SFP (Tren Redaman dBm)</div>
+          <div id="repSlaOpticCount" class="text-[10.5px] text-slate-400">Mendeteksi port SFP yang mengalami penurunan daya terima &ge; 2 dB atau mendekati ambang kritis sebelum link putus.</div>
+        </div>
+      </div>
+      <div id="repSlaOpticTable" class="table-wrap"></div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-slate-100 flex items-center justify-between gap-2">
+        <div>
+          <div class="font-display font-bold text-[13.5px]">Rekapitulasi SLA Uptime, Downtime &amp; MTTR per Switch</div>
+          <div id="repSlaSwitchCount" class="text-[10.5px] text-slate-400">—</div>
+        </div>
+      </div>
+      <div id="repSlaSwitchTable" class="table-wrap"></div>
+    </div>
   </div>
 
   <!-- IMPORT & EXPORT CENTER (.XLSX / .CSV) -->

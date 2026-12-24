@@ -78,6 +78,8 @@ function apiSaveUser(sessionToken, payload) {
         throw new Error("Anda tidak dapat menonaktifkan akun Anda sendiri.");
       }
 
+      var prevRole = clean_(existing.ROLE);
+      var prevStatus = clean_(existing.STATUS).toLowerCase();
       existing.EMAIL = email;
       existing.NAME = name;
       existing.ROLE = role;
@@ -86,17 +88,37 @@ function apiSaveUser(sessionToken, payload) {
       existing.UPDATED_AT = now;
 
       var minPwLen = (typeof MIN_PASSWORD_LENGTH !== "undefined") ? MIN_PASSWORD_LENGTH : 4;
+      var passwordChanged = false;
       if (password) {
         if (password.length < minPwLen) throw new Error("Password minimal " + minPwLen + " karakter.");
         var newSalt = generateSalt_();
         existing.PASSWORD_SALT = newSalt;
         existing.PASSWORD_HASH = hashPassword_(password, newSalt);
         if (typeof clearLoginFailures_ === "function") clearLoginFailures_(email);
+        passwordChanged = true;
       }
 
       writeObject_(DB.USERS, existing._row, existing);
-      logAction_(auth.actor, "UPDATE", "USER", userId, "Memperbarui pengguna " + email + " (" + role + ", " + status + ")");
-      return { success: true, userId: userId, message: "Data pengguna berhasil diperbarui." };
+
+      // Auto-revoke sesi lama bila password di-reset, role berubah, atau akun dinonaktifkan
+      var revokedCount = 0;
+      var roleChanged = prevRole !== role;
+      var becameInactive = status.toLowerCase() !== "active" && prevStatus === "active";
+      if ((passwordChanged || roleChanged || becameInactive) && typeof revokeUserSessions_ === "function") {
+        var isSelfEdit = clean_(existing.USER_ID) === clean_(auth.user.USER_ID);
+        var curCtx = (isSelfEdit && typeof getSessionContextByToken_ === "function") ? getSessionContextByToken_(sessionToken) : null;
+        var keepSid = (isSelfEdit && !becameInactive && curCtx && curCtx.session) ? clean_(curCtx.session.sessionId) : "";
+        var revRes = revokeUserSessions_(userId, keepSid);
+        revokedCount = revRes.revokedCount || 0;
+      }
+
+      logAction_(auth.actor, "UPDATE", "USER", userId, "Memperbarui pengguna " + email + " (" + role + ", " + status + ")" + (revokedCount > 0 ? (" · " + revokedCount + " sesi lama dicabut.") : ""));
+      return {
+        success: true,
+        userId: userId,
+        revokedSessions: revokedCount,
+        message: "Data pengguna berhasil diperbarui" + (revokedCount > 0 ? (" (" + revokedCount + " sesi aktif lama otomatis dicabut).") : ".")
+      };
     } else {
       var minPwNew = (typeof MIN_PASSWORD_LENGTH !== "undefined") ? MIN_PASSWORD_LENGTH : 4;
       if (password.length < minPwNew) {

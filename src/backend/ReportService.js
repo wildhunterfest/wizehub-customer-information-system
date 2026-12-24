@@ -1702,6 +1702,8 @@ var INTERNAL_HIDDEN_SETTING_KEYS = {
   VLAN_DOMAINS_JSON: true,
   IPAM_GATEWAY_ROUTERS_JSON: true,
   SNMP_MAINTENANCE_JSON: true,
+  TOPOLOGY_MANUAL_LINKS_JSON: true,
+  SNMP_ALERT_ROUTES_JSON: true,
   LAST_VLAN_EXPIRY_CHECK_DATE: true
 };
 
@@ -1775,4 +1777,306 @@ function apiSaveSystemSettings(sessionToken, items) {
     logAction_(auth.actor, "UPDATE", "PENGATURAN", "SETTINGS", "Memperbarui konfigurasi aplikasi.");
     return { success: true, message: "Pengaturan aplikasi berhasil disimpan." };
   });
+}
+
+/******************************************************
+ * LAPORAN SLA BULANAN & TREN DEGRADASI OPTIK SFP
+ ******************************************************/
+
+function buildSlaMonthlyReportInternal_(auth, filters, sqlSummary) {
+  filters = filters && typeof filters === "object" ? filters : {};
+  var days = parseInt(filters.days || filters.periodDays || "30", 10);
+  if (isNaN(days) || days < 1) days = 30;
+  if (days > 90) days = 90;
+  var fDc = clean_(filters.dcId);
+  var fCorridor = clean_(filters.corridor).toUpperCase();
+  var nowMs = Date.now();
+  var sinceMs = nowMs - days * 86400 * 1000;
+
+  var maps = buildMasterMaps_();
+  var allSwitches = readObjects_(DB.SWITCH) || [];
+  var allPorts = readObjects_(DB.PORT) || [];
+  var allTraps = readObjects_(DB.SNMP_TRAPS) || [];
+
+  var portsBySw = {};
+  allPorts.forEach(function(p) {
+    var sid = clean_(p.SWITCH_ID);
+    if (!portsBySw[sid]) portsBySw[sid] = [];
+    portsBySw[sid].push(p);
+  });
+
+  var trapsBySw = {};
+  var recentIncidents = [];
+  allTraps.forEach(function(t) {
+    var ts = Date.parse(t.RECEIVED_AT || "");
+    if (!isNaN(ts) && ts < sinceMs) return;
+    var sid = clean_(t.SWITCH_ID);
+    var tType = clean_(t.TRAP_TYPE);
+    if (!trapsBySw[sid]) trapsBySw[sid] = [];
+    trapsBySw[sid].push(t);
+    if (["linkDown", "snmpDown", "opticWarn", "switchReboot", "portErrors"].indexOf(tType) !== -1) {
+      var swObj = maps.switchMap[sid];
+      var rkObj = swObj ? maps.rackMap[clean_(swObj.RACK_ID)] : null;
+      var dcObj = rkObj ? maps.dcMap[clean_(rkObj.DC_ID)] : null;
+      var geo = typeof classifyTopologyGeoCorridor_ === "function" ? classifyTopologyGeoCorridor_(dcObj, swObj) : { zoneKey: "OTHER", zoneLabel: "" };
+      if (fDc && (!dcObj || clean_(dcObj.DC_ID) !== fDc)) return;
+      if (fCorridor && fCorridor !== "ALL" && geo.zoneKey !== fCorridor) return;
+      recentIncidents.push({
+        receivedAt: clean_(t.RECEIVED_AT),
+        switchId: sid,
+        hostname: clean_(t.SWITCH_HOSTNAME) || (swObj ? clean_(swObj.HOSTNAME) : sid),
+        dcCode: dcObj ? clean_(dcObj.DC_CODE || dcObj.DC_NAME) : "",
+        portName: clean_(t.PORT_NAME),
+        trapType: tType,
+        severity: clean_(t.SEVERITY) || "Warning",
+        summary: clean_(t.SUMMARY)
+      });
+    }
+  });
+  recentIncidents.sort(function(a, b) { return String(b.receivedAt).localeCompare(String(a.receivedAt)); });
+
+  var sqlSwMap = (sqlSummary && sqlSummary.switchStats) ? sqlSummary.switchStats : null;
+  var sqlOpticMap = (sqlSummary && sqlSummary.portOpticTrends) ? sqlSummary.portOpticTrends : null;
+  var dataSource = sqlSwMap ? "mysql_history" : "telemetry_ring";
+
+  var switchRows = [];
+  var opticWatchlist = [];
+  var sumSla = 0;
+  var below999 = 0;
+  var totalOutages = 0;
+  var totalDowntimeMins = 0;
+  var mttrSamples = [];
+
+  allSwitches.forEach(function(sw) {
+    var swId = clean_(sw.SWITCH_ID);
+    var rk = maps.rackMap[clean_(sw.RACK_ID)];
+    var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+    var dcId = dc ? clean_(dc.DC_ID) : "";
+    var dcCode = dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "Unassigned";
+    var geo = typeof classifyTopologyGeoCorridor_ === "function" ? classifyTopologyGeoCorridor_(dc, sw) : { zoneKey: "OTHER", zoneLabel: "Lainnya", zoneOrder: 50 };
+    if (fDc && dcId !== fDc) return;
+    if (fCorridor && fCorridor !== "ALL" && geo.zoneKey !== fCorridor) return;
+
+    var tel = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, {});
+    var portMetrics = (tel && tel.ports && typeof tel.ports === "object") ? tel.ports : {};
+    var health = typeof computeSwitchSnmpHealth_ === "function" ? computeSwitchSnmpHealth_(sw) : { state: "never" };
+    var swTraps = trapsBySw[swId] || [];
+
+    var sampleCount = 0;
+    var slaPct = 100;
+    var outageCount = 0;
+    var downtimeMinutes = 0;
+    var peakInBps = 0;
+    var peakOutBps = 0;
+    var peakCpuPct = tel.cpuPct !== undefined && tel.cpuPct !== null ? Number(tel.cpuPct) : null;
+    var peakTempC = tel.tempC !== undefined && tel.tempC !== null ? Number(tel.tempC) : null;
+
+    if (sqlSwMap && sqlSwMap[swId] && sqlSwMap[swId].sampleCount > 0) {
+      var st = sqlSwMap[swId];
+      sampleCount = Number(st.sampleCount || 0);
+      slaPct = Number(st.uptimePct !== undefined ? st.uptimePct : 100);
+      outageCount = Number(st.outageCount || 0);
+      downtimeMinutes = Math.round(Number(st.downtimeSeconds || 0) / 60 * 10) / 10;
+      peakInBps = Number(st.peakInBps || 0);
+      peakOutBps = Number(st.peakOutBps || 0);
+      if (st.peakCpuPct !== null && st.peakCpuPct !== undefined) peakCpuPct = Number(st.peakCpuPct);
+      if (st.peakTempC !== null && st.peakTempC !== undefined) peakTempC = Number(st.peakTempC);
+    } else {
+      var ring = Array.isArray(tel.history) ? tel.history.filter(function(pt) { return Number(pt.ts || 0) >= sinceMs; }) : [];
+      sampleCount = ring.length;
+      if (ring.length > 0) {
+        var upS = 0;
+        var prevUp = 1;
+        ring.forEach(function(pt) {
+          var isU = Number(pt.operUp) !== 0 ? 1 : 0;
+          if (isU) upS++;
+          else if (prevUp === 1) outageCount++;
+          prevUp = isU;
+          if (Number(pt.inBps || 0) > peakInBps) peakInBps = Number(pt.inBps || 0);
+          if (Number(pt.outBps || 0) > peakOutBps) peakOutBps = Number(pt.outBps || 0);
+          if (pt.cpu !== null && pt.cpu !== undefined && (peakCpuPct === null || Number(pt.cpu) > peakCpuPct)) peakCpuPct = Number(pt.cpu);
+          if (pt.temp !== null && pt.temp !== undefined && (peakTempC === null || Number(pt.temp) > peakTempC)) peakTempC = Number(pt.temp);
+        });
+        slaPct = Math.round((upS / ring.length) * 10000) / 100;
+        downtimeMinutes = Math.round(((ring.length - upS) * 15) * 10) / 10;
+      } else if (health.state === "disconnected") {
+        slaPct = 0;
+        outageCount = Math.max(1, swTraps.filter(function(t) { return clean_(t.TRAP_TYPE) === "snmpDown"; }).length);
+      }
+    }
+
+    var linkDownEvents = swTraps.filter(function(t) { return clean_(t.TRAP_TYPE) === "linkDown" || clean_(t.TRAP_TYPE) === "snmpDown"; }).length;
+    if (outageCount === 0 && linkDownEvents > 0 && slaPct < 100) outageCount = linkDownEvents;
+    var mttrMinutes = outageCount > 0 ? Math.round((downtimeMinutes / outageCount) * 10) / 10 : 0;
+    if (outageCount > 0 && mttrMinutes > 0) mttrSamples.push(mttrMinutes);
+
+    // Analisis degradasi optik SFP per port
+    var swOpticAlerts = 0;
+    (portsBySw[swId] || []).forEach(function(pt) {
+      var pid = clean_(pt.PORT_ID);
+      var pm = portMetrics[pid] || {};
+      var liveRx = (pm.rxDbm !== undefined && pm.rxDbm !== null && !isNaN(Number(pm.rxDbm))) ? Number(pm.rxDbm) : null;
+      var liveTx = (pm.txDbm !== undefined && pm.txDbm !== null && !isNaN(Number(pm.txDbm))) ? Number(pm.txDbm) : null;
+      var tr = sqlOpticMap ? sqlOpticMap[swId + "::" + pid] : null;
+      var baseRx = (tr && tr.baselineRxDbm !== null && tr.baselineRxDbm !== undefined) ? Number(tr.baselineRxDbm) : liveRx;
+      var latestRx = (tr && tr.latestRxDbm !== null && tr.latestRxDbm !== undefined) ? Number(tr.latestRxDbm) : liveRx;
+      if (latestRx === null || latestRx <= -60 || latestRx >= 15) return;
+      var deltaDb = (baseRx !== null && latestRx !== null) ? Math.round((latestRx - baseRx) * 100) / 100 : 0;
+
+      var sev = "";
+      var reason = "";
+      if (latestRx <= -26) {
+        sev = "CRITICAL";
+        reason = "Daya terima kritis (" + latestRx + " dBm <= -26 dBm)";
+      } else if (deltaDb <= -2.0) {
+        sev = "DEGRADING";
+        reason = "Redaman memburuk " + Math.abs(deltaDb) + " dB (" + baseRx + " -> " + latestRx + " dBm)";
+      } else if (latestRx <= -22) {
+        sev = "WARN";
+        reason = "Mendekati ambang batas (" + latestRx + " dBm)";
+      }
+      if (sev) {
+        swOpticAlerts++;
+        opticWatchlist.push({
+          switchId: swId,
+          hostname: clean_(sw.HOSTNAME) || swId,
+          dcCode: dcCode,
+          geoZoneLabel: geo.zoneLabel,
+          portId: pid,
+          portName: clean_(pt.PORT_NAME),
+          description: clean_(pm.ifAlias || pt.UPLINK_TARGET || pt.NOTES) || "—",
+          operStatus: clean_(pt.OPERATIONAL_STATUS) || "Up",
+          baselineRxDbm: baseRx,
+          latestRxDbm: latestRx,
+          deltaDb: deltaDb,
+          txDbm: liveTx,
+          severity: sev,
+          reason: reason
+        });
+      }
+    });
+
+    sumSla += slaPct;
+    if (slaPct < 99.9) below999++;
+    totalOutages += outageCount;
+    totalDowntimeMins += downtimeMinutes;
+
+    switchRows.push({
+      switchId: swId,
+      hostname: clean_(sw.HOSTNAME) || swId,
+      dcId: dcId,
+      dcCode: dcCode,
+      geoZoneKey: geo.zoneKey,
+      geoZoneLabel: geo.zoneLabel,
+      vendor: clean_(sw.VENDOR),
+      model: clean_(sw.MODEL),
+      snmpState: health.state || "never",
+      slaPct: slaPct,
+      sampleCount: sampleCount,
+      outageCount: outageCount,
+      linkDownEvents: linkDownEvents,
+      downtimeMinutes: downtimeMinutes,
+      mttrMinutes: mttrMinutes,
+      peakInBps: peakInBps,
+      peakOutBps: peakOutBps,
+      peakCpuPct: peakCpuPct,
+      peakTempC: peakTempC,
+      opticAlerts: swOpticAlerts
+    });
+  });
+
+  switchRows.sort(function(a, b) {
+    return a.slaPct - b.slaPct || b.downtimeMinutes - a.downtimeMinutes || b.opticAlerts - a.opticAlerts || a.hostname.localeCompare(b.hostname);
+  });
+  var sevRank = { CRITICAL: 0, DEGRADING: 1, WARN: 2 };
+  opticWatchlist.sort(function(a, b) {
+    return (sevRank[a.severity] - sevRank[b.severity]) || (a.deltaDb - b.deltaDb) || (a.latestRxDbm - b.latestRxDbm);
+  });
+
+  var avgSlaPct = switchRows.length ? Math.round((sumSla / switchRows.length) * 100) / 100 : 100;
+  var avgMttr = mttrSamples.length ? Math.round((mttrSamples.reduce(function(a, b) { return a + b; }, 0) / mttrSamples.length) * 10) / 10 : 0;
+
+  return {
+    success: true,
+    generatedAt: new Date(nowMs).toISOString(),
+    source: dataSource,
+    periodDays: days,
+    summary: {
+      totalSwitches: switchRows.length,
+      avgSlaPct: avgSlaPct,
+      switchesBelow999: below999,
+      totalOutages: totalOutages,
+      totalDowntimeMinutes: Math.round(totalDowntimeMins * 10) / 10,
+      avgMttrMinutes: avgMttr,
+      degradingOpticsCount: opticWatchlist.filter(function(o) { return o.severity === "DEGRADING"; }).length,
+      criticalOpticsCount: opticWatchlist.filter(function(o) { return o.severity === "CRITICAL"; }).length,
+      totalOpticWatchlist: opticWatchlist.length,
+      incidentsCount: recentIncidents.length
+    },
+    switches: switchRows,
+    opticalDegradation: opticWatchlist,
+    recentIncidents: recentIncidents.slice(0, 60)
+  };
+}
+
+function apiGetSlaMonthlyReport(sessionToken, filters) {
+  var auth = requireAuth_(sessionToken, "interconnection:view");
+  return buildSlaMonthlyReportInternal_(auth, filters || {}, null);
+}
+
+function buildSlaMonthlyExcelPayload_(auth, report) {
+  var fmtBps = function(b) {
+    var n = Number(b || 0);
+    if (n >= 1e9) return (Math.round((n / 1e9) * 100) / 100) + " Gbps";
+    if (n >= 1e6) return (Math.round((n / 1e6) * 10) / 10) + " Mbps";
+    if (n >= 1e3) return (Math.round((n / 1e3) * 10) / 10) + " Kbps";
+    return Math.round(n) + " bps";
+  };
+
+  var swHeaders = ["Switch", "DC / POP", "Koridor Wilayah", "Vendor / Model", "Status SNMP", "SLA Uptime (%)", "Insiden Down", "Downtime (Menit)", "MTTR (Menit)", "Peak Rx", "Peak Tx", "Peak CPU (%)", "Peak Suhu (C)", "Alert Optik"];
+  var swRows = [swHeaders].concat((report.switches || []).map(function(s) {
+    return [
+      s.hostname, s.dcCode, s.geoZoneLabel, [s.vendor, s.model].filter(Boolean).join(" "),
+      s.snmpState, s.slaPct, s.outageCount, s.downtimeMinutes, s.mttrMinutes,
+      fmtBps(s.peakInBps), fmtBps(s.peakOutBps),
+      s.peakCpuPct !== null ? s.peakCpuPct : "-", s.peakTempC !== null ? s.peakTempC : "-", s.opticAlerts
+    ];
+  }));
+
+  var optHeaders = ["Switch", "DC / POP", "Port", "Deskripsi", "Status Port", "Baseline Rx (dBm)", "Rx Terbaru (dBm)", "Delta (dB)", "Tx (dBm)", "Severity", "Analisis"];
+  var optRows = [optHeaders].concat((report.opticalDegradation || []).map(function(o) {
+    return [
+      o.hostname, o.dcCode, o.portName, o.description, o.operStatus,
+      o.baselineRxDbm !== null ? o.baselineRxDbm : "-", o.latestRxDbm, o.deltaDb,
+      o.txDbm !== null ? o.txDbm : "-", o.severity, o.reason
+    ];
+  }));
+
+  var incHeaders = ["Waktu (ISO)", "Switch", "DC / POP", "Port", "Tipe Event", "Severity", "Ringkasan"];
+  var incRows = [incHeaders].concat((report.recentIncidents || []).map(function(i) {
+    return [i.receivedAt, i.hostname, i.dcCode, i.portName || "-", i.trapType, i.severity, i.summary];
+  }));
+
+  var sheets = [
+    { name: "Ringkasan SLA Switch", rows: swRows, colCount: swHeaders.length },
+    { name: "Degradasi Optik SFP", rows: optRows, colCount: optHeaders.length },
+    { name: "Riwayat Insiden NOC", rows: incRows, colCount: incHeaders.length }
+  ];
+  var base64Content = buildXlsxBase64_(sheets, []);
+  var dateTag = new Date().toISOString().slice(0, 10);
+  var filename = "WizeHub-SLA-Optik-" + report.periodDays + "d-" + dateTag + ".xlsx";
+  logAction_(auth.actor, "EXPORT", "REPORT", "SLA_MONTHLY", "Mengekspor Laporan SLA & Degradasi Optik (" + report.periodDays + " hari, " + (report.switches || []).length + " switch).");
+  return {
+    success: true,
+    filename: filename,
+    mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    sheetCount: sheets.length,
+    base64Content: base64Content
+  };
+}
+
+function apiExportSlaMonthlyExcel(sessionToken, filters) {
+  var auth = requireAuth_(sessionToken, "report:export");
+  var report = buildSlaMonthlyReportInternal_(auth, filters || {}, null);
+  return buildSlaMonthlyExcelPayload_(auth, report);
 }

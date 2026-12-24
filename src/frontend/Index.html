@@ -52,6 +52,10 @@
               <button type="button" class="pixel-eye-btn" onclick="togglePasswordVisibility('loginPassword', this)">Lihat</button>
             </div>
           </div>
+          <label class="flex items-center gap-2 text-[11px] font-semibold text-slate-600 cursor-pointer select-none">
+            <input id="loginRememberMe" type="checkbox" class="rounded border-slate-300">
+            <span>Ingat sesi login di perangkat ini (7 hari)</span>
+          </label>
           <button id="loginSubmitBtn" type="submit" class="pixel-play-btn">MASUK ▶</button>
         </form>
 
@@ -191,6 +195,9 @@
             <button class="nav-item" data-view="reports" data-sub="quality" onclick="openReportSub('quality')">
               <span class="nav-icon"><span class="ui-ico" data-ui-icon="shield-check"></span></span><span>Data Quality Reports</span>
             </button>
+            <button class="nav-item" data-view="reports" data-sub="sla" onclick="openReportSub('sla')">
+              <span class="nav-icon"><span class="ui-ico" data-ui-icon="activity"></span></span><span>SLA &amp; Optik Bulanan</span>
+            </button>
             <button class="nav-item" data-view="reports" data-sub="import" onclick="openReportSub('import')">
               <span class="nav-icon"><span class="ui-ico" data-ui-icon="upload"></span></span><span>Import &amp; Export Center</span>
             </button>
@@ -223,9 +230,12 @@
         <div class="rounded-xl bg-slate-50 border border-slate-100 p-3">
           <div class="flex items-center justify-between mb-1">
             <span class="text-[10px] font-bold text-slate-600">SYSTEM STATUS</span>
-            <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
+            <span class="inline-flex items-center gap-1.5">
+              <span id="liveStreamBadge" class="text-[9px] font-mono font-bold text-slate-400">STANDBY</span>
+              <span id="liveStreamDot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
+            </span>
           </div>
-          <div id="dbStatus" class="text-[10.5px] font-bold text-emerald-700">Connected · PRD v1.2</div>
+          <div id="dbStatus" class="text-[10.5px] font-bold text-emerald-700">Connected · On-Premises</div>
         </div>
       </div>
     </aside>
@@ -306,6 +316,14 @@
           </div>
         </div>
       </header>
+
+      <div id="sessionExpiryBanner" class="hidden mx-6 mt-3 rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-amber-900">
+        <span id="sessionExpiryMsg" class="font-semibold">Sesi login Anda akan segera berakhir.</span>
+        <div class="flex items-center gap-2">
+          <button type="button" class="btn-primary !py-1 !px-3 !text-[11px]" onclick="extendSessionAction()">Perpanjang Sesi</button>
+          <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px]" onclick="document.getElementById('sessionExpiryBanner').classList.add('hidden')">Tutup</button>
+        </div>
+      </div>
 
       <div class="content-pad p-6 max-w-[1600px] mx-auto">
         <?!= include('frontend/views/Dashboard'); ?>
