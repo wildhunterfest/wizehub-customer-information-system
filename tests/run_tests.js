@@ -6135,6 +6135,42 @@ function runTests() {
   assert.strictEqual(simFail.linkStates[aToBLink.linkId].status, 'failover_reroute', 'Cutting Root<->Dist-A must promote blocked Dist-A<->Dist-B link to failover_reroute');
   assert.ok(simFail.audits.some(a => a.code === 'FAILOVER_READY'));
 
+  // 38d. Verify Jakarta -> Bekasi/Pantura -> Bandung Raya -> Priangan Timur corridor classification & phantom MSTI cleanup
+  const geoSamples = [
+    { dc: { DC_CODE: 'CYBER', DC_NAME: 'Gedung Cyber 1' }, sw: { HOSTNAME: 'SW-RUIJIE-CYBER-I1' }, zone: 'JKT', sub: 11 },
+    { dc: { DC_CODE: 'IDC', DC_NAME: 'IDC Duren Tiga' }, sw: { HOSTNAME: 'SW-HW-FO-IDC' }, zone: 'JKT', sub: 12 },
+    { dc: { DC_CODE: 'DC-BKS', DC_NAME: 'POP Bekasi' }, sw: { HOSTNAME: 'SW-HEXA-ILG-BEKASI' }, zone: 'BKS_PNT', sub: 22 },
+    { dc: { DC_CODE: 'DC-SBG', DC_NAME: 'POP Subang' }, sw: { HOSTNAME: 'SW-HUAWEI-SUBANG' }, zone: 'BKS_PNT', sub: 24 },
+    { dc: { DC_CODE: 'BBU', DC_NAME: 'BBU APJII' }, sw: { HOSTNAME: 'SW-BBU-RUIJIE' }, zone: 'BDG', sub: 31 },
+    { dc: { DC_CODE: 'MONEX', DC_NAME: 'POP Monex Bandung' }, sw: { HOSTNAME: 'SW-RUIJIE-MONEX' }, zone: 'BDG', sub: 32 },
+    { dc: { DC_CODE: 'DC-SOR', DC_NAME: 'POP Soreang' }, sw: { HOSTNAME: 'SW-HUAWEI-SOREANG' }, zone: 'BDG', sub: 34 },
+    { dc: { DC_CODE: 'DC-GRT', DC_NAME: 'POP Garut' }, sw: { HOSTNAME: 'SW-HUAWEI-GARUT-CIMANUK' }, zone: 'PRI_TIM', sub: 41 },
+    { dc: { DC_CODE: 'POP TASIK', DC_NAME: 'Tasikmalaya' }, sw: { HOSTNAME: 'SW HUAWEI TASIK' }, zone: 'PRI_TIM', sub: 42 },
+    { dc: { DC_CODE: 'DC-CMS', DC_NAME: 'POP Ciamis' }, sw: { HOSTNAME: 'SW-CIAMIS-01' }, zone: 'PRI_TIM', sub: 43 },
+    { dc: { DC_CODE: 'DC-BJR', DC_NAME: 'POP Banjar' }, sw: { HOSTNAME: 'SW-BANJAR-01' }, zone: 'PRI_TIM', sub: 44 }
+  ];
+  let prevRank = -1;
+  geoSamples.forEach(item => {
+    const g = vlanBox.classifyTopologyGeoCorridor_(item.dc, item.sw);
+    assert.strictEqual(g.zoneKey, item.zone, `${item.sw.HOSTNAME} must map to corridor ${item.zone}`);
+    assert.strictEqual(g.subOrder, item.sub, `${item.sw.HOSTNAME} must map to subOrder ${item.sub}`);
+    const rank = g.zoneOrder * 100 + g.subOrder;
+    assert.ok(rank > prevRank, `Geographic order must strictly advance West -> East at ${item.sw.HOSTNAME}`);
+    prevRank = rank;
+  });
+  const sanitizedMstp = vlanBox.normalizeIncomingMstpTelemetry_({
+    regionName: '3',
+    revision: 65535,
+    bridgeId: '4096:00:11:22:33:44:99',
+    instances: {
+      '0': { instanceId: 0, isRoot: true, vlans: 'default', ports: {} },
+      '17': { instanceId: 17, isRoot: true, vlans: '', ports: {} }
+    }
+  }, {}, []);
+  assert.strictEqual(sanitizedMstp.regionName, '', 'Bare numeric region artifact ("3") must be sanitized out');
+  assert.strictEqual(sanitizedMstp.revision, 0, 'Bogus revision 65535 must be sanitized to 0');
+  assert.strictEqual(sanitizedMstp.instances['17'], undefined, 'Empty unconfigured MSTI 17 with 0 VLANs & 0 ports must be filtered out');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

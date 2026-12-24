@@ -1156,6 +1156,11 @@ function normalizeIncomingMstpTelemetry_(rawMstp, ifMap, swPortsAll) {
     else if (clean_(inst.rootPortIfIndex) && ifMap && ifMap[clean_(inst.rootPortIfIndex)]) rootPortPid = clean_(ifMap[clean_(inst.rootPortIfIndex)]);
     else if (clean_(inst.rootPortName)) rootPortPid = resolvePid({ portName: inst.rootPortName });
 
+    var vlansClean = clean_(inst.vlans);
+    if (instIdNum > 0 && !vlansClean && Object.keys(portsOut).length === 0) {
+      continue;
+    }
+
     normInsts[kStr] = {
       instanceId: instIdNum,
       name: clean_(inst.name) || (instIdNum === 0 ? "CIST (Instance 0)" : ("MSTI " + instIdNum)),
@@ -1163,16 +1168,21 @@ function normalizeIncomingMstpTelemetry_(rawMstp, ifMap, swPortsAll) {
       isRoot: isTrue_(inst.isRoot),
       rootCost: (inst.rootCost !== undefined && inst.rootCost !== null && isFinite(Number(inst.rootCost))) ? Number(inst.rootCost) : 0,
       rootPortId: rootPortPid,
-      vlans: clean_(inst.vlans) || (instIdNum === 0 ? "default" : ""),
+      vlans: vlansClean || (instIdNum === 0 ? "default" : ""),
       bridgePriority: (inst.bridgePriority !== undefined && inst.bridgePriority !== null && isFinite(Number(inst.bridgePriority))) ? Number(inst.bridgePriority) : null,
       ports: portsOut
     };
   }
-  if (!Object.keys(normInsts).length && !clean_(rawMstp.bridgeId) && !clean_(rawMstp.regionName)) return null;
+  var cleanRegion = clean_(rawMstp.regionName);
+  if (/^\d+$/.test(cleanRegion)) cleanRegion = "";
+  var cleanRev = (rawMstp.revision !== undefined && rawMstp.revision !== null && isFinite(Number(rawMstp.revision))) ? Number(rawMstp.revision) : 0;
+  if (cleanRev < 0 || cleanRev >= 65535) cleanRev = 0;
+
+  if (!Object.keys(normInsts).length && !clean_(rawMstp.bridgeId) && !cleanRegion) return null;
   return {
-    protocol: clean_(rawMstp.protocol) || (Object.keys(normInsts).length > 1 || clean_(rawMstp.regionName) ? "MSTP" : "STP/RSTP"),
-    regionName: clean_(rawMstp.regionName),
-    revision: (rawMstp.revision !== undefined && rawMstp.revision !== null && isFinite(Number(rawMstp.revision))) ? Number(rawMstp.revision) : 0,
+    protocol: clean_(rawMstp.protocol) || (Object.keys(normInsts).length > 1 || cleanRegion ? "MSTP" : "STP/RSTP"),
+    regionName: cleanRegion,
+    revision: cleanRev,
     digest: clean_(rawMstp.digest),
     bridgeId: clean_(rawMstp.bridgeId),
     bridgeMac: clean_(rawMstp.bridgeMac),
@@ -1879,6 +1889,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   }
 
   var nextTelemetry = {
+    sysName: clean_(payload.sysName) || clean_(prevTelemetry.sysName),
     uptimeSeconds: nextUptime || 0,
     cpuPct: (inTel.cpuPct !== undefined && inTel.cpuPct !== null) ? Number(inTel.cpuPct) : (prevTelemetry.cpuPct !== undefined ? prevTelemetry.cpuPct : null),
     memPct: (inTel.memPct !== undefined && inTel.memPct !== null) ? Number(inTel.memPct) : (prevTelemetry.memPct !== undefined ? prevTelemetry.memPct : null),

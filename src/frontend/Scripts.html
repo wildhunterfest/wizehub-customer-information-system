@@ -7757,8 +7757,8 @@ async function executeGlobalSearchItem(idx) {
 /**************** 4. NETWORK TOPOLOGY MAP 2.0 (HIERARCHICAL + MSTP + VLAN PATH TRACER) ****************/
 
 const topoUiState = {
-  mode: 'general',          // 'general' | 'mstp' | 'vlan'
-  layout: 'hierarchy',      // 'hierarchy' | 'dc'
+  mode: 'general',          // 'general' | 'mstp' (unified MSTP & VLAN Path Tracer)
+  layout: 'corridor',       // 'corridor' (Jakarta -> Priangan Timur) | 'hierarchy' | 'dc'
   instanceId: 0,
   traceQuery: '',
   failedLinkId: '',
@@ -7776,15 +7776,16 @@ function onTopoSearchInput() {
 }
 
 function setTopologyViewMode(mode) {
-  topoUiState.mode = (mode === 'mstp' || mode === 'vlan') ? mode : 'general';
-  ['general', 'mstp', 'vlan'].forEach(m => {
+  const wantFocusVlan = mode === 'vlan';
+  topoUiState.mode = (mode === 'mstp' || mode === 'vlan') ? 'mstp' : 'general';
+  ['general', 'mstp'].forEach(m => {
     const btn = document.getElementById('topoModeBtn-' + m);
     if (btn) btn.classList.toggle('active', m === topoUiState.mode);
   });
   const mstpBar = document.getElementById('topoMstpControlBar');
   if (mstpBar) mstpBar.classList.toggle('hidden', topoUiState.mode === 'general');
 
-  // Dalam mode MSTP / Trace VLAN, fokus ke graf L2 antar-switch (sembunyikan cloud eksternal secara default agar bersih)
+  // Dalam mode MSTP & Trace VLAN, fokus ke graf L2 antar-switch (sembunyikan cloud eksternal secara default agar bersih)
   const extChk = document.getElementById('topoShowExtChk');
   if (extChk) extChk.checked = topoUiState.mode === 'general';
 
@@ -7796,25 +7797,19 @@ function setTopologyViewMode(mode) {
       renderTopologyLinksTable(state.topologyData);
       renderTopologyDefaultInspector();
     }
-  } else if (topoUiState.mode === 'mstp') {
-    topoUiState.traceQuery = '';
+  } else {
     const vInp = document.getElementById('topoVlanTraceInput');
-    if (vInp) vInp.value = '';
+    if (wantFocusVlan && vInp) setTimeout(() => vInp.focus(), 40);
     runTopoMstpOrVlanTrace();
-  } else if (topoUiState.mode === 'vlan') {
-    const vInp = document.getElementById('topoVlanTraceInput');
-    if (vInp) vInp.focus();
-    if (topoUiState.traceQuery || (vInp && vInp.value.trim())) {
-      runTopoVlanTrace();
-    } else {
-      runTopoMstpOrVlanTrace();
-    }
   }
 }
 
 function onTopoMstpInstanceChange() {
   const sel = document.getElementById('topoMstpInstSel');
   topoUiState.instanceId = sel ? (parseInt(sel.value, 10) || 0) : 0;
+  topoUiState.traceQuery = '';
+  const vInp = document.getElementById('topoVlanTraceInput');
+  if (vInp) vInp.value = '';
   topoUiState.failedLinkId = '';
   runTopoMstpOrVlanTrace();
 }
@@ -7825,9 +7820,9 @@ function runTopoVlanTrace() {
   topoUiState.traceQuery = q;
   topoUiState.failedLinkId = '';
   if (q && topoUiState.mode === 'general') {
-    topoUiState.mode = 'vlan';
-    ['general', 'mstp', 'vlan'].forEach(m => {
-      document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === 'vlan');
+    topoUiState.mode = 'mstp';
+    ['general', 'mstp'].forEach(m => {
+      document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === 'mstp');
     });
     document.getElementById('topoMstpControlBar')?.classList.remove('hidden');
     const extChk = document.getElementById('topoShowExtChk');
@@ -7839,12 +7834,11 @@ function runTopoVlanTrace() {
 function clearTopoVlanTrace() {
   topoUiState.traceQuery = '';
   topoUiState.failedLinkId = '';
+  topoUiState.instanceId = 0;
   const vInp = document.getElementById('topoVlanTraceInput');
   if (vInp) vInp.value = '';
-  if (topoUiState.mode === 'vlan') topoUiState.mode = 'mstp';
-  ['general', 'mstp', 'vlan'].forEach(m => {
-    document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === topoUiState.mode);
-  });
+  const sel = document.getElementById('topoMstpInstSel');
+  if (sel) sel.value = '0';
   runTopoMstpOrVlanTrace();
 }
 
@@ -7852,7 +7846,7 @@ function simulateTopoLinkFailover(linkId) {
   topoUiState.failedLinkId = (topoUiState.failedLinkId === linkId) ? '' : (linkId || '');
   if (topoUiState.mode === 'general') {
     topoUiState.mode = 'mstp';
-    ['general', 'mstp', 'vlan'].forEach(m => {
+    ['general', 'mstp'].forEach(m => {
       document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === 'mstp');
     });
     document.getElementById('topoMstpControlBar')?.classList.remove('hidden');
@@ -7867,7 +7861,7 @@ function clearTopoFailoverSim() {
 
 function onTopoLayoutOptionChange() {
   const laySel = document.getElementById('topoLayoutModeSel');
-  topoUiState.layout = laySel ? (laySel.value || 'hierarchy') : 'hierarchy';
+  topoUiState.layout = laySel ? (laySel.value || 'corridor') : 'corridor';
   if (state.topologyData) renderNetworkTopologySvg(state.topologyData, true);
 }
 
@@ -8052,14 +8046,15 @@ async function loadNetworkTopologyView() {
       const prevInst = String(topoUiState.instanceId);
       if (avail.length) {
         instSel.innerHTML = avail.map(ins => {
+          const baseName = ins.instanceId === 0 ? 'Otomatis · CIST (Default)' : ins.name;
           const rootTxt = ins.rootHostnames && ins.rootHostnames.length ? ` · Root: ${ins.rootHostnames[0]}` : '';
-          const vTxt = ins.vlans && ins.instanceId > 0 ? ` [${String(ins.vlans).slice(0, 24)}]` : '';
-          return `<option value="${ins.instanceId}">${escapeHtml(ins.name)}${escapeHtml(vTxt)}${escapeHtml(rootTxt)}</option>`;
+          const vTxt = ins.vlans && ins.instanceId > 0 ? ` [${String(ins.vlans).slice(0, 22)}]` : '';
+          return `<option value="${ins.instanceId}">${escapeHtml(baseName)}${escapeHtml(vTxt)}${escapeHtml(rootTxt)}</option>`;
         }).join('');
         if (avail.some(i => String(i.instanceId) === prevInst)) instSel.value = prevInst;
         else { instSel.value = String(avail[0].instanceId); topoUiState.instanceId = avail[0].instanceId; }
       } else {
-        instSel.innerHTML = '<option value="0">CIST (Instance 0 — Default)</option>';
+        instSel.innerHTML = '<option value="0">Otomatis · CIST (Default)</option>';
         topoUiState.instanceId = 0;
       }
     }
@@ -8125,9 +8120,8 @@ function renderTopologyDefaultInspector() {
           <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">MST Region (${regions.length})</div>
           ${regions.map(r => `<div class="text-[11px]"><b class="font-mono text-ink">${escapeHtml(r.regionName)}</b> <span class="text-slate-400">rev ${r.revision}</span> · <span class="text-slate-600">${r.hostnames.length} switch</span></div>`).join('')}
         </div>` : ''}
-      <div class="grid grid-cols-2 gap-2">
-        <button type="button" class="btn-secondary !py-2 !text-[11px]" onclick="setTopologyViewMode('mstp')">Buka Peta MSTP</button>
-        <button type="button" class="btn-primary !py-2 !text-[11px]" onclick="setTopologyViewMode('vlan')">Trace Jalur VLAN</button>
+      <div>
+        <button type="button" class="btn-primary w-full !py-2 !text-[11.5px]" onclick="setTopologyViewMode('vlan')">Buka MSTP &amp; Trace Jalur VLAN</button>
       </div>
     </div>`;
 }
@@ -8226,7 +8220,7 @@ function renderNetworkTopologySvg(topo, shouldAutoFit = false) {
   const allLinks = topo.links || [];
   const showExt = !!document.getElementById('topoShowExtChk')?.checked;
   const showLabels = !!document.getElementById('topoShowLabelsChk')?.checked;
-  const layoutMode = topoUiState.layout || 'hierarchy';
+  const layoutMode = topoUiState.layout || 'corridor';
   const isMstpOrVlan = topoUiState.mode !== 'general';
   const tr = isMstpOrVlan ? topoUiState.traceData : null;
   const activeInstKey = String(tr ? tr.instanceId : (topoUiState.instanceId || 0));
@@ -8250,7 +8244,7 @@ function renderNetworkTopologySvg(topo, shouldAutoFit = false) {
   const col = {
     cardBg: isDark ? '#161B26' : '#FFFFFF',
     cardBorder: isDark ? '#334155' : '#CBD5E1',
-    dcBg: isDark ? 'rgba(30, 36, 48, 0.55)' : 'rgba(255, 255, 255, 0.72)',
+    dcBg: isDark ? 'rgba(30, 36, 48, 0.55)' : 'rgba(255, 255, 255, 0.78)',
     dcStroke: isDark ? '#475569' : '#CBD5E1',
     text: isDark ? '#F1F5F9' : '#0F172A',
     muted: isDark ? '#94A3B8' : '#64748B',
@@ -8274,7 +8268,127 @@ function renderNetworkTopologySvg(topo, shouldAutoFit = false) {
     if (ins && ins.isRoot) rootSet.add(n.nodeId);
   });
 
-  if (layoutMode === 'hierarchy') {
+  if (layoutMode === 'corridor') {
+    // Layout Default: Koridor Geografis Barat ke Timur (Jakarta Core -> Bekasi & Pantura -> Bandung Raya -> Priangan Timur)
+    const corridorDefs = [
+      { key: 'JKT', step: '01', title: 'JAKARTA CORE', subtitle: 'Cyber · IDC Duren Tiga · Core JKT', accent: '#2563EB', tint: isDark ? 'rgba(37,99,235,0.08)' : 'rgba(239,246,255,0.72)' },
+      { key: 'BKS_PNT', step: '02', title: 'BEKASI & PANTURA', subtitle: 'Bodetabek · Bekasi · Karawang · Subang', accent: '#0891B2', tint: isDark ? 'rgba(8,145,178,0.08)' : 'rgba(236,254,255,0.72)' },
+      { key: 'BDG', step: '03', title: 'BANDUNG RAYA', subtitle: 'BBU · CNDC · Monex · Soreang · Sumedang', accent: '#EA580C', tint: isDark ? 'rgba(234,88,12,0.08)' : 'rgba(255,247,237,0.78)' },
+      { key: 'PRI_TIM', step: '04', title: 'PRIANGAN TIMUR', subtitle: 'Garut · Tasikmalaya · Ciamis · Banjar', accent: '#059669', tint: isDark ? 'rgba(5,150,105,0.08)' : 'rgba(236,253,245,0.76)' },
+      { key: 'OTHER', step: '05', title: 'AREA / POP LAINNYA', subtitle: 'Lokasi di luar koridor utama', accent: '#64748B', tint: isDark ? 'rgba(100,116,139,0.08)' : 'rgba(248,250,252,0.76)' }
+    ];
+
+    const byZone = {};
+    corridorDefs.forEach(cd => { byZone[cd.key] = []; });
+    visNodes.forEach(sw => {
+      const zk = byZone[sw.geoZoneKey] ? sw.geoZoneKey : 'OTHER';
+      byZone[zk].push(sw);
+    });
+
+    const activeZones = corridorDefs.filter(cd => byZone[cd.key].length > 0);
+    const colPadX = 18;
+    const dcPadX = 14;
+    const dcPadTop = 30;
+    const dcPadBot = 14;
+    const swGapY = 16;
+    const dcGapY = 18;
+    const colGapX = 96;
+    const colW = colPadX * 2 + dcPadX * 2 + nodeW;
+
+    let topY = 26;
+    const totalColumnsW = activeZones.length * colW + Math.max(0, activeZones.length - 1) * colGapX;
+
+    // External cloud nodes (IXP / Transit / CDN) diletakkan rapi di baris atas agar koridor Barat->Timur tetap bersih
+    if (extNodes.length) {
+      const extW = 182;
+      const extH = 54;
+      const extGap = 18;
+      const maxExtW = Math.max(totalColumnsW, 1020);
+      const perRowExt = Math.max(1, Math.floor((maxExtW - 24) / (extW + extGap)));
+      const extRows = Math.ceil(extNodes.length / perRowExt);
+      const extZoneH = 34 + extRows * (extH + 14);
+      bgZones.push({ x: 24, y: topY, w: Math.max(totalColumnsW, perRowExt * (extW + extGap) + 12), h: extZoneH, label: 'EXTERNAL UPSTREAM · IXP · TRANSIT · CDN', isTier: true });
+      extNodes.forEach((en, idx) => {
+        const r = Math.floor(idx / perRowExt);
+        const c = idx % perRowExt;
+        const x = 38 + c * (extW + extGap);
+        const y = topY + 26 + r * (extH + 14);
+        posMap[en.nodeId] = { cx: x + extW / 2, cy: y + extH / 2, x, y, w: extW, h: extH, isExt: true, colIdx: -1, data: en };
+      });
+      topY += extZoneH + 46;
+    }
+
+    const tierRank = t => (t === 'core' ? 0 : (t === 'distribution' ? 1 : 2));
+    let maxColBottom = topY + 220;
+    const colHeaders = [];
+
+    activeZones.forEach((cd, colIdx) => {
+      const colX = 24 + colIdx * (colW + colGapX);
+      const zoneNodes = byZone[cd.key].slice().sort((a, b) => {
+        const subDiff = (a.geoSubOrder || 50) - (b.geoSubOrder || 50);
+        if (subDiff) return subDiff;
+        const dcDiff = String(a.dcCode || '').localeCompare(String(b.dcCode || ''));
+        if (dcDiff) return dcDiff;
+        const tDiff = tierRank(a.tier) - tierRank(b.tier);
+        if (tDiff) return tDiff;
+        return String(a.hostname || '').localeCompare(String(b.hostname || ''));
+      });
+
+      // Kelompokkan per DC / POP di dalam kolom koridor secara berurutan (mis. Garut -> Tasik -> Ciamis -> Banjar)
+      const dcGroups = [];
+      const dcGroupMap = {};
+      zoneNodes.forEach(sw => {
+        const dk = sw.dcId || 'UNASSIGNED';
+        if (!dcGroupMap[dk]) {
+          dcGroupMap[dk] = {
+            dcId: dk,
+            label: sw.dcCode || sw.dcName || dk,
+            subLabel: sw.geoSubLabel || '',
+            subOrder: sw.geoSubOrder || 50,
+            nodes: []
+          };
+          dcGroups.push(dcGroupMap[dk]);
+        }
+        dcGroupMap[dk].nodes.push(sw);
+      });
+      dcGroups.sort((a, b) => a.subOrder - b.subOrder || a.label.localeCompare(b.label));
+
+      let curY = topY + 56;
+      const dcBoxes = [];
+      dcGroups.forEach(grp => {
+        const boxH = dcPadTop + grp.nodes.length * nodeH + Math.max(0, grp.nodes.length - 1) * swGapY + dcPadBot;
+        const boxX = colX + colPadX;
+        const boxW = colW - colPadX * 2;
+        dcBoxes.push({ x: boxX, y: curY, w: boxW, h: boxH, label: grp.label, subLabel: grp.subLabel, isTier: false, isCorridorDc: true });
+        grp.nodes.forEach((sw, idx) => {
+          const nx = boxX + dcPadX;
+          const ny = curY + dcPadTop + idx * (nodeH + swGapY);
+          posMap[sw.nodeId] = { cx: nx + nodeW / 2, cy: ny + nodeH / 2, x: nx, y: ny, w: nodeW, h: nodeH, isExt: false, colIdx, data: sw };
+        });
+        curY += boxH + dcGapY;
+      });
+      if (curY + 12 > maxColBottom) maxColBottom = curY + 12;
+      colHeaders.push({ colX, colW, colIdx, cd, swCount: zoneNodes.length, dcBoxes });
+    });
+
+    const uniformColH = Math.max(260, maxColBottom - topY);
+    colHeaders.forEach((ch, idx) => {
+      bgZones.push({
+        x: ch.colX,
+        y: topY,
+        w: ch.colW,
+        h: uniformColH,
+        label: `${ch.cd.step} · ${ch.cd.title}`,
+        subtitle: `${ch.cd.subtitle} · ${ch.swCount} SW`,
+        accent: ch.cd.accent,
+        tint: ch.cd.tint,
+        isCorridorCol: true,
+        hasNextArrow: idx < colHeaders.length - 1,
+        nextGap: colGapX
+      });
+      ch.dcBoxes.forEach(b => bgZones.push(b));
+    });
+  } else if (layoutMode === 'hierarchy') {
     // Layout Hierarki 4-Lapisan dengan Barycenter Ordering agar garis minimal persilangan
     const gapX = 48;
     const tierGapY = 148;
@@ -8464,8 +8578,44 @@ function renderNetworkTopologySvg(topo, shouldAutoFit = false) {
     // Edge-anchored exit/entry points so lines NEVER slice through card text!
     let x1 = a.cx, y1 = a.cy, x2 = b.cx, y2 = b.cy;
     let c1x, c1y, c2x, c2y;
+    const isCorridorCross = layoutMode === 'corridor' && !a.isExt && !b.isExt && a.colIdx !== b.colIdx;
+    const isCorridorSameCol = layoutMode === 'corridor' && !a.isExt && !b.isExt && a.colIdx === b.colIdx;
     const sameRow = Math.abs(a.cy - b.cy) < 42;
-    if (sameRow) {
+
+    if (isCorridorCross) {
+      // Koridor Barat -> Timur: keluar dari sisi kanan node barat, masuk sisi kiri node timur
+      const aIsWest = a.cx <= b.cx;
+      x1 = aIsWest ? (a.x + a.w) : a.x;
+      x2 = aIsWest ? b.x : (b.x + b.w);
+      y1 = a.cy + fanOffset * 0.4;
+      y2 = b.cy + fanOffset * 0.4;
+      const spanX = Math.abs(x2 - x1);
+      const colSpan = Math.abs((a.colIdx || 0) - (b.colIdx || 0));
+      const ctrlDx = Math.max(54, spanX * 0.38);
+      // Jika melompati 1+ kolom koridor tengah, lengkungkan sedikit ke atas/bawah agar tidak menimpa kartu di kolom tengah
+      const skipLift = colSpan > 1 ? ((sibIdx % 2 === 0 ? -1 : 1) * (46 + colSpan * 24)) : 0;
+      c1x = x1 + (aIsWest ? ctrlDx : -ctrlDx);
+      c1y = y1 + skipLift + fanOffset * 0.35;
+      c2x = x2 + (aIsWest ? -ctrlDx : ctrlDx);
+      c2y = y2 + skipLift + fanOffset * 0.35;
+    } else if (isCorridorSameCol) {
+      // Link antar-switch dalam 1 koridor wilayah: melengkung rapi di sisi kanan kolom agar tidak memotong teks kartu
+      const topNode = a.cy <= b.cy ? a : b;
+      const botNode = a.cy <= b.cy ? b : a;
+      const isDirectNeighbor = (botNode.y - (topNode.y + topNode.h)) < 48;
+      if (isDirectNeighbor && siblings.length === 1) {
+        x1 = a.cx; y1 = a.cy < b.cy ? (a.y + a.h) : a.y;
+        x2 = b.cx; y2 = a.cy < b.cy ? b.y : (b.y + b.h);
+        c1x = x1; c1y = (y1 + y2) / 2;
+        c2x = x2; c2y = (y1 + y2) / 2;
+      } else {
+        const bowOut = 36 + Math.min(48, Math.abs(b.cy - a.cy) * 0.14) + Math.abs(fanOffset) * 0.7;
+        x1 = a.x + a.w; y1 = a.cy + fanOffset * 0.25;
+        x2 = b.x + b.w; y2 = b.cy + fanOffset * 0.25;
+        c1x = x1 + bowOut; c1y = y1;
+        c2x = x2 + bowOut; c2y = y2;
+      }
+    } else if (sameRow) {
       // Peer link on the same horizontal tier: graceful arch above/below cards
       const leftToRight = a.cx <= b.cx;
       x1 = a.cx + (leftToRight ? a.w * 0.22 : -a.w * 0.22) + fanOffset * 0.3;
@@ -8598,15 +8748,42 @@ function renderNetworkTopologySvg(topo, shouldAutoFit = false) {
     </g>`;
   }).join('');
 
-  const zonesSvg = bgZones.map(z => z.isTier
-    ? `<g>
-        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="12" fill="none" stroke="${col.tierLine}" stroke-width="1" stroke-dasharray="4 4"/>
-        <text x="${z.x + 12}" y="${z.y + 14}" font-size="9" font-weight="800" letter-spacing="0.06em" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}" opacity="0.78">${escapeHtml(z.label)}</text>
-      </g>`
-    : `<g>
-        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="14" fill="${col.dcBg}" stroke="${col.dcStroke}" stroke-width="1.3" stroke-dasharray="6 4"/>
-        <text x="${z.x + 14}" y="${z.y + 23}" font-size="11" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(z.label)}</text>
-      </g>`).join('');
+  const zonesSvg = bgZones.map(z => {
+    if (z.isCorridorCol) {
+      const arrowX = z.x + z.w + (z.nextGap || 96) / 2;
+      const arrowY = z.y + 24;
+      const arrowSvg = z.hasNextArrow
+        ? `<g opacity="0.55">
+            <line x1="${(z.x + z.w + 14).toFixed(1)}" y1="${arrowY}" x2="${(z.x + z.w + (z.nextGap || 96) - 18).toFixed(1)}" y2="${arrowY}" stroke="${col.muted}" stroke-width="1.6" stroke-dasharray="4 3"/>
+            <polygon points="${(z.x + z.w + (z.nextGap || 96) - 12).toFixed(1)},${arrowY} ${(z.x + z.w + (z.nextGap || 96) - 21).toFixed(1)},${arrowY - 5} ${(z.x + z.w + (z.nextGap || 96) - 21).toFixed(1)},${arrowY + 5}" fill="${col.muted}"/>
+          </g>`
+        : '';
+      return `<g>
+        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="16" fill="${z.tint}" stroke="${z.accent}" stroke-opacity="0.35" stroke-width="1.4"/>
+        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="44" rx="16" fill="${z.accent}" fill-opacity="0.11"/>
+        <rect x="${z.x + 14}" y="${z.y + 11}" width="4" height="22" rx="2" fill="${z.accent}"/>
+        <text x="${z.x + 25}" y="${z.y + 21}" font-size="11" font-weight="800" letter-spacing="0.05em" font-family="Plus Jakarta Sans, sans-serif" fill="${z.accent}">${escapeHtml(z.label)}</text>
+        <text x="${z.x + 25}" y="${z.y + 35}" font-size="9" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(z.subtitle || '')}</text>
+        ${arrowSvg}
+      </g>`;
+    }
+    if (z.isCorridorDc) {
+      return `<g>
+        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="12" fill="${col.dcBg}" stroke="${col.dcStroke}" stroke-width="1.1"/>
+        <text x="${z.x + 12}" y="${z.y + 19}" font-size="10" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.text}">${escapeHtml(z.label)}</text>
+        ${z.subLabel ? `<text x="${z.x + z.w - 10}" y="${z.y + 19}" text-anchor="end" font-size="8.5" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(z.subLabel)}</text>` : ''}
+      </g>`;
+    }
+    return z.isTier
+      ? `<g>
+          <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="12" fill="none" stroke="${col.tierLine}" stroke-width="1" stroke-dasharray="4 4"/>
+          <text x="${z.x + 12}" y="${z.y + 14}" font-size="9" font-weight="800" letter-spacing="0.06em" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}" opacity="0.78">${escapeHtml(z.label)}</text>
+        </g>`
+      : `<g>
+          <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="14" fill="${col.dcBg}" stroke="${col.dcStroke}" stroke-width="1.3" stroke-dasharray="6 4"/>
+          <text x="${z.x + 14}" y="${z.y + 23}" font-size="11" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(z.label)}</text>
+        </g>`;
+  }).join('');
 
   const nodesSvg = Object.keys(posMap).map(id => {
     const p = posMap[id];
