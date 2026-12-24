@@ -8,6 +8,7 @@ const { buildSplitWebBundle } = require('./lib/htmlRenderer');
 const { SnmpTrapReceiver } = require('./lib/snmpTrapReceiver');
 const { SnmpPoller } = require('./lib/snmpPoller');
 const { IpamScanner } = require('./lib/ipamScanner');
+const { LiveEventBus } = require('./lib/liveEventBus');
 const { mountRestApiV1 } = require('./lib/restApiV1');
 
 function mapErrorStatus(err) {
@@ -24,7 +25,12 @@ function createApp(runtime, pool, opts = {}) {
   const snmpReceiver = opts.snmpReceiver || null;
   const snmpPoller = opts.snmpPoller || null;
   const ipamScanner = opts.ipamScanner || null;
+  const liveEventBus = opts.liveEventBus || (runtime && runtime.eventBus) || new LiveEventBus();
+  if (runtime && !runtime.eventBus && typeof runtime.setEventBus === 'function') {
+    runtime.setEventBus(liveEventBus);
+  }
   const app = express();
+  app.liveEventBus = liveEventBus;
   app.disable('x-powered-by');
   app.use(express.json({ limit: '25mb' }));
 
@@ -119,7 +125,8 @@ function createApp(runtime, pool, opts = {}) {
         tables: runtime.store.tableNames.length,
         snmpListener: snmpReceiver ? snmpReceiver.getStatus() : { listening: false },
         snmpPoller: snmpPoller ? snmpPoller.getStatus() : { enabled: false },
-        ipamScanner: ipamScanner ? ipamScanner.getStatus() : { enabled: false }
+        ipamScanner: ipamScanner ? ipamScanner.getStatus() : { enabled: false },
+        liveSse: liveEventBus ? liveEventBus.getStatus() : { enabled: false, clients: 0 }
       });
     } catch (err) {
       res.status(503).json({ ok: false, error: err.message });
@@ -198,6 +205,30 @@ function createApp(runtime, pool, opts = {}) {
     }
   });
 
+  // Mount Real-Time NOC & Session Live Event Stream (Server-Sent Events)
+  app.get('/api/events/stream', (req, res) => {
+    try {
+      const authHeader = String(req.headers.authorization || '').trim();
+      const bearerToken = authHeader.toLowerCase().startsWith('bearer ') ? authHeader.slice(7).trim() : '';
+      const token = String((req.query && req.query.token) || req.headers['x-session-token'] || bearerToken || '').trim();
+      const ctx = token && runtime && runtime.sandbox && typeof runtime.sandbox.getSessionContextByToken_ === 'function'
+        ? runtime.sandbox.getSessionContextByToken_(token)
+        : null;
+      if (!ctx || !ctx.user || !ctx.session) {
+        return res.status(401).json({ ok: false, error: 'Sesi tidak valid atau kedaluwarsa untuk Live Stream.' });
+      }
+      liveEventBus.addClient(req, res, {
+        userId: ctx.user.USER_ID,
+        email: ctx.user.EMAIL,
+        sessionId: ctx.session.sessionId
+      });
+    } catch (err) {
+      if (!res.headersSent) {
+        res.status(500).json({ ok: false, error: err && err.message ? err.message : 'SSE initialization error' });
+      }
+    }
+  });
+
   // Mount External Integration REST API Gateway v1 (/api/v1/* + /api/v1/openapi.json)
   mountRestApiV1(app, runtime, mapErrorStatus);
 
@@ -205,6 +236,7 @@ function createApp(runtime, pool, opts = {}) {
     const fn = req.body && req.body.fn;
     const args = req.body && Array.isArray(req.body.args) ? req.body.args : [];
     const clientIp = extractReqIp(req);
+    const userAgent = String((req.headers && req.headers['user-agent']) || '').slice(0, 300);
     const generalLimit = Number(opts.rpcRateLimitPerMin || process.env.RPC_RATE_LIMIT_PER_MIN || 600);
     const rlGen = checkRpcRateLimit('rpc:' + clientIp, generalLimit);
     if (!rlGen.allowed) {
@@ -224,7 +256,17 @@ function createApp(runtime, pool, opts = {}) {
       }
     }
     try {
-      const result = await runtime.callRpc(fn, args);
+      let rpcArgs = args;
+      if (fn === 'apiLogin') {
+        rpcArgs = args.slice();
+        const existingOpts = (rpcArgs[2] && typeof rpcArgs[2] === 'object') ? rpcArgs[2] : {};
+        rpcArgs[2] = Object.assign({}, existingOpts, { clientIp, userAgent });
+      } else if (fn === 'apiBootstrapSuperAdmin') {
+        rpcArgs = args.slice();
+        const existingPayload = (rpcArgs[0] && typeof rpcArgs[0] === 'object') ? rpcArgs[0] : {};
+        rpcArgs[0] = Object.assign({}, existingPayload, { clientIp, userAgent });
+      }
+      const result = await runtime.callRpc(fn, rpcArgs);
       sendJsonCompressed(req, res, { ok: true, result }, 200);
     } catch (err) {
       const status = mapErrorStatus(err);
@@ -341,7 +383,9 @@ async function startServer() {
     console.log(`[WizeHub Scheduler] Daily validation, VLAN expiry, retention & SMTP digest active (check every ${Math.round(intervalMs / 60000)}m)`);
   }
 
-  const app = createApp(runtime, pool, { snmpReceiver, snmpPoller, ipamScanner });
+  const liveEventBus = new LiveEventBus();
+  runtime.setEventBus(liveEventBus);
+  const app = createApp(runtime, pool, { snmpReceiver, snmpPoller, ipamScanner, liveEventBus });
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
 
@@ -363,6 +407,9 @@ async function startServer() {
     }
     if (snmpReceiver) {
       try { await snmpReceiver.stop(); } catch (e) {}
+    }
+    if (liveEventBus) {
+      try { liveEventBus.closeAll(); } catch (e) {}
     }
     server.close(async () => {
       try { await pool.end(); } catch (e) {}

@@ -119,6 +119,24 @@ function createMockMysqlPool() {
       }
       return [{ affectedRows: rowCount }, []];
     }
+    if (/^SELECT\s+[\s\S]+?\s+FROM\s+`SNMP_TELEMETRY_HISTORY`\s+WHERE\s+`PORT_ID`\s*=\s*''\s+AND\s+`SAMPLED_AT_MS`\s*>=\s*\?/i.test(trimmed)) {
+      const rowsMap = tables.get('SNMP_TELEMETRY_HISTORY') || new Map();
+      const minTs = Number(params[0] || 0);
+      const list = Array.from(rowsMap.values())
+        .filter(r => String(r.PORT_ID || '') === '' && Number(r.SAMPLED_AT_MS) >= minTs)
+        .sort((a, b) => String(a.SWITCH_ID).localeCompare(String(b.SWITCH_ID)) || (Number(a.SAMPLED_AT_MS) - Number(b.SAMPLED_AT_MS)))
+        .map(r => Object.assign({}, r));
+      return [list, []];
+    }
+    if (/^SELECT\s+[\s\S]+?\s+FROM\s+`SNMP_TELEMETRY_HISTORY`\s+WHERE\s+`PORT_ID`\s*<>\s*''\s+AND\s+`RX_DBM`\s+IS\s+NOT\s+NULL\s+AND\s+`SAMPLED_AT_MS`\s*>=\s*\?/i.test(trimmed)) {
+      const rowsMap = tables.get('SNMP_TELEMETRY_HISTORY') || new Map();
+      const minTs = Number(params[0] || 0);
+      const list = Array.from(rowsMap.values())
+        .filter(r => String(r.PORT_ID || '') !== '' && r.RX_DBM !== null && r.RX_DBM !== undefined && Number(r.SAMPLED_AT_MS) >= minTs)
+        .sort((a, b) => String(a.SWITCH_ID).localeCompare(String(b.SWITCH_ID)) || String(a.PORT_ID).localeCompare(String(b.PORT_ID)) || (Number(a.SAMPLED_AT_MS) - Number(b.SAMPLED_AT_MS)))
+        .map(r => Object.assign({}, r));
+      return [list, []];
+    }
     if (/^SELECT\s+[\s\S]+?\s+FROM\s+`SNMP_TELEMETRY_HISTORY`\s+WHERE\s+`SWITCH_ID`\s*=\s*\?\s+AND\s+`PORT_ID`\s*=\s*\?\s+AND\s+`SAMPLED_AT_MS`\s*>=\s*\?/i.test(trimmed)) {
       const rowsMap = tables.get('SNMP_TELEMETRY_HISTORY') || new Map();
       const [swId, portId, minTs] = params;
@@ -2531,6 +2549,163 @@ async function run() {
                   }
                   try { await new Promise(resolve => mstpAgent21.sock.close(resolve)); } catch (_e) {}
                 }
+
+                console.log('22. Testing Session Pro HTTP IP/UA, Real-Time SSE Live Push (/api/events/stream), 30d MySQL SLA & Optical Degradation + REST v1...');
+                // 22a. HTTP /api/rpc apiLogin captures real client IP + User-Agent + rememberMe, exposed sanitized via /api/v1/settings/sessions
+                const login22Res = await httpRequest(`${baseUrl}/api/rpc`, 'POST', {
+                  fn: 'apiLogin',
+                  args: ['admin@demo.local', 'StrongPassword123!', { rememberMe: true }]
+                }, {
+                  'X-Forwarded-For': '10.20.30.40',
+                  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126.0.0.0 Safari/537.36'
+                });
+                assert.strictEqual(login22Res.status, 200);
+                const login22 = JSON.parse(login22Res.body).result;
+                assert.strictEqual(login22.authenticated, true);
+                assert.ok(login22.sessionMeta && login22.sessionMeta.ip === '10.20.30.40', 'apiLogin via /api/rpc must record X-Forwarded-For client IP');
+                assert.ok(login22.sessionMeta.deviceLabel.includes('Chrome') && login22.sessionMeta.deviceLabel.includes('Windows'), 'apiLogin must parse device label from User-Agent');
+                assert.strictEqual(login22.sessionMeta.rememberMe, true);
+
+                // Verify REST /api/v1/settings/sessions RBAC & strict token sanitization
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/settings/sessions`, 'GET')).status, 401);
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/settings/sessions`, 'GET', null, limHdr)).status, 403);
+                const sessApiRes = await httpRequest(`${baseUrl}/api/v1/settings/sessions`, 'GET', null, fullKeyHdr);
+                assert.strictEqual(sessApiRes.status, 200);
+                assert.ok(!sessApiRes.body.includes(login22.sessionToken), '/api/v1/settings/sessions must NEVER expose raw session token');
+                const sessApiJson = JSON.parse(sessApiRes.body).result;
+                const foundSes22 = (sessApiJson.sessions || []).find(s => s.sessionId === login22.sessionMeta.sessionId);
+                assert.ok(foundSes22 && foundSes22.ip === '10.20.30.40' && foundSes22.rememberMe === true, 'Active login session must appear in /api/v1/settings/sessions without ephemeral API Key pollution');
+                assert.ok(!(sessApiJson.sessions || []).some(s => String(s.sessionId).startsWith('EPH-')), 'Ephemeral API key tokens must NOT pollute SESSION_REGISTRY_V1');
+
+                // 22b. Real-Time Server-Sent Events (GET /api/events/stream): auth guard, connected, live snmp_event, live session_revoked!
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/events/stream`, 'GET')).status, 401, 'SSE stream without token must return 401');
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/events/stream?token=invalid_tok`, 'GET')).status, 401, 'SSE stream with bad token must return 401');
+
+                const sseEvents = [];
+                const sseConn = await new Promise((resolve, reject) => {
+                  const u = new URL(`${baseUrl}/api/events/stream?token=${encodeURIComponent(login22.sessionToken)}`);
+                  const reqSse = http.request({ hostname: u.hostname, port: u.port, path: u.pathname + u.search, method: 'GET' }, resSse => {
+                    assert.strictEqual(resSse.statusCode, 200);
+                    assert.ok(String(resSse.headers['content-type'] || '').includes('text/event-stream'));
+                    assert.strictEqual(String(resSse.headers['x-accel-buffering'] || ''), 'no', 'SSE must send X-Accel-Buffering: no for Nginx');
+                    let buf = '';
+                    resSse.on('data', chunk => {
+                      buf += chunk.toString('utf8');
+                      const frames = buf.split('\n\n');
+                      buf = frames.pop();
+                      for (const frame of frames) {
+                        const evM = frame.match(/^event:\s*(.+)$/m);
+                        const daM = frame.match(/^data:\s*(.+)$/m);
+                        if (evM && daM) {
+                          try { sseEvents.push({ event: evM[1].trim(), data: JSON.parse(daM[1]) }); } catch (_e) {}
+                        }
+                      }
+                    });
+                    resolve({ reqSse, resSse });
+                  });
+                  reqSse.on('error', reject);
+                  reqSse.end();
+                });
+
+                try {
+                  await new Promise(r => setTimeout(r, 120));
+                  assert.ok(sseEvents.some(e => e.event === 'connected' && e.data.sessionId === login22.sessionMeta.sessionId), 'SSE must immediately emit connected event');
+
+                  // Verify /health exposes liveSse client count >= 1
+                  const health22 = JSON.parse((await httpRequest(`${baseUrl}/health`, 'GET')).body);
+                  assert.ok(health22.liveSse && health22.liveSse.clients >= 1, '/health must report connected SSE clients');
+
+                  // Trigger SNMP trap -> verify real-time snmp_event arrives on SSE stream!
+                  await runtime2.ingestSnmpTrap({
+                    switchId: savedV3SwId,
+                    sourceIp: '127.0.0.1',
+                    hostname: 'SW-SNMPV3-LIVE-01',
+                    trapType: 'linkDown',
+                    portId: v3P1.PORT_ID,
+                    portName: '10GE1/0/1',
+                    ifIndex: '1'
+                  }, 'TEST_SSE_TRAP');
+                  await new Promise(r => setTimeout(r, 120));
+                  assert.ok(sseEvents.some(e => e.event === 'snmp_event' && e.data.switchId === savedV3SwId && e.data.trapType === 'linkDown'), 'SNMP trap must push live snmp_event over SSE');
+
+                  // Admin revokes login22 session -> verify targeted session_revoked event arrives on SSE stream!
+                  await runtime2.callRpc('apiRevokeSession', [token, login22.sessionMeta.sessionId]);
+                  await new Promise(r => setTimeout(r, 120));
+                  assert.ok(sseEvents.some(e => e.event === 'session_revoked' && e.data.sessionId === login22.sessionMeta.sessionId), 'apiRevokeSession must push targeted session_revoked event over SSE');
+                } finally {
+                  try { sseConn.reqSse.destroy(); } catch (_e) {}
+                  try { sseConn.resSse.destroy(); } catch (_e) {}
+                }
+
+                // 22c. 30-Day MySQL Monthly SLA & SFP Optical Degradation Analytics + .xlsx export
+                const now22 = Date.now();
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now22 - 20 * 86400 * 1000,
+                  force: true,
+                  switchSample: { operUp: 1, inBps: 200000000, outBps: 100000000, cpuPct: 22, memPct: 45, tempC: 38, upPorts: 2, downPorts: 0 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 1, inBps: 200000000, outBps: 100000000, rxDbm: -14.0, txDbm: -2.1, errDelta: 0 }]
+                });
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now22 - 15 * 86400 * 1000,
+                  force: true,
+                  switchSample: { operUp: 1, inBps: 210000000, outBps: 110000000, cpuPct: 25, memPct: 46, tempC: 39, upPorts: 2, downPorts: 0 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 1, inBps: 210000000, outBps: 110000000, rxDbm: -14.2, txDbm: -2.1, errDelta: 0 }]
+                });
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now22 - 2 * 86400 * 1000,
+                  force: true,
+                  switchSample: { operUp: 0, inBps: 0, outBps: 0, cpuPct: null, memPct: null, tempC: null, upPorts: 0, downPorts: 2 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 1, inBps: 180000000, outBps: 90000000, rxDbm: -17.6, txDbm: -2.2, errDelta: 1 }]
+                });
+                await runtime2.telemetryHistory.recordSnapshot({
+                  switchId: savedV3SwId,
+                  sampledAtMs: now22 - 1 * 86400 * 1000,
+                  force: true,
+                  switchSample: { operUp: 1, inBps: 420000000, outBps: 190000000, cpuPct: 36, memPct: 52, tempC: 43, upPorts: 2, downPorts: 0 },
+                  portSamples: [{ portId: v3P1.PORT_ID, operUp: 1, inBps: 420000000, outBps: 190000000, rxDbm: -17.8, txDbm: -2.2, errDelta: 2 }]
+                });
+
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/reports/sla-monthly?days=30`, 'GET')).status, 401);
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/reports/sla-monthly?days=30`, 'GET', null, limHdr)).status, 403);
+                const slaApiRes = await httpRequest(`${baseUrl}/api/v1/reports/sla-monthly?days=30`, 'GET', null, fullKeyHdr);
+                assert.strictEqual(slaApiRes.status, 200);
+                const slaApiJson = JSON.parse(slaApiRes.body).result;
+                assert.strictEqual(slaApiJson.source, 'mysql_history', 'Monthly SLA report on Node.js must aggregate from MySQL SNMP_TELEMETRY_HISTORY');
+                const swSla22 = (slaApiJson.switches || []).find(s => s.switchId === savedV3SwId);
+                assert.ok(swSla22 && swSla22.slaPct < 100 && swSla22.outageCount >= 1 && swSla22.downtimeMinutes > 0, 'Switch SLA must compute outage & downtime from MySQL 30d history');
+                const optDeg22 = (slaApiJson.opticalDegradation || []).find(o => o.switchId === savedV3SwId && o.portId === v3P1.PORT_ID);
+                assert.ok(optDeg22 && optDeg22.severity === 'DEGRADING' && optDeg22.deltaDb <= -2.0, 'SFP optical Rx drop from -14.0 -> -17.8 dBm must trigger DEGRADING watchlist alert');
+
+                const slaXlsx22 = await runtime2.callRpc('apiExportSlaMonthlyExcel', [token, { days: 30 }]);
+                assert.strictEqual(slaXlsx22.success, true);
+                assert.strictEqual(slaXlsx22.sheetCount, 3);
+                assert.ok(Buffer.from(slaXlsx22.base64Content, 'base64').slice(0, 2).toString('utf8') === 'PK', 'Exported Monthly SLA file must be valid ZIP/XLSX');
+
+                // 22d. REST API v1 Manual Backbone Links + OpenAPI 3.0 spec completeness
+                const oapi22 = JSON.parse((await httpRequest(`${baseUrl}/api/v1/openapi.json`, 'GET')).body);
+                assert.ok(oapi22.paths['/settings/sessions'], 'OpenAPI must document /settings/sessions');
+                assert.ok(oapi22.paths['/reports/sla-monthly'], 'OpenAPI must document /reports/sla-monthly');
+                assert.ok(oapi22.paths['/topology/manual-links'] && oapi22.paths['/topology/manual-links/{id}'], 'OpenAPI must document /topology/manual-links');
+
+                assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/topology/manual-links`, 'GET')).status, 401);
+                const saveMl22 = await httpRequest(`${baseUrl}/api/v1/topology/manual-links`, 'POST', {
+                  sourceSwitchId: savedV3SwId,
+                  targetSwitchId: savedVlnSwId,
+                  sourcePortName: '100GE1/0/1',
+                  targetPortName: '10GE1/0/2',
+                  bandwidthGbps: 10,
+                  mediaType: 'Metro Ethernet',
+                  notes: 'REST v1 Backbone Link'
+                }, bearerHdr);
+                assert.strictEqual(saveMl22.status, 201);
+                const mlId22 = JSON.parse(saveMl22.body).result.item.id;
+                const listMl22 = JSON.parse((await httpRequest(`${baseUrl}/api/v1/topology/manual-links`, 'GET', null, fullKeyHdr)).body).result;
+                assert.ok((listMl22.items || []).some(l => l.id === mlId22));
+                const delMl22 = await httpRequest(`${baseUrl}/api/v1/topology/manual-links/${encodeURIComponent(mlId22)}`, 'DELETE', null, bearerHdr);
+                assert.strictEqual(delMl22.status, 200);
               } finally {
                 snmpPoller.port = prevPort20;
                 if (savedV3SwId) {
@@ -2558,6 +2733,7 @@ async function run() {
       try { await new Promise(resolve => mockAgent.close(resolve)); } catch (_e) {}
     }
   } finally {
+    if (app && app.liveEventBus) app.liveEventBus.closeAll();
     snmpPoller.stop();
     await snmpReceiver.stop();
     await new Promise(resolve => srv.close(resolve));
