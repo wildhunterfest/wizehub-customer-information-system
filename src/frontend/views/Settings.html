@@ -97,6 +97,19 @@
       </div>
       <div id="usersTable" class="table-wrap"></div>
     </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="font-display font-bold text-[13.5px]">Sesi Login Aktif (Online Users)</div>
+          <div id="activeSessionsCount" class="text-[10.5px] text-slate-400">Pantau perangkat yang sedang login, IP address, aktivitas terakhir, dan putus paksa sesi kapan saja.</div>
+        </div>
+        <button type="button" class="btn-secondary !py-1.5 !text-[11.5px]" onclick="loadActiveSessionsAdmin()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="refresh-cw"></span><span>Muat Ulang Sesi</span>
+        </button>
+      </div>
+      <div id="activeSessionsTable" class="table-wrap"></div>
+    </div>
   </div>
 
   <!-- TAB 4: AUDIT LOGS -->
@@ -275,6 +288,19 @@
         <button type="button" class="btn-secondary" onclick="installTriggersAction()">Aktifkan Jadwal Otomasi Harian</button>
         <button type="button" class="btn-secondary" onclick="sendDigestNowAction()">Kirim Email Digest Sekarang</button>
       </div>
+    </div>
+
+    <div class="card overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <div class="font-display font-bold text-[14px]">Routing Alert NOC per Koridor Wilayah / Data Center</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">Kirim alert Telegram / Webhook secara terpisah sesuai area (mis. Koridor Priangan Timur ke grup NOC Priangan, Core Jakarta ke grup Core).</div>
+        </div>
+        <button type="button" class="btn-primary !py-1.5 !text-[11.5px]" onclick="openAlertRouteModal()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Tambah Rute Alert</span>
+        </button>
+      </div>
+      <div id="alertRoutesTable" class="table-wrap"></div>
     </div>
   </div>
 </section>

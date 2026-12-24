@@ -457,7 +457,11 @@ function showAuthPortalMode(mode, message = '', bootDefaults = {}) {
 }
 
 function resetSessionToAuthPortal(reasonMsg = '', mode = 'login', bootDefaults = {}) {
+  if (typeof disconnectLiveEventStream === 'function') disconnectLiveEventStream();
+  if (state.sessionWatchTimer) { clearInterval(state.sessionWatchTimer); state.sessionWatchTimer = null; }
+  document.getElementById('sessionExpiryBanner')?.classList.add('hidden');
   state.sessionToken = '';
+  state.sessionMeta = null;
   localStorage.removeItem('cis_session_token');
   state.user = null;
   state.permissions = {};
@@ -482,8 +486,11 @@ function completeAuthSession_(res) {
   if (Array.isArray(res.sheetSchema)) state.sheetSchema = res.sheetSchema;
   state.cliSeedPrimaryRegex = res.cliSeedPrimaryRegex || '';
   state.cliSeedSecondaryRegex = res.cliSeedSecondaryRegex || '';
+  state.sessionMeta = res.sessionMeta || null;
 
   onAuthenticated(res.sessionToken, res.user, res.operators);
+  startSessionExpiryWatch_();
+  if (typeof connectLiveEventStream === 'function') connectLiveEventStream();
 
   if (res.bundlingNeedsSeed && !state.bundlingAutoTriggered && res.user?.permissions?.['customer:edit']) {
     state.bundlingAutoTriggered = true;
@@ -544,10 +551,11 @@ async function submitLogin(e) {
   if (e) e.preventDefault();
   const email = valueOf('loginEmail');
   const password = String(document.getElementById('loginPassword')?.value || '');
+  const rememberMe = !!document.getElementById('loginRememberMe')?.checked;
   setAuthBoxError('loginErrorBox', '');
   setBtnLoading('loginSubmitBtn', true, 'LOADING...');
   try {
-    const res = await gasRawCall('apiLogin', email, password);
+    const res = await gasRawCall('apiLogin', email, password, { rememberMe });
     if (document.getElementById('loginPassword')) document.getElementById('loginPassword').value = '';
     if (res && res.authenticated && res.user) {
       if (res.message) showToast(res.message);
@@ -559,6 +567,127 @@ async function submitLogin(e) {
     setAuthBoxError('loginErrorBox', err.message);
   } finally {
     setBtnLoading('loginSubmitBtn', false, 'MASUK ▶');
+  }
+}
+
+function startSessionExpiryWatch_() {
+  if (state.sessionWatchTimer) clearInterval(state.sessionWatchTimer);
+  const checkExp = () => {
+    const banner = document.getElementById('sessionExpiryBanner');
+    const msgEl = document.getElementById('sessionExpiryMsg');
+    if (!banner || !state.sessionToken || !state.sessionMeta || !state.sessionMeta.expiresAt) return;
+    const remMs = Date.parse(state.sessionMeta.expiresAt) - Date.now();
+    if (isNaN(remMs)) return;
+    if (remMs <= 0) {
+      resetSessionToAuthPortal('Sesi login Anda telah berakhir. Silakan login kembali.', 'login');
+      return;
+    }
+    if (remMs <= 10 * 60 * 1000) {
+      const mins = Math.max(1, Math.ceil(remMs / 60000));
+      if (msgEl) msgEl.textContent = `Sesi login Anda akan berakhir dalam ~${mins} menit. Klik Perpanjang Sesi agar tidak keluar otomatis.`;
+      banner.classList.remove('hidden');
+    } else {
+      banner.classList.add('hidden');
+    }
+  };
+  checkExp();
+  state.sessionWatchTimer = setInterval(checkExp, 60000);
+}
+
+async function extendSessionAction() {
+  try {
+    const res = await apiCall('apiExtendSession');
+    if (res && res.sessionMeta) state.sessionMeta = res.sessionMeta;
+    document.getElementById('sessionExpiryBanner')?.classList.add('hidden');
+    showToast(res.message || 'Sesi login berhasil diperpanjang.');
+  } catch (err) {
+    showToast(err.message || 'Gagal memperpanjang sesi.', 'error');
+  }
+}
+
+let _liveEventSource = null;
+let _liveReconnectTimer = null;
+let _liveRetryMs = 3000;
+
+function updateLiveStreamIndicator_(mode) {
+  const badge = document.getElementById('liveStreamBadge');
+  const dot = document.getElementById('liveStreamDot');
+  if (!badge || !dot) return;
+  if (mode === 'live') {
+    badge.textContent = 'LIVE SSE';
+    badge.className = 'text-[9px] font-mono font-bold text-emerald-700';
+    dot.className = 'w-2 h-2 rounded-full bg-emerald-500 animate-pulse';
+  } else if (mode === 'reconnecting') {
+    badge.textContent = 'RECONNECT';
+    badge.className = 'text-[9px] font-mono font-bold text-amber-600';
+    dot.className = 'w-2 h-2 rounded-full bg-amber-500';
+  } else {
+    badge.textContent = 'STANDBY';
+    badge.className = 'text-[9px] font-mono font-bold text-slate-400';
+    dot.className = 'w-2 h-2 rounded-full bg-slate-400';
+  }
+}
+
+function disconnectLiveEventStream() {
+  if (_liveReconnectTimer) { clearTimeout(_liveReconnectTimer); _liveReconnectTimer = null; }
+  if (_liveEventSource) {
+    try { _liveEventSource.close(); } catch (_e) {}
+    _liveEventSource = null;
+  }
+  updateLiveStreamIndicator_('standby');
+}
+
+function connectLiveEventStream() {
+  disconnectLiveEventStream();
+  if (!state.sessionToken || typeof EventSource === 'undefined') return;
+  if (typeof google !== 'undefined' && google.script && google.script.run) return; // Standalone Node.js only
+  try {
+    const url = `/api/events/stream?token=${encodeURIComponent(state.sessionToken)}`;
+    const es = new EventSource(url);
+    _liveEventSource = es;
+
+    es.addEventListener('connected', () => {
+      _liveRetryMs = 3000;
+      updateLiveStreamIndicator_('live');
+    });
+
+    es.addEventListener('snmp_event', ev => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        if (d.title || d.summary) {
+          const isWarn = d.severity === 'High' || d.severity === 'Critical' || d.trapType === 'linkDown' || d.trapType === 'snmpDown';
+          showToast(d.title || d.summary, isWarn ? 'error' : 'info');
+        }
+        if (typeof loadNotifications === 'function') loadNotifications();
+        if (state.currentView === 'connections') {
+          if (state.connTab === 'inventory' && typeof loadDcInventory === 'function') loadDcInventory();
+          else if (state.connTab === 'topology' && typeof loadNetworkTopologyView === 'function') loadNetworkTopologyView();
+        }
+      } catch (_e) {}
+    });
+
+    es.addEventListener('session_revoked', ev => {
+      try {
+        const d = JSON.parse(ev.data || '{}');
+        const curSid = state.sessionMeta && state.sessionMeta.sessionId;
+        if (d.sessionId && curSid && d.sessionId === curSid) {
+          resetSessionToAuthPortal('Sesi Anda telah diputus oleh administrator atau perubahan keamanan akun.', 'login');
+        }
+      } catch (_e) {}
+    });
+
+    es.onerror = () => {
+      updateLiveStreamIndicator_('reconnecting');
+      try { es.close(); } catch (_e) {}
+      _liveEventSource = null;
+      if (!state.sessionToken) return;
+      _liveReconnectTimer = setTimeout(() => {
+        _liveRetryMs = Math.min(30000, Math.round(_liveRetryMs * 1.5));
+        connectLiveEventStream();
+      }, _liveRetryMs);
+    };
+  } catch (_e) {
+    updateLiveStreamIndicator_('standby');
   }
 }
 
@@ -663,6 +792,104 @@ function openChangePasswordModal() {
   });
   setAuthBoxError('cpErrorBox', '');
   openModal('changePasswordModal');
+  loadMyActiveSessions();
+}
+
+async function loadMyActiveSessions() {
+  const wrap = document.getElementById('myActiveSessionsList');
+  if (!wrap) return;
+  wrap.innerHTML = '<div class="text-slate-400 py-2">Memuat sesi perangkat...</div>';
+  try {
+    const res = await apiCall('apiGetActiveSessions', { ownOnly: true });
+    const list = (res && res.sessions) || [];
+    if (!list.length) {
+      wrap.innerHTML = '<div class="text-slate-400 py-2">Tidak ada sesi perangkat lain.</div>';
+      return;
+    }
+    wrap.innerHTML = list.map(s => `
+      <div class="rounded-lg border ${s.isCurrent ? 'border-emerald-200 bg-emerald-50/60' : 'border-slate-200 bg-white'} px-3 py-2 flex items-center justify-between gap-2">
+        <div class="min-w-0">
+          <div class="font-bold text-ink flex items-center gap-1.5">
+            <span>${escapeHtml(s.deviceLabel)}</span>
+            ${s.isCurrent ? '<span class="badge badge-green !text-[9px] !py-0">Perangkat Ini</span>' : ''}
+            ${s.rememberMe ? '<span class="badge badge-blue !text-[9px] !py-0">7 Hari</span>' : ''}
+          </div>
+          <div class="text-[10px] text-slate-500 font-mono">IP: ${escapeHtml(s.ip)} · Login: ${formatDate(s.issuedAt)} · Aktif: ${formatDate(s.lastActiveAt)}</div>
+        </div>
+        ${s.isCurrent ? '' : `<button type="button" class="btn-ghost !px-2 !py-1 !text-[10px] text-rose-600 shrink-0" onclick="revokeSessionAction('${escapeHtml(s.sessionId)}', true)">Putus</button>`}
+      </div>`).join('');
+  } catch (err) {
+    wrap.innerHTML = `<div class="text-rose-600 py-1">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function revokeOtherOwnSessionsAction() {
+  try {
+    const res = await apiCall('apiRevokeAllUserSessions', '', true);
+    showToast(res.message || 'Sesi perangkat lain berhasil diputus.');
+    loadMyActiveSessions();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function loadActiveSessionsAdmin() {
+  const wrap = document.getElementById('activeSessionsTable');
+  const cntEl = document.getElementById('activeSessionsCount');
+  if (!wrap) return;
+  try {
+    const res = await apiCall('apiGetActiveSessions', {});
+    const list = (res && res.sessions) || [];
+    if (cntEl) cntEl.textContent = `${list.length} sesi aktif terpantau across operator (persisten di MySQL).`;
+    if (!list.length) {
+      wrap.innerHTML = '<div class="empty-state !py-8 text-xs">Belum ada sesi aktif lainnya.</div>';
+      return;
+    }
+    wrap.innerHTML = `
+      <table>
+        <thead><tr><th>Session ID</th><th>Pengguna</th><th>Role</th><th>Perangkat &amp; IP</th><th>Login</th><th>Aktivitas Terakhir</th><th>Kedaluwarsa</th><th class="text-right">Aksi</th></tr></thead>
+        <tbody>
+          ${list.map(s => `
+            <tr>
+              <td class="font-mono text-[10.5px]">${escapeHtml(s.sessionId)} ${s.isCurrent ? '<span class="badge badge-green !text-[9px]">Anda</span>' : ''}</td>
+              <td><b>${escapeHtml(s.name)}</b><div class="text-[10px] text-slate-400">${escapeHtml(s.email)}</div></td>
+              <td><span class="badge badge-blue">${escapeHtml(s.role)}</span></td>
+              <td class="text-[11px]"><div>${escapeHtml(s.deviceLabel)}</div><div class="font-mono text-[10px] text-slate-400">${escapeHtml(s.ip)} ${s.rememberMe ? '· 7h' : ''}</div></td>
+              <td class="text-[10.5px] text-slate-500">${formatDate(s.issuedAt)}</td>
+              <td class="text-[10.5px] text-slate-500">${formatDate(s.lastActiveAt)}</td>
+              <td class="text-[10.5px] text-slate-500">${formatDate(s.expiresAt)}</td>
+              <td class="text-right">
+                ${s.isCurrent ? '<span class="text-[10px] text-slate-400">Sesi saat ini</span>' : `<button type="button" class="btn-ghost !text-rose-600" onclick="revokeSessionAction('${escapeHtml(s.sessionId)}', false)">Force Logout</button>`}
+              </td>
+            </tr>`).join('')}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    wrap.innerHTML = `<div class="p-4 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function revokeSessionAction(sessionId, isOwnModal) {
+  if (!confirm(`Putus paksa sesi ${sessionId}? Pengguna pada perangkat tersebut harus login ulang.`)) return;
+  try {
+    const res = await apiCall('apiRevokeSession', sessionId);
+    showToast(res.message || 'Sesi berhasil diputus.');
+    if (isOwnModal) loadMyActiveSessions();
+    else loadActiveSessionsAdmin();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+async function revokeUserAllSessionsAction(userId, emailLabel) {
+  if (!confirm(`Kick seluruh sesi aktif untuk ${emailLabel || userId}?`)) return;
+  try {
+    const res = await apiCall('apiRevokeAllUserSessions', userId, false);
+    showToast(res.message || 'Seluruh sesi user diputus.');
+    loadActiveSessionsAdmin();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
 }
 
 async function submitChangePassword(e) {
@@ -1208,10 +1435,14 @@ function renderCustomerTable() {
   if (!list.length) {
     document.getElementById('customerTable').innerHTML = '<div class="empty-state"><div class="symbol">⌕</div><div class="text-[12px] font-semibold">Tidak ada data pelanggan</div><div class="text-[11px] mt-1">Ubah filter, klik Sync Sheets, atau tambahkan pelanggan baru.</div></div>';
   } else {
+    const selSet = state.selectedCustomerIds || new Set();
+    const showBulkCol = !archived && canEdit;
+    const allChecked = showBulkCol && list.length > 0 && list.every(c => selSet.has(c.CUSTOMER_ID));
     document.getElementById('customerTable').innerHTML = `
       <table>
         <thead>
           <tr>
+            ${showBulkCol ? `<th class="w-8"><input type="checkbox" ${allChecked ? 'checked' : ''} onchange="toggleCustSelectAll(this.checked)" aria-label="Pilih semua pelanggan halaman ini"></th>` : ''}
             <th class="sortable" onclick="sortCustomers('CUSTOMER_ID')">ID</th>
             <th>Sheet</th>
             <th class="sortable" onclick="sortCustomers('CUSTOMER_NAME')">Pelanggan</th>
@@ -1225,6 +1456,7 @@ function renderCustomerTable() {
         <tbody>
           ${list.map(c => `
             <tr>
+              ${showBulkCol ? `<td><input type="checkbox" ${selSet.has(c.CUSTOMER_ID) ? 'checked' : ''} onchange="toggleCustSelect('${escapeHtml(c.CUSTOMER_ID)}', this.checked)" aria-label="Pilih pelanggan"></td>` : ''}
               <td class="font-mono text-[11px] font-bold text-brand cursor-pointer" onclick="viewCustomerDetail('${escapeHtml(c.CUSTOMER_ID)}')">
                 <div>${escapeHtml(c.CUSTOMER_ID)}</div>
                 ${c.ID_PELANGGAN ? `<div class="text-[10px] text-slate-400 font-normal">${escapeHtml(c.ID_PELANGGAN)}</div>` : ''}
@@ -1279,6 +1511,67 @@ function renderCustomerTable() {
 function changeCustomerPage(delta) {
   state.customerPage = Math.max(1, Math.min(state.customerTotalPages, state.customerPage + delta));
   loadCustomers();
+}
+
+function toggleCustSelect(custId, checked) {
+  if (!state.selectedCustomerIds) state.selectedCustomerIds = new Set();
+  if (checked) state.selectedCustomerIds.add(custId);
+  else state.selectedCustomerIds.delete(custId);
+  updateCustBulkBar();
+}
+
+function toggleCustSelectAll(checked) {
+  if (!state.selectedCustomerIds) state.selectedCustomerIds = new Set();
+  (state.customersList || []).forEach(c => {
+    if (checked) state.selectedCustomerIds.add(c.CUSTOMER_ID);
+    else state.selectedCustomerIds.delete(c.CUSTOMER_ID);
+  });
+  renderCustomerTable();
+  updateCustBulkBar();
+}
+
+function clearCustSelection() {
+  state.selectedCustomerIds = new Set();
+  const st = document.getElementById('custBulkStatus');
+  const sf = document.getElementById('custBulkStaff');
+  if (st) st.value = '';
+  if (sf) sf.value = '';
+  updateCustBulkBar();
+  renderCustomerTable();
+}
+
+function updateCustBulkBar() {
+  const bar = document.getElementById('custBulkBar');
+  const cntEl = document.getElementById('custBulkCount');
+  const n = state.selectedCustomerIds ? state.selectedCustomerIds.size : 0;
+  if (cntEl) cntEl.textContent = String(n);
+  if (bar) bar.classList.toggle('hidden', n === 0 || state.customerTab === 'archived');
+}
+
+async function applyCustBulkUpdate() {
+  const ids = state.selectedCustomerIds ? Array.from(state.selectedCustomerIds) : [];
+  if (!ids.length) return;
+  const customerStatus = valueOf('custBulkStatus');
+  const assignedStaffVal = valueOf('custBulkStaff');
+  if (!customerStatus && !assignedStaffVal) {
+    showToast('Pilih Status Layanan atau isi Assigned Staff terlebih dahulu.', 'warning');
+    return;
+  }
+  const updates = {};
+  if (customerStatus) updates.customerStatus = customerStatus;
+  if (assignedStaffVal) updates.assignedStaff = assignedStaffVal;
+  if (!confirm(`Terapkan perubahan massal pada ${ids.length} pelanggan terpilih?`)) return;
+  setBtnLoading('btnCustBulkApply', true, 'Memproses...');
+  try {
+    const res = await apiCall('apiBulkUpdateCustomers', ids, updates);
+    showToast(res.message || 'Perubahan massal berhasil.');
+    clearCustSelection();
+    loadCustomers();
+  } catch (err) {
+    showToast(err.message || 'Gagal memperbarui massal.', 'error');
+  } finally {
+    setBtnLoading('btnCustBulkApply', false, 'Terapkan Massal');
+  }
 }
 
 /**************** CUSTOMER PROFILE DETAIL ****************/
@@ -5232,6 +5525,7 @@ function renderDcCardHtml(entry, allPorts, allVlans, canManage, autoExpand, stat
           <div class="flex items-center gap-1.5">
             <button type="button" class="text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded-lg px-2.5 py-1" onclick="toggleDataCenterExpand('${escapeHtml(dc.DC_ID)}')">${isExpanded ? '▴ Show Less' : '▾ Show All'}</button>
             ${canManage ? `
+              <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px]" title="Mute Alert SNMP untuk semua switch di DC ini" onclick="openDcBulkMuteModal('${escapeHtml(dc.DC_ID)}', '${escapeHtml(dc.DC_CODE || dc.DC_NAME)}', ${switches.length})">Mute DC</button>
               <button type="button" class="btn-secondary !py-1 !px-2.5 !text-[11px]" onclick="openMasterDcModal('${escapeHtml(dc.DC_ID)}')">Edit DC</button>
               <button type="button" class="btn-ghost !py-1 !px-2 !text-[11px] text-rose-600 hover:bg-rose-50" onclick="deleteDataCenterPrompt('${escapeHtml(dc.DC_ID)}')">Hapus DC</button>
               <button type="button" class="btn-primary !py-1 !px-2.5 !text-[11px]" onclick="openMasterRackModal('', '${escapeHtml(dc.DC_ID)}')">＋ Add Rack</button>` : ''}
@@ -9032,18 +9326,24 @@ function selectTopologyLink(linkId) {
       ${lk.isInternal ? `<div class="font-mono text-[10px] text-slate-600">${escapeHtml(lk.targetLabel)}: <b>${escapeHtml(mstpSt.dstRole || '—')}</b> (${escapeHtml(mstpSt.dstState || '—')})</div>` : ''}
     </div>` : '';
 
+  const discBadge = lk.isManual
+    ? '<span class="badge badge-blue !text-[9.5px]">Manual / Metro</span>'
+    : (lk.discoverySource === 'pop_inferred' ? '<span class="badge badge-yellow !text-[9.5px]">Auto-POP</span>' : '<span class="badge badge-gray !text-[9.5px]">LLDP</span>');
+
   card.innerHTML = `
     <div class="space-y-3">
       <div class="flex items-start justify-between gap-2">
         <div>
-          <div class="eyebrow">${escapeHtml(lk.categoryLabel)}</div>
+          <div class="flex items-center gap-1.5 mb-0.5"><span class="eyebrow">${escapeHtml(lk.categoryLabel)}</span>${discBadge}</div>
           <div class="font-display font-extrabold text-[14px] text-ink">${escapeHtml(lk.sourceHostname)} → ${escapeHtml(lk.targetLabel)}</div>
           <div class="text-[10.5px] font-mono text-slate-500 mt-0.5">${escapeHtml(lk.sourcePortLabel)}${lk.targetPortLabel ? ' ↔ ' + escapeHtml(lk.targetPortLabel) : ''}</div>
+          ${lk.carrierNotes ? `<div class="text-[10.5px] text-indigo-700 mt-0.5">${escapeHtml(lk.carrierNotes)}</div>` : ''}
         </div>
         ${hBadge}
       </div>
       ${mstpBox}
       ${lk.isInternal ? `<button type="button" class="${isSimCut ? 'btn-danger' : 'btn-secondary'} w-full !py-1.5 !text-[11px]" onclick="simulateTopoLinkFailover('${escapeHtml(lk.linkId)}')">${isSimCut ? 'Batalkan Simulasi Link Putus' : 'Simulasi Link Putus (Tes Failover MSTP)'}</button>` : ''}
+      ${lk.isManual && state.permissions['interconnection:manage'] ? `<button type="button" class="btn-ghost !text-rose-600 w-full !py-1 !text-[11px]" onclick="deleteTopoManualLinkAction('${escapeHtml(lk.manualLinkId)}')">Hapus Link Backbone Manual Ini</button>` : ''}
       <div class="grid grid-cols-2 gap-2">
         <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">KAPASITAS</div><div class="font-display font-bold text-sm text-ink">${escapeHtml(lk.capacityLabel)}</div></div>
         <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">UTILISASI PEAK</div><div class="font-display font-bold text-sm ${lk.utilizationPct >= 80 ? 'text-rose-600' : 'text-emerald-700'}">${lk.utilizationPct}%</div></div>
@@ -9061,6 +9361,80 @@ function selectTopologyLink(linkId) {
         </div>`).join('')}
       </div>
     </div>`;
+}
+
+async function openTopoManualLinkModal() {
+  const srcSel = document.getElementById('tmlSrcSwitch');
+  const dstSel = document.getElementById('tmlDstSwitch');
+  if (!srcSel || !dstSel) return;
+  let nodes = (state.topologyData && state.topologyData.nodes) || [];
+  if (!nodes.length && state.inventoryOverview && state.inventoryOverview.switches) {
+    nodes = state.inventoryOverview.switches.map(s => ({ switchId: s.SWITCH_ID, hostname: s.HOSTNAME, dcCode: '' }));
+  }
+  const opts = '<option value="">-- Pilih Switch --</option>' + nodes.map(n =>
+    `<option value="${escapeHtml(n.switchId)}">${escapeHtml(n.hostname)}${n.dcCode ? ' (' + escapeHtml(n.dcCode) + ')' : ''}</option>`
+  ).join('');
+  srcSel.innerHTML = opts;
+  dstSel.innerHTML = opts;
+  if (document.getElementById('tmlSrcPort')) document.getElementById('tmlSrcPort').innerHTML = '<option value="">-- Pilih Port (opsional) --</option>';
+  if (document.getElementById('tmlDstPort')) document.getElementById('tmlDstPort').innerHTML = '<option value="">-- Pilih Port (opsional) --</option>';
+  if (document.getElementById('tmlNotes')) document.getElementById('tmlNotes').value = '';
+  openModal('topoManualLinkModal');
+}
+
+async function populateManualLinkPorts(side) {
+  const swSel = document.getElementById(side === 'src' ? 'tmlSrcSwitch' : 'tmlDstSwitch');
+  const pSel = document.getElementById(side === 'src' ? 'tmlSrcPort' : 'tmlDstPort');
+  if (!swSel || !pSel) return;
+  const swId = swSel.value;
+  if (!swId) { pSel.innerHTML = '<option value="">-- Pilih Port (opsional) --</option>'; return; }
+  pSel.innerHTML = '<option value="">Memuat port...</option>';
+  try {
+    const ports = await apiCall('apiGetPortsBySwitch', swId);
+    const list = (Array.isArray(ports) ? ports : []).filter(p => String(p.PORT_ROLE || '').toLowerCase() === 'uplink' || String(p.PORT_TYPE || '').toLowerCase().includes('lag') || String(p.OPERATIONAL_STATUS || '').toLowerCase() === 'up');
+    const srcList = list.length ? list : (Array.isArray(ports) ? ports : []);
+    pSel.innerHTML = '<option value="">-- Pilih Port (opsional) --</option>' + srcList.slice(0, 120).map(p =>
+      `<option value="${escapeHtml(p.PORT_ID)}">${escapeHtml(p.PORT_NAME)} (${escapeHtml(p.PORT_TYPE || '-')}${p.UPLINK_TARGET ? ' · ' + escapeHtml(String(p.UPLINK_TARGET).slice(0, 24)) : ''})</option>`
+    ).join('');
+  } catch (_e) {
+    pSel.innerHTML = '<option value="">-- Pilih Port (opsional) --</option>';
+  }
+}
+
+async function submitTopoManualLink(e) {
+  if (e) e.preventDefault();
+  const payload = {
+    sourceSwitchId: valueOf('tmlSrcSwitch'),
+    sourcePortId: valueOf('tmlSrcPort'),
+    targetSwitchId: valueOf('tmlDstSwitch'),
+    targetPortId: valueOf('tmlDstPort'),
+    capacityMbps: parseInt(valueOf('tmlCapacity') || '10000', 10),
+    linkType: valueOf('tmlLinkType') || 'Metro / DWDM',
+    carrierNotes: valueOf('tmlNotes')
+  };
+  setBtnLoading('tmlSubmitBtn', true, 'Menyimpan...');
+  try {
+    const res = await apiCall('apiSaveTopologyManualLink', payload);
+    closeModal('topoManualLinkModal');
+    showToast(res.message || 'Link backbone manual berhasil ditautkan.');
+    await loadNetworkTopologyView();
+  } catch (err) {
+    showToast(err.message || 'Gagal menautkan link backbone.', 'error');
+  } finally {
+    setBtnLoading('tmlSubmitBtn', false, 'Simpan Link Backbone');
+  }
+}
+
+async function deleteTopoManualLinkAction(manualLinkId) {
+  if (!confirm('Hapus tautan link backbone manual ini dari Topology Map?')) return;
+  try {
+    const res = await apiCall('apiDeleteTopologyManualLink', manualLinkId);
+    state.topoSelectedLinkId = '';
+    showToast(res.message || 'Link backbone manual dihapus.');
+    await loadNetworkTopologyView();
+  } catch (err) {
+    showToast(err.message || 'Gagal menghapus link.', 'error');
+  }
 }
 
 function renderTopologyLinksTable(topo) {
@@ -9718,15 +10092,16 @@ async function markAllRead() {
 
 function switchReportTab(tab) {
   state.reportTab = tab;
-  ['customers', 'interconnections', 'quality', 'import'].forEach(t => {
-    document.getElementById('repTab-' + t).classList.toggle('active', t === tab);
-    document.getElementById('repPanel-' + t).classList.toggle('hidden', t !== tab);
+  ['customers', 'interconnections', 'quality', 'sla', 'import'].forEach(t => {
+    document.getElementById('repTab-' + t)?.classList.toggle('active', t === tab);
+    document.getElementById('repPanel-' + t)?.classList.toggle('hidden', t !== tab);
   });
   highlightSubNav('reports', tab);
   const tabMeta = {
     customers: ['Reports / Customer Reports', 'Customer Reports'],
     interconnections: ['Reports / Interconnection Reports', 'Interconnection Reports'],
     quality: ['Reports / Data Quality Reports', 'Data Quality Reports'],
+    sla: ['Reports / SLA & Optik Bulanan', 'Laporan SLA & Degradasi Optik'],
     import: ['Reports / Import & Export Center', 'Import & Export Center']
   };
   const tm = tabMeta[tab];
@@ -9736,7 +10111,91 @@ function switchReportTab(tab) {
   }
   if (tab === 'interconnections') loadInterconnectionReport();
   if (tab === 'quality') loadQualityReportPreview();
+  if (tab === 'sla') loadSlaMonthlyReport();
   if (tab === 'import') selectImportFormType(state.importFormType || 'customers', true);
+}
+
+async function loadSlaMonthlyReport() {
+  const kpiEl = document.getElementById('repSlaKpiStrip');
+  const optEl = document.getElementById('repSlaOpticTable');
+  const swEl = document.getElementById('repSlaSwitchTable');
+  if (!kpiEl || !optEl || !swEl) return;
+  const days = parseInt(valueOf('repSlaPeriod') || '30', 10);
+  const corridor = valueOf('repSlaCorridor') || 'ALL';
+  swEl.innerHTML = '<div class="p-5 text-xs text-slate-400">Menghitung SLA & tren degradasi optik...</div>';
+  try {
+    const rep = await apiCall('apiGetSlaMonthlyReport', { days, corridor });
+    const s = rep.summary || {};
+    kpiEl.innerHTML = `
+      <div class="card p-3.5"><div class="eyebrow">Rata-Rata SLA</div><div class="font-display text-lg font-extrabold ${s.avgSlaPct < 99.9 ? 'text-amber-600' : 'text-emerald-700'} mt-1">${s.avgSlaPct}%</div><div class="text-[10px] text-slate-400">${s.totalSwitches} switch · ${rep.periodDays} hari</div></div>
+      <div class="card p-3.5"><div class="eyebrow">Di Bawah 99,9%</div><div class="font-display text-lg font-extrabold ${s.switchesBelow999 ? 'text-rose-600' : 'text-emerald-700'} mt-1">${s.switchesBelow999} SW</div><div class="text-[10px] text-slate-400">Target SLA 99,90%</div></div>
+      <div class="card p-3.5"><div class="eyebrow">Total Downtime</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalDowntimeMinutes} mnt</div><div class="text-[10px] text-slate-400">${s.totalOutages} insiden tercatat</div></div>
+      <div class="card p-3.5"><div class="eyebrow">Rata-Rata MTTR</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.avgMttrMinutes} mnt</div><div class="text-[10px] text-slate-400">Mean Time To Repair</div></div>
+      <div class="card p-3.5"><div class="eyebrow">Optik Degradasi</div><div class="font-display text-lg font-extrabold ${s.degradingOpticsCount ? 'text-amber-600' : 'text-emerald-700'} mt-1">${s.degradingOpticsCount} Port</div><div class="text-[10px] text-slate-400">Turun &ge; 2,0 dB</div></div>
+      <div class="card p-3.5"><div class="eyebrow">Optik Kritis</div><div class="font-display text-lg font-extrabold ${s.criticalOpticsCount ? 'text-rose-600' : 'text-emerald-700'} mt-1">${s.criticalOpticsCount} Port</div><div class="text-[10px] text-slate-400">Rx &le; -26 dBm</div></div>`;
+
+    const optics = rep.opticalDegradation || [];
+    const optCnt = document.getElementById('repSlaOpticCount');
+    if (optCnt) optCnt.textContent = `${optics.length} port SFP memerlukan perhatian (${s.criticalOpticsCount} kritis · ${s.degradingOpticsCount} tren turun).`;
+    optEl.innerHTML = optics.length ? `
+      <table>
+        <thead><tr><th>Switch / DC</th><th>Port</th><th>Deskripsi</th><th>Baseline Rx</th><th>Rx Terbaru</th><th>Perubahan</th><th>Severity</th><th>Analisis</th></tr></thead>
+        <tbody>
+          ${optics.map(o => `
+            <tr>
+              <td><b>${escapeHtml(o.hostname)}</b><div class="text-[10px] text-slate-400">${escapeHtml(o.dcCode)} · ${escapeHtml(o.geoZoneLabel || '')}</div></td>
+              <td class="font-mono text-[11px] font-bold">${escapeHtml(o.portName)}</td>
+              <td class="text-[11px] max-w-[200px] truncate">${escapeHtml(o.description)}</td>
+              <td class="font-mono text-[11px]">${o.baselineRxDbm !== null ? (o.baselineRxDbm + ' dBm') : '—'}</td>
+              <td class="font-mono text-[11px] font-bold ${o.latestRxDbm <= -26 ? 'text-rose-600' : 'text-amber-700'}">${o.latestRxDbm} dBm</td>
+              <td class="font-mono text-[11px] font-bold ${o.deltaDb <= -2 ? 'text-rose-600' : 'text-slate-600'}">${o.deltaDb > 0 ? '+' : ''}${o.deltaDb} dB</td>
+              <td><span class="badge ${o.severity === 'CRITICAL' ? 'badge-red' : (o.severity === 'DEGRADING' ? 'badge-orange' : 'badge-yellow')}">${escapeHtml(o.severity)}</span></td>
+              <td class="text-[11px] text-slate-600">${escapeHtml(o.reason)}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>` : '<div class="empty-state !py-8 text-xs text-emerald-700">Seluruh port optik SFP yang terpantau dalam kondisi stabil (tidak ada degradasi &ge; 2 dB maupun level kritis).</div>';
+
+    const sws = rep.switches || [];
+    const swCnt = document.getElementById('repSlaSwitchCount');
+    if (swCnt) swCnt.textContent = `${sws.length} switch (${rep.source === 'mysql_history' ? 'Sumber: MySQL Time-Series' : 'Sumber: Ring Telemetri'})`;
+    swEl.innerHTML = sws.length ? `
+      <table>
+        <thead><tr><th>Switch / Koridor</th><th>Status</th><th>SLA Uptime</th><th>Insiden</th><th>Downtime</th><th>MTTR</th><th>Peak Traffic</th><th>Peak CPU / Suhu</th><th>Optik</th></tr></thead>
+        <tbody>
+          ${sws.map(r => `
+            <tr>
+              <td><b>${escapeHtml(r.hostname)}</b><div class="text-[10px] text-slate-400">${escapeHtml(r.dcCode)} · ${escapeHtml(r.geoZoneLabel || '')}</div></td>
+              <td><span class="badge ${r.snmpState === 'connected' ? 'badge-green' : (r.snmpState === 'disconnected' ? 'badge-red' : 'badge-gray')}">${escapeHtml(r.snmpState)}</span></td>
+              <td class="font-mono font-extrabold ${r.slaPct < 99.5 ? 'text-rose-600' : (r.slaPct < 99.9 ? 'text-amber-600' : 'text-emerald-700')}">${r.slaPct}%</td>
+              <td class="font-mono text-[11px]">${r.outageCount}</td>
+              <td class="font-mono text-[11px]">${r.downtimeMinutes} mnt</td>
+              <td class="font-mono text-[11px]">${r.mttrMinutes} mnt</td>
+              <td class="font-mono text-[10.5px]">↓ ${escapeHtml(formatBpsShort(r.peakInBps))} · ↑ ${escapeHtml(formatBpsShort(r.peakOutBps))}</td>
+              <td class="font-mono text-[10.5px]">${r.peakCpuPct !== null ? r.peakCpuPct + '%' : '—'} / ${r.peakTempC !== null ? r.peakTempC + '°C' : '—'}</td>
+              <td>${r.opticAlerts ? `<span class="badge badge-yellow">${r.opticAlerts} alert</span>` : '<span class="text-[10.5px] text-emerald-700">Normal</span>'}</td>
+            </tr>`).join('')}
+        </tbody>
+      </table>` : '<div class="empty-state !py-8 text-xs">Tidak ada data switch pada filter ini.</div>';
+  } catch (err) {
+    swEl.innerHTML = `<div class="p-4 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function exportSlaMonthlyExcelAction() {
+  const days = parseInt(valueOf('repSlaPeriod') || '30', 10);
+  const corridor = valueOf('repSlaCorridor') || 'ALL';
+  setBtnLoading('btnExportSlaMonthlyXlsx', true, 'Menyusun Excel...');
+  try {
+    const res = await apiCall('apiExportSlaMonthlyExcel', { days, corridor });
+    if (res && res.base64Content) {
+      downloadBase64File(res.base64Content, res.filename || 'WizeHub-SLA-Optik.xlsx', res.mimeType);
+      showToast(`Laporan ${res.filename} berhasil diunduh.`);
+    }
+  } catch (err) {
+    showToast(err.message || 'Gagal mengekspor laporan SLA.', 'error');
+  } finally {
+    setBtnLoading('btnExportSlaMonthlyXlsx', false, 'Export Laporan SLA & Optik (.xlsx)');
+  }
 }
 
 async function loadReportsView() {
@@ -11799,10 +12258,12 @@ async function loadUsersTab() {
               <td class="text-[11px] text-slate-400">${formatDate(u.LAST_LOGIN_AT)}</td>
               <td class="text-right">
                 <button class="btn-ghost" onclick="openUserModal('${escapeHtml(u.USER_ID)}')">Edit</button>
+                ${u.USER_ID !== (state.user && state.user.userId) ? `<button class="btn-ghost !text-rose-600" onclick="revokeUserAllSessionsAction('${escapeHtml(u.USER_ID)}','${escapeHtml(u.EMAIL)}')">Kick Sesi</button>` : ''}
               </td>
             </tr>`).join('')}
         </tbody>
       </table>`;
+    loadActiveSessionsAdmin();
   } catch (err) {
     showToast(err.message, 'error');
   }
@@ -11955,6 +12416,163 @@ async function loadSystemSettings() {
           ${controlHtml}
         </div>`;
     }).join('');
+    loadAlertRoutes();
+  } catch (err) {
+    showToast(err.message, 'error');
+  }
+}
+
+function openDcBulkMuteModal(dcId, dcLabel, swCount) {
+  const idEl = document.getElementById('dcMuteTargetId');
+  const infoEl = document.getElementById('dcMuteTargetInfo');
+  const titleEl = document.getElementById('dcMuteModalTitle');
+  const reasonEl = document.getElementById('dcMuteReason');
+  if (idEl) idEl.value = dcId;
+  if (titleEl) titleEl.textContent = `Mute Alert · ${dcLabel}`;
+  if (infoEl) infoEl.textContent = `Target: ${dcLabel} (${swCount || 0} switch terdaftar). Semua notifikasi SNMP di DC ini akan di-mute selama durasi terpilih.`;
+  if (reasonEl) reasonEl.value = '';
+  openModal('dcBulkMuteModal');
+}
+
+async function submitDcBulkMute(e) {
+  if (e) e.preventDefault();
+  const targetId = valueOf('dcMuteTargetId');
+  const duration = parseInt(valueOf('dcMuteDuration') || '60', 10);
+  const reason = valueOf('dcMuteReason');
+  setBtnLoading('dcMuteSubmitBtn', true, 'Menerapkan...');
+  try {
+    const res = await apiCall('apiBulkToggleDcMaintenance', targetId, duration, reason);
+    closeModal('dcBulkMuteModal');
+    showToast(res.message || 'Maintenance massal diterapkan.');
+    if (typeof loadDcInventory === 'function') loadDcInventory();
+  } catch (err) {
+    showToast(err.message || 'Gagal menerapkan mute DC.', 'error');
+  } finally {
+    setBtnLoading('dcMuteSubmitBtn', false, 'Terapkan ke Semua Switch');
+  }
+}
+
+async function loadAlertRoutes() {
+  const wrap = document.getElementById('alertRoutesTable');
+  if (!wrap) return;
+  try {
+    const res = await apiCall('apiGetAlertRoutes');
+    const items = (res && res.items) || [];
+    state.alertRoutesList = items;
+    if (!items.length) {
+      wrap.innerHTML = '<div class="empty-state !py-8 text-xs">Belum ada rute alert khusus per wilayah/DC. Seluruh alert menggunakan saluran global di atas.</div>';
+      return;
+    }
+    const corridorNames = { JKT: '01 · Jakarta Core', BKS_PNT: '02 · Bekasi & Pantura', BDG: '03 · Bandung Raya', PRI_TIM: '04 · Priangan Timur', OTHER: 'Area Lainnya' };
+    wrap.innerHTML = `
+      <table>
+        <thead><tr><th>Nama Rute</th><th>Target Area / DC</th><th>Severity</th><th>Saluran</th><th>Status</th><th class="text-right">Aksi</th></tr></thead>
+        <tbody>
+          ${items.map(r => {
+            const targetTxt = r.scopeType === 'corridor' ? (corridorNames[r.scopeValue] || r.scopeValue) : (r.scopeType === 'all' ? 'Semua Wilayah' : r.scopeValue);
+            const channels = [];
+            if (r.hasTelegramToken && r.telegramChatId) channels.push(`Telegram (${escapeHtml(r.telegramChatId)})`);
+            if (r.hasWebhook) channels.push(`Webhook (${escapeHtml(r.webhookHint)})`);
+            return `<tr>
+              <td><b>${escapeHtml(r.name)}</b></td>
+              <td><span class="badge badge-blue">${escapeHtml(r.scopeType.toUpperCase())}</span> <span class="text-[11px] font-semibold">${escapeHtml(targetTxt)}</span></td>
+              <td class="text-[11px]">${escapeHtml((r.severities || []).join(', '))}</td>
+              <td class="font-mono text-[10.5px]">${channels.join(' · ') || '—'}</td>
+              <td>${r.enabled ? '<span class="badge badge-green">Aktif</span>' : '<span class="badge badge-gray">Nonaktif</span>'}</td>
+              <td class="text-right whitespace-nowrap">
+                <button type="button" class="btn-ghost" onclick="openAlertRouteModal('${escapeHtml(r.id)}')">Edit</button>
+                <button type="button" class="btn-ghost !text-rose-600" onclick="deleteAlertRouteAction('${escapeHtml(r.id)}')">Hapus</button>
+              </td>
+            </tr>`;
+          }).join('')}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    wrap.innerHTML = `<div class="p-4 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function onAlertRouteScopeTypeChange(presetValue = '') {
+  const typeSel = document.getElementById('arScopeType');
+  const valSel = document.getElementById('arScopeValue');
+  if (!typeSel || !valSel) return;
+  const st = typeSel.value;
+  if (st === 'all') {
+    valSel.innerHTML = '<option value="ALL">Semua Wilayah (Global)</option>';
+    return;
+  }
+  if (st === 'corridor') {
+    valSel.innerHTML = [
+      ['JKT', '01 · Jakarta Core'],
+      ['BKS_PNT', '02 · Bekasi & Pantura'],
+      ['BDG', '03 · Bandung Raya'],
+      ['PRI_TIM', '04 · Priangan Timur'],
+      ['OTHER', '05 · Area Lainnya']
+    ].map(([k, lbl]) => `<option value="${k}">${lbl}</option>`).join('');
+  } else {
+    const inv = state.masterAdminData || (typeof ensureMasterAdminData === 'function' ? await ensureMasterAdminData().catch(() => ({})) : {});
+    const dcs = (inv && inv.dataCenters) || [];
+    valSel.innerHTML = dcs.length
+      ? dcs.map(d => `<option value="${escapeHtml(d.DC_ID)}">${escapeHtml(d.DC_CODE)} — ${escapeHtml(d.DC_NAME)}</option>`).join('')
+      : '<option value="">(Belum ada DC)</option>';
+  }
+  if (presetValue) valSel.value = presetValue;
+}
+
+async function openAlertRouteModal(routeId = '') {
+  const rec = routeId ? (state.alertRoutesList || []).find(x => x.id === routeId) : null;
+  document.getElementById('arModalTitle').textContent = rec ? `Edit Rute Alert (${rec.name})` : 'Tambah Rute Alert per Area / DC';
+  document.getElementById('arId').value = rec ? rec.id : '';
+  document.getElementById('arName').value = rec ? rec.name : '';
+  document.getElementById('arScopeType').value = rec ? rec.scopeType : 'corridor';
+  await onAlertRouteScopeTypeChange(rec ? rec.scopeValue : '');
+  document.getElementById('arTgToken').value = '';
+  document.getElementById('arTgChat').value = rec ? (rec.telegramChatId || '') : '';
+  document.getElementById('arWebhook').value = '';
+  const sevs = (rec && rec.severities) || ['High', 'Warning'];
+  document.getElementById('arSevHigh').checked = sevs.includes('High');
+  document.getElementById('arSevWarn').checked = sevs.includes('Warning');
+  document.getElementById('arSevInfo').checked = sevs.includes('Info');
+  document.getElementById('arEnabled').checked = rec ? !!rec.enabled : true;
+  openModal('alertRouteModal');
+}
+
+async function submitAlertRoute(e) {
+  if (e) e.preventDefault();
+  const severities = [];
+  if (document.getElementById('arSevHigh')?.checked) severities.push('High');
+  if (document.getElementById('arSevWarn')?.checked) severities.push('Warning');
+  if (document.getElementById('arSevInfo')?.checked) severities.push('Info');
+  const payload = {
+    id: valueOf('arId'),
+    name: valueOf('arName'),
+    scopeType: valueOf('arScopeType'),
+    scopeValue: valueOf('arScopeValue'),
+    telegramToken: valueOf('arTgToken'),
+    telegramChatId: valueOf('arTgChat'),
+    webhookUrl: valueOf('arWebhook'),
+    severities: severities.length ? severities : ['High'],
+    enabled: !!document.getElementById('arEnabled')?.checked
+  };
+  setBtnLoading('arSubmitBtn', true, 'Menyimpan...');
+  try {
+    const res = await apiCall('apiSaveAlertRoute', payload);
+    closeModal('alertRouteModal');
+    showToast(res.message || 'Rute alert disimpan.');
+    loadAlertRoutes();
+  } catch (err) {
+    showToast(err.message || 'Gagal menyimpan rute alert.', 'error');
+  } finally {
+    setBtnLoading('arSubmitBtn', false, 'Simpan Rute Alert');
+  }
+}
+
+async function deleteAlertRouteAction(routeId) {
+  if (!confirm('Hapus rute alert wilayah ini?')) return;
+  try {
+    const res = await apiCall('apiDeleteAlertRoute', routeId);
+    showToast(res.message || 'Rute alert dihapus.');
+    loadAlertRoutes();
   } catch (err) {
     showToast(err.message, 'error');
   }

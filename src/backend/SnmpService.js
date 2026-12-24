@@ -76,6 +76,187 @@ function apiToggleSwitchMaintenance(sessionToken, switchId, durationMinutes, rea
   });
 }
 
+function apiBulkToggleDcMaintenance(sessionToken, targetKey, durationMinutes, reason) {
+  var auth = requireAuth_(sessionToken, "master:manage");
+  var key = clean_(targetKey);
+  if (!key) throw new Error("Data Center atau Koridor target wajib dipilih.");
+  var mins = parseInt(durationMinutes, 10);
+  if (isNaN(mins) || mins < 0) mins = 60;
+  if (mins > 1440) mins = 1440;
+
+  var maps = buildMasterMaps_();
+  var allSwitches = readObjects_(DB.SWITCH) || [];
+  var isCorridor = /^CORRIDOR:/i.test(key);
+  var corridorCode = isCorridor ? key.replace(/^CORRIDOR:/i, "").toUpperCase() : "";
+  var dcObj = !isCorridor ? maps.dcMap[key] : null;
+  if (!isCorridor && !dcObj) throw new Error("Data Center tidak ditemukan.");
+
+  var targetSwitches = allSwitches.filter(function(sw) {
+    var rk = maps.rackMap[clean_(sw.RACK_ID)];
+    var dc = rk ? maps.dcMap[clean_(rk.DC_ID)] : null;
+    if (!isCorridor) return dc && clean_(dc.DC_ID) === key;
+    var geo = typeof classifyTopologyGeoCorridor_ === "function" ? classifyTopologyGeoCorridor_(dc, sw) : { zoneKey: "OTHER" };
+    return geo.zoneKey === corridorCode;
+  });
+  if (!targetSwitches.length) throw new Error("Tidak ada switch pada Data Center / Koridor tersebut.");
+
+  var targetLabel = isCorridor ? ("Koridor " + corridorCode) : (clean_(dcObj.DC_CODE) || clean_(dcObj.DC_NAME));
+  return withLock_(function() {
+    var mMap = readSwitchMaintenanceMap_();
+    var nowMs = Date.now();
+    var untilIso = mins > 0 ? new Date(nowMs + mins * 60 * 1000).toISOString() : "";
+    var cleanReason = clean_(reason) || ("Maintenance massal " + targetLabel);
+
+    targetSwitches.forEach(function(sw) {
+      var sid = clean_(sw.SWITCH_ID);
+      if (mins === 0) {
+        delete mMap[sid];
+      } else {
+        mMap[sid] = {
+          untilIso: untilIso,
+          reason: cleanReason,
+          setBy: auth.actor,
+          setAt: new Date(nowMs).toISOString()
+        };
+      }
+    });
+    upsertSetting_(SNMP_MAINTENANCE_SETTING_KEY, JSON.stringify(mMap), auth.actor);
+    logAction_(auth.actor, "UPDATE", "MASTER_DC", key,
+      mins === 0
+        ? ("Menonaktifkan Maintenance Mode massal untuk " + targetSwitches.length + " switch di " + targetLabel + ".")
+        : ("Mengaktifkan Maintenance Mode massal " + mins + " menit untuk " + targetSwitches.length + " switch di " + targetLabel + " (" + cleanReason + ")."));
+    return {
+      success: true,
+      active: mins > 0,
+      targetKey: key,
+      targetLabel: targetLabel,
+      affectedSwitches: targetSwitches.length,
+      untilIso: untilIso,
+      message: mins === 0
+        ? ("Mute alert untuk " + targetSwitches.length + " switch di " + targetLabel + " dinonaktifkan.")
+        : ("Mute alert " + mins + " menit aktif untuk " + targetSwitches.length + " switch di " + targetLabel + ".")
+    };
+  });
+}
+
+var SNMP_ALERT_ROUTES_SETTING_KEY = "SNMP_ALERT_ROUTES_JSON";
+
+function readAlertRoutesRaw_(settingsMap) {
+  var map = settingsMap || getSettingsMap_();
+  var arr = parseJsonSafe_(map[SNMP_ALERT_ROUTES_SETTING_KEY] || "[]", []);
+  return Array.isArray(arr) ? arr : [];
+}
+
+function sanitizeAlertRouteForClient_(r) {
+  var hook = clean_(r && r.webhookUrl);
+  var hookHint = "";
+  if (hook) {
+    var m = hook.match(/^(https?:\/\/[^\/]+)/i);
+    hookHint = m ? (m[1] + "/•••") : "Configured";
+  }
+  return {
+    id: clean_(r && r.id),
+    name: clean_(r && r.name),
+    scopeType: clean_(r && r.scopeType) || "corridor",
+    scopeValue: clean_(r && r.scopeValue),
+    severities: Array.isArray(r && r.severities) ? r.severities : ["High", "Warning"],
+    hasTelegramToken: clean_(r && r.telegramToken) !== "",
+    telegramChatId: clean_(r && r.telegramChatId),
+    hasWebhook: hook !== "",
+    webhookHint: hookHint,
+    enabled: r && r.enabled !== undefined ? !!r.enabled : true,
+    updatedBy: clean_(r && r.updatedBy),
+    updatedAt: clean_(r && r.updatedAt)
+  };
+}
+
+function resolveMatchingAlertRoutes_(sw, severity, settingsMap) {
+  var routes = readAlertRoutesRaw_(settingsMap).filter(function(r) { return r && r.enabled !== false; });
+  if (!routes.length) return [];
+  var sevStr = clean_(severity) || "High";
+  var maps = sw ? buildMasterMaps_() : null;
+  var rk = (sw && maps) ? maps.rackMap[clean_(sw.RACK_ID)] : null;
+  var dc = (rk && maps) ? maps.dcMap[clean_(rk.DC_ID)] : null;
+  var dcId = dc ? clean_(dc.DC_ID) : "";
+  var geo = (typeof classifyTopologyGeoCorridor_ === "function" && (dc || sw))
+    ? classifyTopologyGeoCorridor_(dc, sw)
+    : { zoneKey: "OTHER", zoneLabel: "" };
+
+  return routes.filter(function(r) {
+    var sevs = Array.isArray(r.severities) && r.severities.length ? r.severities : ["High", "Warning"];
+    if (sevs.indexOf(sevStr) === -1 && !(sevStr === "Critical" && sevs.indexOf("High") !== -1)) return false;
+    var st = clean_(r.scopeType).toLowerCase();
+    var sv = clean_(r.scopeValue);
+    if (st === "all" || !sv) return true;
+    if (st === "dc") return dcId && sv === dcId;
+    if (st === "corridor") return geo.zoneKey && sv.toUpperCase() === geo.zoneKey.toUpperCase();
+    return false;
+  });
+}
+
+function apiGetAlertRoutes(sessionToken) {
+  requireAuth_(sessionToken, "settings:manage");
+  var list = readAlertRoutesRaw_().map(sanitizeAlertRouteForClient_);
+  return { success: true, items: list };
+}
+
+function apiSaveAlertRoute(sessionToken, payload) {
+  var auth = requireAuth_(sessionToken, "settings:manage");
+  payload = payload && typeof payload === "object" ? payload : {};
+  var name = clean_(payload.name);
+  if (!name) throw new Error("Nama rute alert wajib diisi.");
+  var scopeType = clean_(payload.scopeType).toLowerCase();
+  if (["corridor", "dc", "all"].indexOf(scopeType) === -1) scopeType = "corridor";
+  var scopeValue = scopeType === "all" ? "ALL" : clean_(payload.scopeValue);
+  if (scopeType !== "all" && !scopeValue) throw new Error("Wilayah atau Data Center target wajib dipilih.");
+
+  return withLock_(function() {
+    var list = readAlertRoutesRaw_();
+    var id = clean_(payload.id) || ("ALR-" + Date.now().toString(36).toUpperCase());
+    var existingIdx = list.findIndex(function(x) { return x && clean_(x.id) === id; });
+    var prev = existingIdx >= 0 ? list[existingIdx] : {};
+    var tgToken = clean_(payload.telegramToken) || clean_(prev.telegramToken);
+    var tgChat = clean_(payload.telegramChatId);
+    var hookUrl = clean_(payload.webhookUrl) || (isTrue_(payload.clearWebhook) ? "" : clean_(prev.webhookUrl));
+    if (!hookUrl && !(tgToken && tgChat)) {
+      throw new Error("Isi minimal Telegram Bot Token + Chat ID atau Webhook URL untuk rute alert ini.");
+    }
+    var sevs = Array.isArray(payload.severities) && payload.severities.length ? payload.severities.map(clean_).filter(Boolean) : ["High", "Warning"];
+    var rec = {
+      id: id,
+      name: name,
+      scopeType: scopeType,
+      scopeValue: scopeValue,
+      severities: sevs,
+      telegramToken: tgToken,
+      telegramChatId: tgChat,
+      webhookUrl: hookUrl,
+      enabled: payload.enabled !== undefined ? !!payload.enabled : true,
+      updatedBy: auth.actor,
+      updatedAt: new Date().toISOString()
+    };
+    if (existingIdx >= 0) list[existingIdx] = rec;
+    else list.push(rec);
+    upsertSetting_(SNMP_ALERT_ROUTES_SETTING_KEY, JSON.stringify(list), auth.actor);
+    logAction_(auth.actor, existingIdx >= 0 ? "UPDATE" : "CREATE", "PENGATURAN", id, "Menyimpan rute alert NOC " + name + " (" + scopeType + ":" + scopeValue + ").");
+    return { success: true, item: sanitizeAlertRouteForClient_(rec), message: "Rute alert NOC berhasil disimpan." };
+  });
+}
+
+function apiDeleteAlertRoute(sessionToken, routeId) {
+  var auth = requireAuth_(sessionToken, "settings:manage");
+  var id = clean_(routeId);
+  if (!id) throw new Error("ID rute alert wajib diisi.");
+  return withLock_(function() {
+    var list = readAlertRoutesRaw_();
+    var next = list.filter(function(x) { return x && clean_(x.id) !== id; });
+    if (next.length === list.length) throw new Error("Rute alert tidak ditemukan.");
+    upsertSetting_(SNMP_ALERT_ROUTES_SETTING_KEY, JSON.stringify(next), auth.actor);
+    logAction_(auth.actor, "DELETE", "PENGATURAN", id, "Menghapus rute alert NOC " + id + ".");
+    return { success: true, deletedId: id, message: "Rute alert NOC berhasil dihapus." };
+  });
+}
+
 function checkAndRecordSnmpFlapCooldown_(switchId, portId, trapType, cooldownSeconds) {
   var cd = parseInt(cooldownSeconds, 10);
   if (isNaN(cd) || cd <= 0) return { suppressed: false, count: 1 };
@@ -418,8 +599,9 @@ function dispatchOutboundSnmpAlertIfConfigured_(title, message, severity, opts) 
   var tgToken = clean_(settings.SNMP_ALERT_TELEGRAM_TOKEN);
   var tgChat = clean_(settings.SNMP_ALERT_TELEGRAM_CHAT_ID);
   var hookUrl = clean_(settings.SNMP_ALERT_WEBHOOK_URL);
-  if (!hookUrl && !(tgToken && tgChat)) {
-    return { attempted: false, sentChannels: [], errors: [], skippedReason: "Telegram Token/Chat ID dan Webhook URL belum dikonfigurasi." };
+  var matchedRoutes = (!opts.skipRoutes && opts.sw) ? resolveMatchingAlertRoutes_(opts.sw, severity, settings) : [];
+  if (!hookUrl && !(tgToken && tgChat) && !matchedRoutes.length) {
+    return { attempted: false, sentChannels: [], errors: [], skippedReason: "Telegram Token/Chat ID, Webhook URL, dan Rute Alert Wilayah belum dikonfigurasi." };
   }
 
   var sentChannels = [];
@@ -469,7 +651,29 @@ function dispatchOutboundSnmpAlertIfConfigured_(title, message, severity, opts) 
       timestamp: new Date().toISOString()
     });
   }
-  return { attempted: true, sentChannels: sentChannels, errors: errors };
+  matchedRoutes.forEach(function(rt) {
+    var rTag = clean_(rt.name) || clean_(rt.scopeValue);
+    var rText = "[" + rTag + "] " + textBody;
+    if (clean_(rt.telegramToken) && clean_(rt.telegramChatId)) {
+      postJson("Route Telegram (" + rTag + ")", "https://api.telegram.org/bot" + clean_(rt.telegramToken) + "/sendMessage", {
+        chat_id: clean_(rt.telegramChatId),
+        text: rText
+      });
+    }
+    if (clean_(rt.webhookUrl)) {
+      postJson("Route Webhook (" + rTag + ")", clean_(rt.webhookUrl), {
+        event: opts.eventType || "wizehub_snmp_alert",
+        route: rTag,
+        scope: rt.scopeType + ":" + rt.scopeValue,
+        severity: severity || "High",
+        title: title,
+        message: message,
+        text: rText,
+        timestamp: new Date().toISOString()
+      });
+    }
+  });
+  return { attempted: true, sentChannels: sentChannels, errors: errors, matchedRoutes: matchedRoutes.map(function(r) { return r.id; }) };
 }
 
 function apiTestOutboundAlert(sessionToken) {
@@ -560,7 +764,7 @@ function buildSnmpNotificationsIfNeeded_(trapRec, sw, port, authActor, overrideT
       trimNotificationsRetention_(false);
     }
   }
-  dispatchOutboundSnmpAlertIfConfigured_(title, msg, trapRec.SEVERITY);
+  dispatchOutboundSnmpAlertIfConfigured_(title, msg, trapRec.SEVERITY, { sw: sw });
 }
 
 function recordSnmpEventAndNotify_(spec) {

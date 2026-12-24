@@ -126,6 +126,9 @@
           <button type="button" id="topoModeBtn-general" class="tab-pill active !py-1 !px-3 !text-[11px]" onclick="setTopologyViewMode('general')">Topologi Jaringan</button>
           <button type="button" id="topoModeBtn-mstp" class="tab-pill !py-1 !px-3 !text-[11px]" onclick="setTopologyViewMode('mstp')">MSTP &amp; Trace VLAN</button>
         </div>
+        <button type="button" class="btn-primary !py-1.5 !text-[11px] permission-conn-manage" onclick="openTopoManualLinkModal()">
+          <span class="ui-ico ui-ico-xs" data-ui-icon="plus"></span><span>Tautkan Link Backbone</span>
+        </button>
         <button type="button" class="btn-secondary !py-1.5 !text-[11px]" onclick="openSnmpAuditCenter()">
           <span class="ui-ico ui-ico-xs" data-ui-icon="activity"></span><span>Log SNMP</span>
         </button>

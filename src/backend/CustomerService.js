@@ -760,6 +760,60 @@ function apiPermanentDeleteCustomer(sessionToken, customerId, confirmationText, 
   });
 }
 
+function apiBulkUpdateCustomers(sessionToken, customerIds, updates) {
+  var auth = requireAuth_(sessionToken, "customer:edit");
+  var ids = Array.isArray(customerIds) ? customerIds.map(clean_).filter(Boolean) : [];
+  if (!ids.length) throw new Error("Pilih minimal satu pelanggan untuk diubah.");
+  if (ids.length > 200) throw new Error("Maksimal 200 pelanggan per eksekusi perubahan massal.");
+  updates = updates && typeof updates === "object" ? updates : {};
+
+  var newStatus = clean_(updates.customerStatus);
+  var newStaff = updates.assignedStaff !== undefined ? clean_(updates.assignedStaff) : null;
+  var validStatuses = ["Active", "Prospect", "Draft", "Suspended", "Inactive"];
+  if (newStatus && validStatuses.indexOf(newStatus) === -1) {
+    throw new Error("Status layanan tidak valid: " + newStatus);
+  }
+  if (!newStatus && newStaff === null) {
+    throw new Error("Pilih minimal satu perubahan (Status Layanan atau Assigned Staff).");
+  }
+
+  return withLock_(function() {
+    var idSet = {};
+    ids.forEach(function(id) { idSet[id] = true; });
+    var all = readObjects_(DB.CUSTOMERS, true);
+    var now = new Date();
+    var toWrite = [];
+    var skipped = 0;
+
+    all.forEach(function(c) {
+      var cid = clean_(c.CUSTOMER_ID);
+      if (!idSet[cid] || isTrue_(c.IS_DELETED)) return;
+      if (!canUserAccessCustomer_(auth, c)) { skipped++; return; }
+      if (newStatus) c.CUSTOMER_STATUS = newStatus;
+      if (newStaff !== null) c.ASSIGNED_STAFF = newStaff;
+      c.UPDATED_AT = now;
+      c.UPDATED_BY = auth.actor;
+      toWrite.push(c);
+    });
+
+    if (toWrite.length > 0) {
+      writeObjectsBatch_(DB.CUSTOMERS, toWrite);
+      invalidateSheetCache_(DB.CUSTOMERS);
+    }
+    var summaryParts = [];
+    if (newStatus) summaryParts.push("Status=" + newStatus);
+    if (newStaff !== null) summaryParts.push("Staff=" + (newStaff || "(kosong)"));
+    logAction_(auth.actor, "UPDATE", "CUSTOMER", "BULK_" + toWrite.length,
+      "Perubahan massal " + toWrite.length + " pelanggan (" + summaryParts.join(", ") + ").");
+    return {
+      success: true,
+      updatedCount: toWrite.length,
+      skippedCount: skipped,
+      message: toWrite.length + " pelanggan berhasil diperbarui secara massal (" + summaryParts.join(", ") + ")."
+    };
+  });
+}
+
 function apiSaveInteraction(sessionToken, payload) {
   var auth = requireAuth_(sessionToken, "interaction:manage");
   payload = payload || {};

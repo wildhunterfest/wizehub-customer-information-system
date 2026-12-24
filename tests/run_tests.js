@@ -1393,8 +1393,8 @@ function runTests() {
 
   // Ensure every Export Excel button uses minimalist vector icon instead of emoji and preserves SVG on loading
   assert.ok(!allHtml.includes('📊'), 'Export Excel buttons must use minimalist vector SVG instead of emoji');
-  const exportExcelBtnCount = (allHtml.match(/onclick="(exportCompleteExcel|exportIpamExcelAction)\(/g) || []).length;
-  assert.strictEqual(exportExcelBtnCount, 6, 'Expected 6 Export Excel buttons across Dashboard/Customers/Bundling/Reports/IPAM');
+  const exportExcelBtnCount = (allHtml.match(/onclick="(exportCompleteExcel|exportIpamExcelAction|exportSlaMonthlyExcelAction)\(/g) || []).length;
+  assert.strictEqual(exportExcelBtnCount, 7, 'Expected 7 Export Excel buttons across Dashboard/Customers/Bundling/Reports/SLA/IPAM');
   assert.strictEqual((allHtml.match(/class="icon-excel\b/g) || []).length, exportExcelBtnCount, 'Every Export Excel button must render .icon-excel');
   assert.ok(
     scriptsHtml.includes('function applyVectorIcons()') &&
@@ -6170,6 +6170,131 @@ function runTests() {
   assert.strictEqual(sanitizedMstp.regionName, '', 'Bare numeric region artifact ("3") must be sanitized out');
   assert.strictEqual(sanitizedMstp.revision, 0, 'Bogus revision 65535 must be sanitized to 0');
   assert.strictEqual(sanitizedMstp.instances['17'], undefined, 'Empty unconfigured MSTI 17 with 0 VLANs & 0 ports must be filtered out');
+
+  // =========================================================================
+  // 39. Session Pro, Inter-DC Auto-POP/Manual Links, Monthly SLA & Regional Alert/Bulk Ops
+  // =========================================================================
+  console.log('Stage 39: Session Pro (IP/Device/Remember/Revoke), Inter-DC Manual Links, Monthly SLA .xlsx, Alert Routes & Bulk Ops...');
+  // 39a. Session Management Pro (Remember Me 7d, IP/UA, Active Sessions sanitized, Force Logout, Auto-Revoke on password/role change)
+  const s39Box = createGasSandbox();
+  const s39Boot = bootstrapSuperAdminForTest(s39Box);
+  const s39AdminTok = s39Boot.sessionToken;
+  s39Box.apiSaveUser(s39AdminTok, {
+    name: 'Operator NOC 39', email: 'noc39@company.local', password: 'NocPass39!@#', role: 'Admin', status: 'Active'
+  });
+  const s39Dev1 = s39Box.apiLogin('noc39@company.local', 'NocPass39!@#', {
+    rememberMe: true, clientIp: '103.50.10.22', userAgent: 'Mozilla/5.0 (Windows NT 10.0) Chrome/126.0.0.0 Safari/537.36'
+  });
+  assert.strictEqual(s39Dev1.sessionMeta.rememberMe, true);
+  assert.strictEqual(s39Dev1.sessionMeta.ttlSeconds, 7 * 24 * 3600);
+  assert.strictEqual(s39Dev1.sessionMeta.ip, '103.50.10.22');
+  assert.strictEqual(s39Dev1.sessionMeta.deviceLabel, 'Chrome · Windows');
+
+  const s39Dev2 = s39Box.apiLogin('noc39@company.local', 'NocPass39!@#', {
+    rememberMe: false, clientIp: '103.50.10.99', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X) Safari/605.1.15'
+  });
+  const activeAll39 = s39Box.apiGetActiveSessions(s39AdminTok, {});
+  assert.ok(activeAll39.isAdminView && activeAll39.sessions.length >= 3, 'Super Admin must see all active sessions');
+  assert.ok(activeAll39.sessions.every(s => !s.token), 'Active sessions payload must NEVER expose raw session tokens');
+  const dev2Row = activeAll39.sessions.find(s => s.sessionId === s39Dev2.sessionMeta.sessionId);
+  assert.ok(dev2Row && dev2Row.ip === '103.50.10.99' && dev2Row.deviceLabel === 'Safari · macOS');
+
+  // Force logout device 2 -> device 2 rejected, device 1 still works
+  s39Box.apiRevokeSession(s39AdminTok, s39Dev2.sessionMeta.sessionId);
+  assert.strictEqual(s39Box.apiGetAuthState(s39Dev2.sessionToken).authenticated, false, 'Revoked session must fail authentication immediately');
+  assert.strictEqual(s39Box.apiGetAuthState(s39Dev1.sessionToken).authenticated, true);
+
+  // Device 3 login -> User changes own password on Dev1 -> Dev3 auto-revoked, Dev1 stays valid!
+  const s39Dev3 = s39Box.apiLogin('noc39@company.local', 'NocPass39!@#', { clientIp: '10.1.1.3', userAgent: 'Firefox/128.0 Linux' });
+  const cpRes39 = s39Box.apiChangePassword(s39Dev1.sessionToken, { currentPassword: 'NocPass39!@#', newPassword: 'NewNocPass39!@#', confirmPassword: 'NewNocPass39!@#' });
+  assert.strictEqual(cpRes39.revokedOtherSessions, 1, 'Changing password must auto-revoke other device sessions');
+  assert.strictEqual(s39Box.apiGetAuthState(s39Dev3.sessionToken).authenticated, false);
+  assert.strictEqual(s39Box.apiGetAuthState(s39Dev1.sessionToken).authenticated, true);
+
+  // Super Admin changes target user's role -> Dev1 auto-revoked!
+  const noc39Uid = s39Dev1.user.userId;
+  const roleChg39 = s39Box.apiSaveUser(s39AdminTok, { userId: noc39Uid, name: 'Operator NOC 39', email: 'noc39@company.local', role: 'Staff', status: 'Active' });
+  assert.ok(roleChg39.revokedSessions >= 1, 'Role change must revoke existing sessions of target user');
+  assert.strictEqual(s39Box.apiGetAuthState(s39Dev1.sessionToken).authenticated, false);
+
+  // Extend own session works
+  const ext39 = s39Box.apiExtendSession(s39AdminTok);
+  assert.strictEqual(ext39.success, true);
+  assert.ok(ext39.sessionMeta && ext39.sessionMeta.expiresAt);
+
+  // 39b. Inter-DC Auto-POP Link Inference + Manual Backbone Link CRUD
+  const dcIdc39 = s39Box.apiSaveDataCenter(s39AdminTok, { dcCode: 'IDC', dcName: 'IDC Duren Tiga', location: 'Jakarta Selatan', status: 'Active' });
+  const dcTsm39 = s39Box.apiSaveDataCenter(s39AdminTok, { dcCode: 'POP-TASIK', dcName: 'POP Tasikmalaya', location: 'Tasikmalaya', status: 'Active' });
+  const rkIdc39 = s39Box.apiSaveRack(s39AdminTok, { dcId: dcIdc39.dcId, rackName: 'R1-IDC', status: 'Active' });
+  const rkTsm39 = s39Box.apiSaveRack(s39AdminTok, { dcId: dcTsm39.dcId, rackName: 'R1-TSM', status: 'Active' });
+  const swIdc39 = s39Box.apiSaveSwitch(s39AdminTok, { dcId: dcIdc39.dcId, rackId: rkIdc39.rackId, hostname: 'SW-HW-FO-IDC', vendor: 'Huawei', model: 'CE6881', status: 'Active' });
+  const swTsm39 = s39Box.apiSaveSwitch(s39AdminTok, { dcId: dcTsm39.dcId, rackId: rkTsm39.rackId, hostname: 'SW HUAWEI TASIK', vendor: 'Huawei', model: 'CE6881', status: 'Active' });
+  const pIdcToTsm = s39Box.apiSavePort(s39AdminTok, {
+    switchId: swIdc39.switchId, portName: '100GE1/0/1', portType: '100G QSFP28', portRole: 'Uplink',
+    uplinkTarget: 'BACKBONE-TO-TASIK-METRO', operationalStatus: 'Up'
+  });
+  const topoAutoPop = s39Box.apiGetNetworkTopology(s39AdminTok, {});
+  assert.ok(topoAutoPop.links.some(l => l.isInterDc && l.discoverySource === 'pop_inferred' &&
+    ((l.sourceId === swIdc39.switchId && l.targetId === swTsm39.switchId) || (l.sourceId === swTsm39.switchId && l.targetId === swIdc39.switchId))),
+    'Uplink port with BACKBONE-TO-TASIK description must auto-link to POP Tasikmalaya switch');
+
+  const mlSave = s39Box.apiSaveTopologyManualLink(s39AdminTok, {
+    sourceSwitchId: swIdc39.switchId, sourcePortId: pIdcToTsm.portId, targetSwitchId: swTsm39.switchId,
+    capacityMbps: 20000, linkType: 'Metro / DWDM', carrierNotes: 'Fiberstar Metro JKT-TSM'
+  });
+  assert.strictEqual(mlSave.success, true);
+  const topoWithManual = s39Box.apiGetNetworkTopology(s39AdminTok, {});
+  assert.ok(topoWithManual.links.some(l => l.isManual && l.manualLinkId === mlSave.item.id && l.capacityLabel === '20 Gbps'));
+  s39Box.apiDeleteTopologyManualLink(s39AdminTok, mlSave.item.id);
+  const topoAfterDelManual = s39Box.apiGetNetworkTopology(s39AdminTok, {});
+  assert.ok(!topoAfterDelManual.links.some(l => l.manualLinkId === mlSave.item.id));
+
+  // 39c. Monthly SLA & Optical Degradation Report + 3-sheet Excel .xlsx Export
+  const slaRep = vlanBox.apiGetSlaMonthlyReport(vlanTok, { days: 30, corridor: 'ALL' });
+  assert.strictEqual(slaRep.success, true);
+  assert.ok(slaRep.summary && slaRep.switches.length >= 1);
+  const slaXlsx = vlanBox.apiExportSlaMonthlyExcel(vlanTok, { days: 30 });
+  assert.strictEqual(slaXlsx.success, true);
+  assert.strictEqual(slaXlsx.sheetCount, 3);
+  const slaFiles = unzipAndVerifyXlsx(slaXlsx.base64Content);
+  assert.ok(slaFiles['xl/workbook.xml'].includes('Ringkasan SLA Switch') && slaFiles['xl/workbook.xml'].includes('Degradasi Optik SFP'));
+
+  // 39d. Regional Alert Routing, Bulk DC Maintenance Mute & Bulk Customer Update
+  const routeSave = s39Box.apiSaveAlertRoute(s39AdminTok, {
+    name: 'Grup NOC Priangan Timur', scopeType: 'corridor', scopeValue: 'PRI_TIM',
+    telegramToken: 'secret-tg-token-39', telegramChatId: '-10099887766',
+    webhookUrl: 'https://hooks.example.test/priangan-secret', severities: ['High', 'Warning'], enabled: true
+  });
+  assert.strictEqual(routeSave.success, true);
+  assert.strictEqual(routeSave.item.hasTelegramToken, true);
+  assert.strictEqual(routeSave.item.telegramToken, undefined, 'Sanitized alert route must NEVER expose raw Telegram token');
+  const sysSettings39 = s39Box.apiGetSystemSettings(s39AdminTok);
+  assert.ok(!sysSettings39.some(s => s.SETTING_KEY === 'SNMP_ALERT_ROUTES_JSON' || s.SETTING_KEY === 'TOPOLOGY_MANUAL_LINKS_JSON'), 'Internal JSON setting keys must stay hidden from generic settings list');
+  const swTsmRow = s39Box.findById_(s39Box.DB.SWITCH, 'SWITCH_ID', swTsm39.switchId);
+  const swIdcRow = s39Box.findById_(s39Box.DB.SWITCH, 'SWITCH_ID', swIdc39.switchId);
+  const matchedTsm = s39Box.resolveMatchingAlertRoutes_(swTsmRow, 'High');
+  const matchedIdc = s39Box.resolveMatchingAlertRoutes_(swIdcRow, 'High');
+  assert.strictEqual(matchedTsm.length, 1, 'Priangan Timur switch must match PRI_TIM alert route');
+  assert.strictEqual(matchedIdc.length, 0, 'Jakarta switch must NOT match PRI_TIM alert route');
+  s39Box.apiDeleteAlertRoute(s39AdminTok, routeSave.item.id);
+
+  const dcMuteOn = s39Box.apiBulkToggleDcMaintenance(s39AdminTok, dcTsm39.dcId, 120, 'Splicing FO Tasik');
+  assert.strictEqual(dcMuteOn.active, true);
+  assert.strictEqual(dcMuteOn.affectedSwitches, 1);
+  assert.ok(s39Box.isSwitchInMaintenance_(swTsm39.switchId), 'Switch inside muted DC must report active maintenance');
+  const dcMuteOff = s39Box.apiBulkToggleDcMaintenance(s39AdminTok, dcTsm39.dcId, 0, '');
+  assert.strictEqual(dcMuteOff.active, false);
+  assert.strictEqual(s39Box.isSwitchInMaintenance_(swTsm39.switchId), null);
+
+  const cBulk1 = s39Box.apiAddCustomer(s39AdminTok, { customerName: 'PT Bulk Alpha', customerType: 'Corporate', status: 'Draft', saveAsDraft: true, phone: '08123456001' });
+  const cBulk2 = s39Box.apiAddCustomer(s39AdminTok, { customerName: 'PT Bulk Beta', customerType: 'Corporate', status: 'Draft', saveAsDraft: true, phone: '08123456002' });
+  assert.strictEqual(cBulk1.success, true, 'Bulk customer 1 creation must succeed');
+  assert.strictEqual(cBulk2.success, true, 'Bulk customer 2 creation must succeed');
+  const bulkUpd = s39Box.apiBulkUpdateCustomers(s39AdminTok, [cBulk1.customerId, cBulk2.customerId], { customerStatus: 'Active', assignedStaff: 'noc39@company.local' });
+  assert.strictEqual(bulkUpd.updatedCount, 2);
+  const cBulk1After = s39Box.findById_(s39Box.DB.CUSTOMERS, 'CUSTOMER_ID', cBulk1.customerId);
+  assert.strictEqual(cBulk1After.CUSTOMER_STATUS, 'Active');
+  assert.strictEqual(cBulk1After.ASSIGNED_STAFF, 'noc39@company.local');
 
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }

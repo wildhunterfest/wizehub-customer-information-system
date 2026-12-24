@@ -8,6 +8,8 @@ var LOGIN_MAX_FAILED_ATTEMPTS = 5;
 var LOGIN_LOCKOUT_SECONDS = 300;
 var MIN_PASSWORD_LENGTH = 8;
 var SESSION_TOUCH_INTERVAL_MS = 10 * 60 * 1000; // Perpanjang TTL sesi maks 1x per 10 menit agar request baca tidak menulis MySQL terus-menerus
+var SESSION_TTL_REMEMBER_SECONDS = 7 * 24 * 3600; // 7 hari untuk opsi "Ingat Saya"
+var SESSION_REGISTRY_CACHE_KEY = "SESSION_REGISTRY_V1"; // Prefix SESSION_ otomatis persisten ke KV_STORE MySQL
 
 function getGoogleActiveEmailSafe_() {
   try {
@@ -51,42 +53,178 @@ function getUserScope_(user) {
   return clean_(overrides && overrides.scope).toLowerCase() === "assigned" ? "assigned" : "all";
 }
 
-function createSessionForUser_(user) {
+function parseSessionDeviceLabel_(userAgent) {
+  var ua = clean_(userAgent);
+  if (!ua) return "Browser Web";
+  var browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/OPR\/|Opera/i.test(ua)) browser = "Opera";
+  else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = "Chrome";
+  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  else if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) browser = "Safari";
+  else if (/curl|Postman|Insomnia|python|node/i.test(ua)) browser = "API Client";
+
+  var os = "";
+  if (/Windows/i.test(ua)) os = "Windows";
+  else if (/Android/i.test(ua)) os = "Android";
+  else if (/iPhone|iPad|iOS/i.test(ua)) os = "iOS";
+  else if (/Macintosh|Mac OS X/i.test(ua)) os = "macOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+  return os ? (browser + " · " + os) : browser;
+}
+
+function readSessionRegistry_() {
+  try {
+    var raw = CacheService.getScriptCache().get(SESSION_REGISTRY_CACHE_KEY);
+    if (!raw) return {};
+    var reg = JSON.parse(raw);
+    if (!reg || typeof reg !== "object") return {};
+    var nowMs = Date.now();
+    var cleaned = {};
+    Object.keys(reg).forEach(function(sid) {
+      var item = reg[sid];
+      if (!item || !item.token || !item.userId) return;
+      var expMs = Date.parse(item.expiresAt || "");
+      if (!isNaN(expMs) && expMs <= nowMs) return;
+      cleaned[sid] = item;
+    });
+    return cleaned;
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeSessionRegistry_(reg) {
+  try {
+    var obj = reg && typeof reg === "object" ? reg : {};
+    var keys = Object.keys(obj);
+    if (keys.length > 400) {
+      keys.sort(function(a, b) {
+        return Number(obj[b].touchedAt || 0) - Number(obj[a].touchedAt || 0);
+      });
+      var trimmed = {};
+      keys.slice(0, 400).forEach(function(k) { trimmed[k] = obj[k]; });
+      obj = trimmed;
+    }
+    CacheService.getScriptCache().put(SESSION_REGISTRY_CACHE_KEY, JSON.stringify(obj), SESSION_TTL_REMEMBER_SECONDS);
+  } catch (e) {}
+}
+
+function createSessionForUser_(user, opts) {
+  opts = opts && typeof opts === "object" ? opts : {};
   var token = Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, "").substring(0, 12);
-  var cache = CacheService.getScriptCache();
-  cache.put("SESSION_" + token, JSON.stringify({
+  var sessionId = "SES-" + token.substring(0, 10).toUpperCase();
+  var rememberMe = isTrue_(opts.rememberMe);
+  var ttlSec = rememberMe ? SESSION_TTL_REMEMBER_SECONDS : (Number(CONFIG.SESSION_TTL_SECONDS) || 21600);
+  var nowMs = Date.now();
+  var issuedAt = new Date(nowMs).toISOString();
+  var expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+  var clientIp = clean_(opts.clientIp || opts.ip).replace(/^::ffff:/, "");
+  var userAgent = clean_(opts.userAgent).slice(0, 220);
+  var deviceLabel = parseSessionDeviceLabel_(userAgent);
+
+  var sessionObj = {
+    sessionId: sessionId,
     userId: clean_(user.USER_ID),
     email: clean_(user.EMAIL).toLowerCase(),
+    name: clean_(user.NAME),
     role: clean_(user.ROLE),
-    issuedAt: new Date().toISOString(),
-    touchedAt: Date.now()
-  }), CONFIG.SESSION_TTL_SECONDS);
+    ip: clientIp,
+    userAgent: userAgent,
+    deviceLabel: deviceLabel,
+    rememberMe: rememberMe,
+    ttlSeconds: ttlSec,
+    issuedAt: issuedAt,
+    touchedAt: nowMs,
+    expiresAt: expiresAt
+  };
+
+  var cache = CacheService.getScriptCache();
+  cache.put("SESSION_" + token, JSON.stringify(sessionObj), ttlSec);
+
+  var reg = readSessionRegistry_();
+  reg[sessionId] = Object.assign({ token: token }, sessionObj);
+  writeSessionRegistry_(reg);
+
   return token;
 }
 
-function getUserBySessionToken_(sessionToken) {
+function revokeUserSessions_(userId, keepSessionId) {
+  var uid = clean_(userId);
+  var keepSid = clean_(keepSessionId);
+  if (!uid) return { revokedCount: 0, revokedSessionIds: [] };
+  var cache = CacheService.getScriptCache();
+  var reg = readSessionRegistry_();
+  var revokedIds = [];
+  Object.keys(reg).forEach(function(sid) {
+    var rec = reg[sid];
+    if (!rec || clean_(rec.userId) !== uid) return;
+    if (keepSid && sid === keepSid) return;
+    try { cache.remove("SESSION_" + rec.token); } catch (_e) {}
+    delete reg[sid];
+    revokedIds.push(sid);
+  });
+  if (revokedIds.length > 0) writeSessionRegistry_(reg);
+  return { revokedCount: revokedIds.length, revokedSessionIds: revokedIds };
+}
+
+function getSessionContextByToken_(sessionToken) {
   var token = clean_(sessionToken);
   if (!token) return null;
   try {
     var raw = CacheService.getScriptCache().get("SESSION_" + token);
     if (!raw) return null;
     var sessionData = JSON.parse(raw);
+    var nowMs = Date.now();
+    var expMs = Date.parse(sessionData.expiresAt || "");
+    if (!isNaN(expMs) && expMs <= nowMs) {
+      CacheService.getScriptCache().remove("SESSION_" + token);
+      if (sessionData.sessionId) {
+        var regExp = readSessionRegistry_();
+        if (regExp[sessionData.sessionId]) {
+          delete regExp[sessionData.sessionId];
+          writeSessionRegistry_(regExp);
+        }
+      }
+      return null;
+    }
     var user = findById_(DB.USERS, "USER_ID", sessionData.userId);
     if (!user || clean_(user.STATUS).toLowerCase() !== "active" ||
         !clean_(user.PASSWORD_HASH) || !clean_(user.PASSWORD_SALT)) {
       CacheService.getScriptCache().remove("SESSION_" + token);
+      if (sessionData.sessionId) {
+        var regDead = readSessionRegistry_();
+        if (regDead[sessionData.sessionId]) {
+          delete regDead[sessionData.sessionId];
+          writeSessionRegistry_(regDead);
+        }
+      }
       return null;
     }
-    var nowMs = Date.now();
+    var ttlSec = Number(sessionData.ttlSeconds) || (sessionData.rememberMe ? SESSION_TTL_REMEMBER_SECONDS : (Number(CONFIG.SESSION_TTL_SECONDS) || 21600));
     var lastTouch = Number(sessionData.touchedAt || 0);
     if (!lastTouch || (nowMs - lastTouch) >= SESSION_TOUCH_INTERVAL_MS) {
       sessionData.touchedAt = nowMs;
-      CacheService.getScriptCache().put("SESSION_" + token, JSON.stringify(sessionData), CONFIG.SESSION_TTL_SECONDS);
+      sessionData.expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+      CacheService.getScriptCache().put("SESSION_" + token, JSON.stringify(sessionData), ttlSec);
+      if (sessionData.sessionId) {
+        var regTouch = readSessionRegistry_();
+        if (regTouch[sessionData.sessionId]) {
+          regTouch[sessionData.sessionId].touchedAt = nowMs;
+          regTouch[sessionData.sessionId].expiresAt = sessionData.expiresAt;
+          writeSessionRegistry_(regTouch);
+        }
+      }
     }
-    return user;
+    return { user: user, session: sessionData };
   } catch (e) {
     return null;
   }
+}
+
+function getUserBySessionToken_(sessionToken) {
+  var ctx = getSessionContextByToken_(sessionToken);
+  return ctx ? ctx.user : null;
 }
 
 function findUserByEmailAnyStatus_(email) {
@@ -170,7 +308,7 @@ function clearLoginFailures_(email) {
   } catch (e) {}
 }
 
-function buildAuthenticatedAuthState_(user, sessionToken, settingsMap, authMethod) {
+function buildAuthenticatedAuthState_(user, sessionToken, settingsMap, authMethod, sessionMeta) {
   var infra = (typeof LOCAL_INFRA_OVERRIDES !== "undefined" && LOCAL_INFRA_OVERRIDES) ? LOCAL_INFRA_OVERRIDES : {};
   var primaryKey = clean_(infra.PRIMARY_CLI_SETTING_KEY) || "CLI_SEED_PRIMARY_IMPORTED";
   var secondaryKey = clean_(infra.SECONDARY_CLI_SETTING_KEY) || "CLI_SEED_SECONDARY_IMPORTED";
@@ -184,11 +322,22 @@ function buildAuthenticatedAuthState_(user, sessionToken, settingsMap, authMetho
     (!isTrue_(settingsMap.RACK_MASTER_SEED_IMPORTED) ||
       (rackSeedVer && clean_(settingsMap.RACK_MASTER_SEED_VERSION) !== rackSeedVer));
 
+  var sMeta = sessionMeta && typeof sessionMeta === "object" ? {
+    sessionId: clean_(sessionMeta.sessionId),
+    issuedAt: clean_(sessionMeta.issuedAt),
+    expiresAt: clean_(sessionMeta.expiresAt),
+    rememberMe: !!sessionMeta.rememberMe,
+    ttlSeconds: Number(sessionMeta.ttlSeconds || CONFIG.SESSION_TTL_SECONDS),
+    ip: clean_(sessionMeta.ip),
+    deviceLabel: clean_(sessionMeta.deviceLabel)
+  } : null;
+
   return {
     success: true,
     authenticated: true,
     authMethod: authMethod || "SESSION",
     sessionToken: clean_(sessionToken),
+    sessionMeta: sMeta,
     needsBootstrap: false,
     user: sanitizeUserProfile_(user, settingsMap),
     operators: listActiveOperatorSummaries_(),
@@ -208,9 +357,9 @@ function buildAuthenticatedAuthState_(user, sessionToken, settingsMap, authMetho
 function apiGetAuthState(sessionToken) {
   ensureDatabaseInitialized_();
   var token = clean_(sessionToken);
-  var user = getUserBySessionToken_(token);
-  if (user) {
-    return buildAuthenticatedAuthState_(user, token, getSettingsMap_(), "SESSION");
+  var ctx = getSessionContextByToken_(token);
+  if (ctx && ctx.user) {
+    return buildAuthenticatedAuthState_(ctx.user, token, getSettingsMap_(), "SESSION", ctx.session);
   }
 
   var users = readObjects_(DB.USERS);
@@ -305,17 +454,22 @@ function apiBootstrapSuperAdmin(payload) {
 
     clearLoginFailures_(email);
     var activeUser = findActiveUserByEmail_(email) || target;
-    var token = createSessionForUser_(activeUser);
+    var token = createSessionForUser_(activeUser, {
+      clientIp: payload.clientIp || "",
+      userAgent: payload.userAgent || ""
+    });
+    var bootCtx = getSessionContextByToken_(token);
     logAction_(email, "BOOTSTRAP", "AUTH", userId, "Aktivasi awal portal login Super Admin (" + email + ").");
 
-    var res = buildAuthenticatedAuthState_(activeUser, token, getSettingsMap_(), "BOOTSTRAP");
+    var res = buildAuthenticatedAuthState_(activeUser, token, getSettingsMap_(), "BOOTSTRAP", bootCtx ? bootCtx.session : null);
     res.message = "Portal login berhasil diaktifkan. Selamat datang, " + name + ".";
     return res;
   });
 }
 
-function apiLogin(email, password) {
+function apiLogin(email, password, loginOpts) {
   ensureDatabaseInitialized_();
+  loginOpts = loginOpts && typeof loginOpts === "object" ? loginOpts : {};
   var cleanEmail = clean_(email).toLowerCase();
   var rawPassword = String(password || "");
 
@@ -359,10 +513,13 @@ function apiLogin(email, password) {
     user.UPDATED_AT = new Date();
     if (user._row) writeObject_(DB.USERS, user._row, user);
 
-    var token = createSessionForUser_(user);
-    logAction_(cleanEmail, "LOGIN", "AUTH", clean_(user.USER_ID), "Login berhasil sebagai " + clean_(user.ROLE) + ".");
+    var token = createSessionForUser_(user, loginOpts);
+    var loginCtx = getSessionContextByToken_(token);
+    var sMeta = loginCtx ? loginCtx.session : null;
+    var envNote = sMeta ? (" · " + sMeta.deviceLabel + (sMeta.ip ? (" · IP " + sMeta.ip) : "") + (sMeta.rememberMe ? " · Ingat Saya 7h" : "")) : "";
+    logAction_(cleanEmail, "LOGIN", "AUTH", clean_(user.USER_ID), "Login berhasil sebagai " + clean_(user.ROLE) + envNote + ".");
 
-    var res = buildAuthenticatedAuthState_(user, token, getSettingsMap_(), "SESSION");
+    var res = buildAuthenticatedAuthState_(user, token, getSettingsMap_(), "SESSION", sMeta);
     res.message = "Login berhasil. Selamat datang, " + (clean_(user.NAME) || cleanEmail) + ".";
     return res;
   });
@@ -370,6 +527,8 @@ function apiLogin(email, password) {
 
 function apiChangePassword(sessionToken, payload) {
   var auth = requireAuth_(sessionToken, "");
+  var curCtx = getSessionContextByToken_(sessionToken);
+  var curSid = curCtx && curCtx.session ? clean_(curCtx.session.sessionId) : "";
   payload = payload || {};
 
   var currentPassword = String(payload.currentPassword || "");
@@ -397,10 +556,15 @@ function apiChangePassword(sessionToken, payload) {
     existing.UPDATED_AT = new Date();
     writeObject_(DB.USERS, existing._row, existing);
 
-    logAction_(auth.actor, "CHANGE_PASSWORD", "USER", clean_(existing.USER_ID), "Pengguna mengubah password akun sendiri.");
+    // Otomatis cabut seluruh sesi perangkat lain milik pengguna ini demi keamanan
+    var rev = revokeUserSessions_(existing.USER_ID, curSid);
+    logAction_(auth.actor, "CHANGE_PASSWORD", "USER", clean_(existing.USER_ID),
+      "Pengguna mengubah password akun sendiri" + (rev.revokedCount > 0 ? (" (" + rev.revokedCount + " sesi perangkat lain dicabut otomatis).") : "."));
     return {
       success: true,
-      message: "Password akun berhasil diperbarui."
+      revokedOtherSessions: rev.revokedCount,
+      revokedSessionIds: rev.revokedSessionIds,
+      message: "Password akun berhasil diperbarui" + (rev.revokedCount > 0 ? (" (" + rev.revokedCount + " sesi perangkat lain otomatis keluar).") : ".")
     };
   });
 }
@@ -413,9 +577,16 @@ function apiLogout(sessionToken) {
   var token = clean_(sessionToken);
   if (token) {
     try {
-      var user = getUserBySessionToken_(token);
-      if (user) {
-        logAction_(clean_(user.EMAIL) || clean_(user.NAME), "LOGOUT", "AUTH", clean_(user.USER_ID), "Logout dari portal WizeHub.");
+      var ctx = getSessionContextByToken_(token);
+      if (ctx && ctx.user) {
+        logAction_(clean_(ctx.user.EMAIL) || clean_(ctx.user.NAME), "LOGOUT", "AUTH", clean_(ctx.user.USER_ID), "Logout dari portal WizeHub.");
+      }
+      if (ctx && ctx.session && ctx.session.sessionId) {
+        var reg = readSessionRegistry_();
+        if (reg[ctx.session.sessionId]) {
+          delete reg[ctx.session.sessionId];
+          writeSessionRegistry_(reg);
+        }
       }
       CacheService.getScriptCache().remove("SESSION_" + token);
     } catch (e) {}
@@ -429,6 +600,150 @@ function apiLogout(sessionToken) {
     user: null,
     message: "Anda telah keluar dari sistem."
   };
+}
+
+function apiExtendSession(sessionToken) {
+  var ctx = getSessionContextByToken_(sessionToken);
+  if (!ctx || !ctx.user || !ctx.session) {
+    throw new Error("Sesi tidak valid atau telah berakhir. Silakan login kembali.");
+  }
+  var token = clean_(sessionToken);
+  var nowMs = Date.now();
+  var ttlSec = Number(ctx.session.ttlSeconds) || (ctx.session.rememberMe ? SESSION_TTL_REMEMBER_SECONDS : (Number(CONFIG.SESSION_TTL_SECONDS) || 21600));
+  ctx.session.touchedAt = nowMs;
+  ctx.session.expiresAt = new Date(nowMs + ttlSec * 1000).toISOString();
+  CacheService.getScriptCache().put("SESSION_" + token, JSON.stringify(ctx.session), ttlSec);
+  if (ctx.session.sessionId) {
+    var reg = readSessionRegistry_();
+    if (reg[ctx.session.sessionId]) {
+      reg[ctx.session.sessionId].touchedAt = nowMs;
+      reg[ctx.session.sessionId].expiresAt = ctx.session.expiresAt;
+      writeSessionRegistry_(reg);
+    }
+  }
+  return {
+    success: true,
+    sessionMeta: {
+      sessionId: clean_(ctx.session.sessionId),
+      issuedAt: clean_(ctx.session.issuedAt),
+      expiresAt: clean_(ctx.session.expiresAt),
+      rememberMe: !!ctx.session.rememberMe,
+      ttlSeconds: ttlSec,
+      ip: clean_(ctx.session.ip),
+      deviceLabel: clean_(ctx.session.deviceLabel)
+    },
+    message: "Sesi login berhasil diperpanjang."
+  };
+}
+
+function apiGetActiveSessions(sessionToken, opts) {
+  var auth = requireAuth_(sessionToken, "");
+  opts = opts && typeof opts === "object" ? opts : {};
+  var curCtx = getSessionContextByToken_(sessionToken);
+  var curSid = curCtx && curCtx.session ? clean_(curCtx.session.sessionId) : "";
+  var canManageAll = !!auth.permissions["user:manage"];
+  var ownOnly = isTrue_(opts.ownOnly) || !canManageAll;
+  var filterUserId = clean_(opts.userId);
+  var reg = readSessionRegistry_();
+  var nowMs = Date.now();
+
+  var list = [];
+  Object.keys(reg).forEach(function(sid) {
+    var rec = reg[sid];
+    if (!rec || !rec.userId) return;
+    if (ownOnly && clean_(rec.userId) !== clean_(auth.user.USER_ID)) return;
+    if (!ownOnly && filterUserId && clean_(rec.userId) !== filterUserId) return;
+    var expMs = Date.parse(rec.expiresAt || "");
+    if (!isNaN(expMs) && expMs <= nowMs) return;
+    // Pastikan raw token TIDAK PERNAH dikirim ke frontend/API
+    list.push({
+      sessionId: sid,
+      userId: clean_(rec.userId),
+      email: clean_(rec.email),
+      name: clean_(rec.name) || clean_(rec.email),
+      role: clean_(rec.role),
+      ip: clean_(rec.ip) || "—",
+      deviceLabel: clean_(rec.deviceLabel) || "Browser Web",
+      rememberMe: !!rec.rememberMe,
+      issuedAt: clean_(rec.issuedAt),
+      lastActiveAt: rec.touchedAt ? new Date(Number(rec.touchedAt)).toISOString() : clean_(rec.issuedAt),
+      expiresAt: clean_(rec.expiresAt),
+      isCurrent: sid === curSid
+    });
+  });
+
+  list.sort(function(a, b) {
+    if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+    return String(b.lastActiveAt).localeCompare(String(a.lastActiveAt));
+  });
+
+  return {
+    success: true,
+    isAdminView: !ownOnly,
+    currentSessionId: curSid,
+    totalActive: list.length,
+    sessions: list
+  };
+}
+
+function apiRevokeSession(sessionToken, targetSessionId) {
+  var auth = requireAuth_(sessionToken, "");
+  var sid = clean_(targetSessionId);
+  if (!sid) throw new Error("Session ID wajib diisi.");
+  var curCtx = getSessionContextByToken_(sessionToken);
+  var curSid = curCtx && curCtx.session ? clean_(curCtx.session.sessionId) : "";
+  var canManageAll = !!auth.permissions["user:manage"];
+
+  return withLock_(function() {
+    var reg = readSessionRegistry_();
+    var rec = reg[sid];
+    if (!rec) throw new Error("Sesi tidak ditemukan atau sudah berakhir.");
+    var isOwn = clean_(rec.userId) === clean_(auth.user.USER_ID);
+    if (!isOwn && !canManageAll) {
+      throw new Error("Akses ditolak: Anda hanya dapat memutus sesi milik Anda sendiri.");
+    }
+    if (sid === curSid) {
+      throw new Error("Gunakan tombol Keluar untuk mengakhiri sesi yang sedang Anda gunakan.");
+    }
+    try { CacheService.getScriptCache().remove("SESSION_" + rec.token); } catch (_e) {}
+    delete reg[sid];
+    writeSessionRegistry_(reg);
+    logAction_(auth.actor, "REVOKE", "AUTH", clean_(rec.userId),
+      "Memutus paksa sesi " + sid + " milik " + clean_(rec.email) + " (" + (clean_(rec.deviceLabel) || "Browser") + (rec.ip ? (" · IP " + rec.ip) : "") + ").");
+    return {
+      success: true,
+      revokedSessionId: sid,
+      targetUserId: clean_(rec.userId),
+      message: "Sesi " + sid + " (" + clean_(rec.email) + ") berhasil diputus."
+    };
+  });
+}
+
+function apiRevokeAllUserSessions(sessionToken, targetUserId, keepCurrent) {
+  var auth = requireAuth_(sessionToken, "");
+  var curCtx = getSessionContextByToken_(sessionToken);
+  var curSid = curCtx && curCtx.session ? clean_(curCtx.session.sessionId) : "";
+  var canManageAll = !!auth.permissions["user:manage"];
+  var uid = clean_(targetUserId) || clean_(auth.user.USER_ID);
+  var isSelf = uid === clean_(auth.user.USER_ID);
+  if (!isSelf && !canManageAll) {
+    throw new Error("Akses ditolak: hanya Super Admin yang dapat memutus sesi pengguna lain.");
+  }
+  var keepSid = (isSelf && keepCurrent !== false) ? curSid : "";
+  return withLock_(function() {
+    var rev = revokeUserSessions_(uid, keepSid);
+    logAction_(auth.actor, "REVOKE", "AUTH", uid,
+      "Memutus " + rev.revokedCount + " sesi aktif untuk user " + uid + (keepSid ? " (mempertahankan sesi saat ini)." : " (semua perangkat)."));
+    return {
+      success: true,
+      targetUserId: uid,
+      revokedCount: rev.revokedCount,
+      revokedSessionIds: rev.revokedSessionIds,
+      message: rev.revokedCount > 0
+        ? (rev.revokedCount + " sesi aktif berhasil diputus.")
+        : "Tidak ada sesi aktif lain untuk diputus."
+    };
+  });
 }
 
 function requireAuth_(sessionToken, permissionKey) {

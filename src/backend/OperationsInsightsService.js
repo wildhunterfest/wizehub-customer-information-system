@@ -1396,6 +1396,78 @@ function buildNetworkTopologyInternal_(auth, options) {
     dcSummaryMap[dcId].emptyPorts += emptyCnt;
   });
 
+  var TOPOLOGY_MANUAL_LINKS_KEY = "TOPOLOGY_MANUAL_LINKS_JSON";
+  var readManualTopologyLinks_ = function() {
+    var sMap = getSettingsMap_();
+    var arr = parseJsonSafe_(sMap[TOPOLOGY_MANUAL_LINKS_KEY] || "[]", []);
+    return Array.isArray(arr) ? arr : [];
+  };
+
+  // Build POP / DC keyword -> primary switch index for inter-DC backbone ports that cross DWDM/Metro (no LLDP)
+  var popKeywordRules = [
+    { key: "GARUT", rx: /\b(?:GARUT|GRT|CIMANUK)\b/i },
+    { key: "TASIK", rx: /\b(?:TASIKMALAYA|TASIK|TSM)\b/i },
+    { key: "CIAMIS", rx: /\b(?:CIAMIS|CMS)\b/i },
+    { key: "BANJAR", rx: /\b(?:BANJAR|PANGANDARAN|BJR)\b/i },
+    { key: "SOREANG", rx: /\b(?:SOREANG|SOR)\b/i },
+    { key: "SUBANG", rx: /\b(?:SUBANG|SBG)\b/i },
+    { key: "BEKASI", rx: /\b(?:BEKASI|BKS|CIKARANG|HEXA[\s_-]*ILG)\b/i },
+    { key: "KARAWANG", rx: /\b(?:KARAWANG|KRW|PURWAKARTA)\b/i },
+    { key: "CYBER", rx: /\b(?:CYBER|CYBER[\s_-]*1|CYB)\b/i },
+    { key: "IDC", rx: /\b(?:IDC|DUREN[\s_-]*TIGA|IDC3D)\b/i },
+    { key: "BBU", rx: /\b(?:BBU|BUMIPUTERA)\b/i },
+    { key: "NEUVIZ", rx: /\b(?:NEUVIZ)\b/i },
+    { key: "CNDC", rx: /\b(?:CNDC|NCIX|NEUCENTRIX)\b/i },
+    { key: "MONEX", rx: /\b(?:MONEX)\b/i }
+  ];
+  var switchesByDcId = {};
+  swList.forEach(function(sw) {
+    var rk = maps.rackMap[clean_(sw.RACK_ID)];
+    var dId = rk ? clean_(rk.DC_ID) : "";
+    if (!dId) return;
+    if (!switchesByDcId[dId]) switchesByDcId[dId] = [];
+    switchesByDcId[dId].push(sw);
+  });
+  var dcByPopKey = {};
+  dcList.forEach(function(dc) {
+    var dId = clean_(dc.DC_ID);
+    var dSws = switchesByDcId[dId] || [];
+    if (!dSws.length) return;
+    var txt = [dc.DC_CODE, dc.DC_NAME, dc.LOCATION].concat(dSws.map(function(s) { return s.HOSTNAME; })).join(" ");
+    popKeywordRules.forEach(function(rule) {
+      if (rule.rx.test(txt)) {
+        if (!dcByPopKey[rule.key]) dcByPopKey[rule.key] = [];
+        if (dcByPopKey[rule.key].indexOf(dId) === -1) dcByPopKey[rule.key].push(dId);
+      }
+    });
+  });
+  var pickPrimarySwitchInDc_ = function(dcId) {
+    var list = (switchesByDcId[dcId] || []).slice();
+    if (!list.length) return null;
+    list.sort(function(a, b) {
+      var na = nodeById[clean_(a.SWITCH_ID)];
+      var nb = nodeById[clean_(b.SWITCH_ID)];
+      var tRank = function(n) { return !n ? 9 : (n.tier === "core" ? 0 : (n.tier === "distribution" ? 1 : 2)); };
+      return tRank(na) - tRank(nb) || ((nb && nb.uplinkPorts) || 0) - ((na && na.uplinkPorts) || 0);
+    });
+    return list[0];
+  };
+  var findInternalSwitchByPopHint_ = function(rawText, srcDcId, cls) {
+    var s = clean_(rawText);
+    if (!s) return null;
+    if (cls && ["IXP_PEERING", "UPSTREAM_TRANSIT", "CONTENT_CDN", "MANAGEMENT_OOB"].indexOf(cls.category) !== -1) return null;
+    if (!/\b(?:TO|BACKBONE|BB|UPLINK|DOWNLINK|METRO|DWDM|TRUNK|RING|LINK|POP|DC|INTER|BH|BACKHAUL|FO|CORE|DIST|AGG)\b|->|=>/i.test(s)) return null;
+    for (var i = 0; i < popKeywordRules.length; i++) {
+      var rule = popKeywordRules[i];
+      if (!rule.rx.test(s)) continue;
+      var matchedDcs = (dcByPopKey[rule.key] || []).filter(function(dId) { return dId !== srcDcId; });
+      if (matchedDcs.length === 1) {
+        return pickPrimarySwitchInDc_(matchedDcs[0]);
+      }
+    }
+    return null;
+  };
+
   // Kumpulkan port infrastruktur / uplink / LLDP (grouped by Bonding/LAG bila tergabung di LAG)
   var groupedCandidates = {};
   var groupOrder = [];
@@ -1440,7 +1512,13 @@ function buildNetworkTopologyInternal_(auth, options) {
         findInternalSwitchByText_(upTarget) ||
         findInternalSwitchByText_(notes) ||
         findInternalSwitchByText_(ifAliasTxt);
-      if (remoteSw && clean_(remoteSw.SWITCH_ID) === swId) remoteSw = null;
+      var discoverySrc = remoteSw ? "lldp" : "";
+      if (!remoteSw) {
+        var srcDcOfSw = nodeById[swId] ? nodeById[swId].dcId : "";
+        remoteSw = findInternalSwitchByPopHint_([upTarget, ifAliasTxt, notes].filter(Boolean).join(" "), srcDcOfSw, cls);
+        if (remoteSw) discoverySrc = "pop_inferred";
+      }
+      if (remoteSw && clean_(remoteSw.SWITCH_ID) === swId) { remoteSw = null; discoverySrc = ""; }
 
       var logicalLag = bondingGrp ? logicalLagPorts[bondingGrp] : null;
       var gKey = bondingGrp ? ("LAG|" + swId + "|" + bondingGrp) : ("PORT|" + pid);
@@ -1452,6 +1530,7 @@ function buildNetworkTopologyInternal_(auth, options) {
           logicalLagId: logicalLag ? clean_(logicalLag.PORT_ID) : "",
           remoteSwitchId: remoteSw ? clean_(remoteSw.SWITCH_ID) : "",
           remotePortHint: lldpInfo.portHint || "",
+          discoverySource: discoverySrc,
           cls: cls,
           lldpInfo: lldpInfo,
           members: []
@@ -1460,6 +1539,7 @@ function buildNetworkTopologyInternal_(auth, options) {
       } else {
         if (!groupedCandidates[gKey].remoteSwitchId && remoteSw) {
           groupedCandidates[gKey].remoteSwitchId = clean_(remoteSw.SWITCH_ID);
+          groupedCandidates[gKey].discoverySource = discoverySrc;
         }
         if (!groupedCandidates[gKey].remotePortHint && lldpInfo.portHint) {
           groupedCandidates[gKey].remotePortHint = lldpInfo.portHint;
@@ -1541,6 +1621,7 @@ function buildNetworkTopologyInternal_(auth, options) {
       logicalLagId: g.logicalLagId || "",
       remoteSwitchId: g.remoteSwitchId,
       remotePortHint: g.remotePortHint,
+      discoverySource: g.discoverySource || "",
       bondingGroup: g.bondingGroup,
       cls: g.cls,
       lldpInfo: g.lldpInfo,
@@ -1746,6 +1827,10 @@ function buildNetworkTopologyInternal_(auth, options) {
       upMembers: allUp,
       downMembers: allDown,
       health: healthState,
+      discoverySource: gA.discoverySource || (gB && gB.discoverySource) || (isInternal ? "lldp" : "external"),
+      isManual: false,
+      manualLinkId: "",
+      carrierNotes: "",
       mstpByInstance: mstpByInstance,
       ports: allMembers
     };
@@ -1757,6 +1842,112 @@ function buildNetworkTopologyInternal_(auth, options) {
       extNodeMap[targetId].totalTrafficBps += (totalInBps + totalOutBps);
     }
   }
+
+  // Gabungkan Pinned / Manual Backbone Links (untuk jalur Metro / DWDM / L2 Tunnel tanpa LLDP)
+  var manualLinks = readManualTopologyLinks_();
+  manualLinks.forEach(function(ml) {
+    if (!ml || !ml.id) return;
+    var sId = clean_(ml.sourceSwitchId);
+    var tId = clean_(ml.targetSwitchId);
+    var sn = nodeById[sId];
+    var tn = nodeById[tId];
+    if (!sn || !tn || sId === tId) return;
+    var sPid = clean_(ml.sourcePortId);
+    var tPid = clean_(ml.targetPortId);
+    var sPort = sPid ? maps.portMap[sPid] : null;
+    var tPort = tPid ? maps.portMap[tPid] : null;
+    var sPm = (sPid && telemetryBySw[sId] && telemetryBySw[sId].ports) ? (telemetryBySw[sId].ports[sPid] || {}) : {};
+    var tPm = (tPid && telemetryBySw[tId] && telemetryBySw[tId].ports) ? (telemetryBySw[tId].ports[tPid] || {}) : {};
+    var inBpsM = Math.max(Number(sPm.inBps || 0), Number(tPm.outBps || 0));
+    var outBpsM = Math.max(Number(sPm.outBps || 0), Number(tPm.inBps || 0));
+    var peakM = Math.max(inBpsM, outBpsM);
+    var capM = Number(ml.capacityMbps || 0) || (sPort ? parseNominalPortSpeedMbps_(sPort.PORT_TYPE, sPort.PORT_NAME) : 10000) || 10000;
+    var utilM = capM > 0 ? Math.min(100, Math.round((peakM / (capM * 1e6)) * 1000) / 10) : 0;
+    var isInterDcM = sn.dcId !== tn.dcId;
+    var mHealth = "up";
+    if ((sPort && clean_(sPort.OPERATIONAL_STATUS).toLowerCase() === "down") || (tPort && clean_(tPort.OPERATIONAL_STATUS).toLowerCase() === "down")) {
+      mHealth = "down";
+    } else if (utilM >= 85) mHealth = "crit";
+    else if (utilM >= 65) mHealth = "warn";
+
+    var mstpMapM = {};
+    if (sPid || tPid) {
+      var uInst = {};
+      [sId, tId].forEach(function(swk) {
+        var msw = telemetryBySw[swk] && telemetryBySw[swk].mstp;
+        if (msw && msw.instances) Object.keys(msw.instances).forEach(function(k) { uInst[k] = true; });
+      });
+      Object.keys(uInst).forEach(function(ik) {
+        var getP = function(swk, pidk) {
+          if (!pidk) return null;
+          var msw = telemetryBySw[swk] && telemetryBySw[swk].mstp;
+          if (!msw || !msw.instances) return null;
+          var ins = msw.instances[ik] || (String(ik) !== "0" ? msw.instances["0"] : null);
+          return (ins && ins.ports && ins.ports[pidk]) ? ins.ports[pidk] : null;
+        };
+        var pA = getP(sId, sPid);
+        var pB = getP(tId, tPid);
+        if (!pA && !pB) return;
+        var sA = pA ? clean_(pA.state) : ""; var rA = pA ? clean_(pA.role) : "";
+        var sB = pB ? clean_(pB.state) : ""; var rB = pB ? clean_(pB.role) : "";
+        var blkA = sA === "Discarding" || rA === "Alternate" || rA === "Backup";
+        var blkB = sB === "Discarding" || rB === "Alternate" || rB === "Backup";
+        mstpMapM[ik] = {
+          instanceId: parseInt(ik, 10) || 0,
+          srcState: sA, srcRole: rA, srcCost: pA && pA.cost !== undefined ? pA.cost : null,
+          dstState: sB, dstRole: rB, dstCost: pB && pB.cost !== undefined ? pB.cost : null,
+          effectiveState: (blkA || blkB) ? "blocked" : ((sA === "Forwarding" || sB === "Forwarding") ? "forwarding" : "unknown"),
+          blockingSide: (blkA && blkB) ? "both" : (blkA ? "source" : (blkB ? "target" : "")),
+          direction: (rA === "Root" || rB === "Designated") ? "src_to_dst" : ((rB === "Root" || rA === "Designated") ? "dst_to_src" : "flat")
+        };
+      });
+    }
+
+    var mPorts = [];
+    if (sPort) mPorts.push({ portId: sPid, switchId: sId, hostname: sn.hostname, portName: clean_(sPort.PORT_NAME), portType: clean_(sPort.PORT_TYPE), operStatus: clean_(sPort.OPERATIONAL_STATUS) || "Up", inBps: Number(sPm.inBps || 0), outBps: Number(sPm.outBps || 0) });
+    if (tPort) mPorts.push({ portId: tPid, switchId: tId, hostname: tn.hostname, portName: clean_(tPort.PORT_NAME), portType: clean_(tPort.PORT_TYPE), operStatus: clean_(tPort.OPERATIONAL_STATUS) || "Up", inBps: Number(tPm.inBps || 0), outBps: Number(tPm.outBps || 0) });
+
+    links.push({
+      linkId: "MLNK-" + clean_(ml.id),
+      sourceId: sId,
+      sourceHostname: sn.hostname,
+      sourceDcCode: sn.dcCode,
+      sourcePortLabel: (sPort ? clean_(sPort.PORT_NAME) : clean_(ml.sourcePortLabel)) || (clean_(ml.linkType) || "Backbone"),
+      sourceLogicalLagId: "",
+      sourceMemberIds: sPid ? [sPid] : [],
+      targetId: tId,
+      targetLabel: tn.hostname,
+      targetDcCode: tn.dcCode,
+      targetPortLabel: (tPort ? clean_(tPort.PORT_NAME) : clean_(ml.targetPortLabel)) || (clean_(ml.linkType) || "Backbone"),
+      targetLogicalLagId: "",
+      targetMemberIds: tPid ? [tPid] : [],
+      isInternal: true,
+      isInterDc: isInterDcM,
+      bidirectional: true,
+      category: "INTER_SWITCH",
+      categoryLabel: isInterDcM ? "Inter-DC Backbone (Manual / Metro)" : "Intra-DC Inter-Switch (Manual)",
+      bondingGroup: "",
+      capacityMbps: capM,
+      capacityLabel: capM >= 1000 ? (Math.round((capM / 1000) * 10) / 10 + " Gbps") : (capM + " Mbps"),
+      inBps: inBpsM,
+      outBps: outBpsM,
+      peakBps: peakM,
+      utilizationPct: utilM,
+      opticStatus: "",
+      worstRxDbm: null,
+      errDelta: 0,
+      totalErr: 0,
+      upMembers: mHealth === "down" ? 0 : Math.max(1, mPorts.length),
+      downMembers: mHealth === "down" ? 1 : 0,
+      health: mHealth,
+      discoverySource: "manual",
+      isManual: true,
+      manualLinkId: clean_(ml.id),
+      carrierNotes: clean_(ml.carrierNotes),
+      mstpByInstance: mstpMapM,
+      ports: mPorts
+    });
+  });
 
   // Terapkan filter optional (dcId, category, search)
   var fDc = clean_(options.dcId);
@@ -2532,6 +2723,76 @@ function traceVlanMstpPathInternal_(auth, options) {
 function apiTraceVlanMstpPath(sessionToken, options) {
   var auth = requireAuth_(sessionToken, "interconnection:view");
   return traceVlanMstpPathInternal_(auth, options || {});
+}
+
+function apiGetTopologyManualLinks(sessionToken) {
+  requireAuth_(sessionToken, "interconnection:view");
+  var sMap = getSettingsMap_();
+  var list = parseJsonSafe_(sMap.TOPOLOGY_MANUAL_LINKS_JSON || "[]", []);
+  return { success: true, items: Array.isArray(list) ? list : [] };
+}
+
+function apiSaveTopologyManualLink(sessionToken, payload) {
+  var auth = requireAuth_(sessionToken, "interconnection:manage");
+  payload = payload && typeof payload === "object" ? payload : {};
+  var srcSwId = clean_(payload.sourceSwitchId);
+  var dstSwId = clean_(payload.targetSwitchId);
+  if (!srcSwId || !dstSwId) throw new Error("Switch asal dan switch tujuan wajib dipilih.");
+  if (srcSwId === dstSwId) throw new Error("Switch asal dan tujuan tidak boleh sama.");
+  var srcSw = findById_(DB.SWITCH, "SWITCH_ID", srcSwId);
+  var dstSw = findById_(DB.SWITCH, "SWITCH_ID", dstSwId);
+  if (!srcSw || !dstSw) throw new Error("Switch asal atau tujuan tidak ditemukan.");
+
+  var capMbps = parseInt(payload.capacityMbps, 10);
+  if (isNaN(capMbps) || capMbps <= 0) capMbps = 10000;
+  var srcPortId = clean_(payload.sourcePortId);
+  var dstPortId = clean_(payload.targetPortId);
+  var srcPortObj = srcPortId ? findById_(DB.PORT, "PORT_ID", srcPortId) : null;
+  var dstPortObj = dstPortId ? findById_(DB.PORT, "PORT_ID", dstPortId) : null;
+
+  return withLock_(function() {
+    var sMap = getSettingsMap_();
+    var list = parseJsonSafe_(sMap.TOPOLOGY_MANUAL_LINKS_JSON || "[]", []);
+    if (!Array.isArray(list)) list = [];
+    var id = clean_(payload.id) || ("TML-" + Date.now().toString(36).toUpperCase() + "-" + Math.random().toString(36).slice(2, 5).toUpperCase());
+    var rec = {
+      id: id,
+      sourceSwitchId: srcSwId,
+      sourcePortId: srcPortObj ? clean_(srcPortObj.PORT_ID) : "",
+      sourcePortLabel: clean_(payload.sourcePortLabel) || (srcPortObj ? clean_(srcPortObj.PORT_NAME) : ""),
+      targetSwitchId: dstSwId,
+      targetPortId: dstPortObj ? clean_(dstPortObj.PORT_ID) : "",
+      targetPortLabel: clean_(payload.targetPortLabel) || (dstPortObj ? clean_(dstPortObj.PORT_NAME) : ""),
+      capacityMbps: capMbps,
+      linkType: clean_(payload.linkType) || "Metro / DWDM",
+      carrierNotes: clean_(payload.carrierNotes),
+      updatedBy: auth.actor,
+      updatedAt: new Date().toISOString()
+    };
+    var idx = list.findIndex(function(x) { return x && clean_(x.id) === id; });
+    if (idx >= 0) list[idx] = rec;
+    else list.push(rec);
+    upsertSetting_("TOPOLOGY_MANUAL_LINKS_JSON", JSON.stringify(list), auth.actor);
+    logAction_(auth.actor, idx >= 0 ? "UPDATE" : "CREATE", "INTERCONNECTION", id,
+      "Menautkan link backbone manual " + srcSw.HOSTNAME + " <-> " + dstSw.HOSTNAME + " (" + capMbps + " Mbps" + (rec.carrierNotes ? (" · " + rec.carrierNotes) : "") + ").");
+    return { success: true, item: rec, message: "Link backbone " + srcSw.HOSTNAME + " ↔ " + dstSw.HOSTNAME + " berhasil ditautkan ke Topology Map." };
+  });
+}
+
+function apiDeleteTopologyManualLink(sessionToken, manualLinkId) {
+  var auth = requireAuth_(sessionToken, "interconnection:manage");
+  var id = clean_(manualLinkId);
+  if (!id) throw new Error("ID link manual wajib diisi.");
+  return withLock_(function() {
+    var sMap = getSettingsMap_();
+    var list = parseJsonSafe_(sMap.TOPOLOGY_MANUAL_LINKS_JSON || "[]", []);
+    if (!Array.isArray(list)) list = [];
+    var next = list.filter(function(x) { return x && clean_(x.id) !== id; });
+    if (next.length === list.length) throw new Error("Link backbone manual tidak ditemukan.");
+    upsertSetting_("TOPOLOGY_MANUAL_LINKS_JSON", JSON.stringify(next), auth.actor);
+    logAction_(auth.actor, "DELETE", "INTERCONNECTION", id, "Menghapus link backbone manual " + id + " dari Topology Map.");
+    return { success: true, deletedId: id, message: "Link backbone manual berhasil dihapus." };
+  });
 }
 
 /**
