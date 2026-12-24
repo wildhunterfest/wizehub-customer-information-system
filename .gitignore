@@ -4,8 +4,9 @@ scratch/
 .DS_Store
 Thumbs.db
 
-# Manual book & dokumentasi internal (tidak ikut di-upload)
-docs/
+# Manual book & dokumentasi internal (tidak ikut di-upload, kecuali PROJECT_MEMORY.md)
+docs/*
+!docs/PROJECT_MEMORY.md
 
 # Konfigurasi Apps Script, kredensial, & ID Spreadsheet lokal
 .clasp.json
