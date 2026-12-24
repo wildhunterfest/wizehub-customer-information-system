@@ -1538,8 +1538,10 @@ function buildNetworkTopologyInternal_(auth, options) {
       if (!grp) return null;
       var telSw = telemetryBySw[grp.switchId] || {};
       var mstpSw = telSw.mstp;
-      if (!mstpSw || !mstpSw.instances || !mstpSw.instances[instKey]) return null;
-      var pMap = mstpSw.instances[instKey].ports || {};
+      if (!mstpSw || !mstpSw.instances) return null;
+      var instObj = mstpSw.instances[instKey] || (String(instKey) !== "0" ? mstpSw.instances["0"] : null);
+      if (!instObj) return null;
+      var pMap = instObj.ports || {};
       if (grp.logicalLagId && pMap[grp.logicalLagId]) return pMap[grp.logicalLagId];
       for (var mi = 0; mi < grp.members.length; mi++) {
         var pid = grp.members[mi].portId;
@@ -2154,8 +2156,13 @@ function traceVlanMstpPathInternal_(auth, options) {
       linkStates[lk.linkId] = { status: "external", carriesVlan: false, mstpState: null };
       return;
     }
-    var instKey = String(nodeInstMap[lk.sourceId] !== undefined ? nodeInstMap[lk.sourceId] : resolvedInstanceId);
-    var mstpInfo = (lk.mstpByInstance && (lk.mstpByInstance[instKey] || lk.mstpByInstance["0"])) || null;
+    var srcInst = nodeInstMap[lk.sourceId];
+    var dstInst = nodeInstMap[lk.targetId];
+    var preferredInst = (srcInst !== undefined && srcInst > 0)
+      ? srcInst
+      : ((dstInst !== undefined && dstInst > 0) ? dstInst : resolvedInstanceId);
+    var instKey = String(preferredInst !== undefined ? preferredInst : resolvedInstanceId);
+    var mstpInfo = (lk.mstpByInstance && (lk.mstpByInstance[instKey] || lk.mstpByInstance[String(resolvedInstanceId)] || lk.mstpByInstance["0"])) || null;
     var isSimulatedFailed = !!(failedLinkId && lk.linkId === failedLinkId);
     if (isSimulatedFailed) failedLinkObj = lk;
 
