@@ -144,6 +144,7 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
   - Always register `GET /api/v1/reports/sla-monthly` **above** `GET /api/v1/reports/:type` in `lib/restApiV1.js`.
   - Keep `TOPOLOGY_MANUAL_LINKS_JSON` and `SNMP_ALERT_ROUTES_JSON` in `INTERNAL_HIDDEN_SETTING_KEYS` (`ReportService.js`) so tokens/internal JSON never leak via `apiGetSystemSettings`.
   - `apiGetSlaMonthlyReport` uses `"interconnection:view"` (`Config.js` has no `"report:view"` permission); Stage 13 `.icon-excel` button count is now **7**.
+  - **UX Rule (SNMP SSE):** Never show floating `showToast` popups for incoming background SSE `snmp_event` updates — route them silently to Notification Center (`loadNotifications()`) and debounced view refresh, and only emit poll SSE from `lib/gasRuntime.js` on actual `statusChanges` (not steady-state optic/CRC counts every 60s).
 - **Verification:** `node tests/run_tests.js` (**39/39 passed**); `node tests/test_nodejs_mysql.js` (**22/22 passed**).
 
 ---

@@ -562,6 +562,7 @@ async function extendSessionAction() {
 
 let _liveEventSource = null;
 let _liveReconnectTimer = null;
+let _liveSnmpRefreshTimer = null;
 let _liveRetryMs = 3000;
 
 function updateLiveStreamIndicator_(mode) {
@@ -585,6 +586,7 @@ function updateLiveStreamIndicator_(mode) {
 
 function disconnectLiveEventStream() {
   if (_liveReconnectTimer) { clearTimeout(_liveReconnectTimer); _liveReconnectTimer = null; }
+  if (_liveSnmpRefreshTimer) { clearTimeout(_liveSnmpRefreshTimer); _liveSnmpRefreshTimer = null; }
   if (_liveEventSource) {
     try { _liveEventSource.close(); } catch (_e) {}
     _liveEventSource = null;
@@ -606,19 +608,20 @@ function connectLiveEventStream() {
       updateLiveStreamIndicator_('live');
     });
 
-    es.addEventListener('snmp_event', ev => {
-      try {
-        const d = JSON.parse(ev.data || '{}');
-        if (d.title || d.summary) {
-          const isWarn = d.severity === 'High' || d.severity === 'Critical' || d.trapType === 'linkDown' || d.trapType === 'snmpDown';
-          showToast(d.title || d.summary, isWarn ? 'error' : 'info');
-        }
-        if (typeof loadNotifications === 'function') loadNotifications();
-        if (state.currentView === 'connections') {
-          if (state.connTab === 'inventory' && typeof loadDcInventory === 'function') loadDcInventory();
-          else if (state.connTab === 'topology' && typeof loadNetworkTopologyView === 'function') loadNetworkTopologyView();
-        }
-      } catch (_e) {}
+    es.addEventListener('snmp_event', () => {
+      // Notifikasi SNMP cukup masuk senyap ke Notification Center (tanpa floating toast yang mengganggu)
+      if (_liveSnmpRefreshTimer) clearTimeout(_liveSnmpRefreshTimer);
+      _liveSnmpRefreshTimer = setTimeout(() => {
+        _liveSnmpRefreshTimer = null;
+        try {
+          if (typeof loadNotifications === 'function') loadNotifications();
+          const hasOpenModal = !!document.querySelector('.modal-backdrop:not(.hidden)');
+          if (!hasOpenModal && state.currentView === 'connections') {
+            if (state.connTab === 'inventory' && typeof loadDcInventory === 'function') loadDcInventory();
+            else if (state.connTab === 'topology' && typeof loadNetworkTopologyView === 'function') loadNetworkTopologyView();
+          }
+        } catch (_e) {}
+      }, 1500);
     });
 
     es.addEventListener('session_revoked', ev => {
