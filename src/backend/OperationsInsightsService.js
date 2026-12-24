@@ -1074,6 +1074,76 @@ function resolveTopologyExternalGroup_(port, infraCls, lldpInfo) {
 }
 
 /**
+ * Klasifikasi Koridor Geografis Jaringan (Jakarta Core -> Bekasi & Pantura -> Bandung Raya -> Priangan Timur).
+ * Digunakan oleh Topology Map agar penempatan switch dan DC rapi berurutan dari barat ke timur.
+ */
+function classifyTopologyGeoCorridor_(dc, sw) {
+  var dcCode = clean_(dc && dc.DC_CODE);
+  var dcName = clean_(dc && dc.DC_NAME);
+  var dcLoc = clean_(dc && dc.LOCATION);
+  var host = clean_(sw && sw.HOSTNAME);
+  var text = [dcCode, dcName, host, dcLoc].filter(Boolean).join(" ").toUpperCase();
+
+  // 4. Priangan Timur (Garut -> Tasikmalaya -> Ciamis -> Banjar / Pangandaran)
+  if (/\b(?:GARUT|GRT|CIMANUK|TAROGONG|LIMBANGAN|CIKAJANG)\b/.test(text)) {
+    return { zoneKey: "PRI_TIM", zoneLabel: "Priangan Timur", zoneOrder: 40, subOrder: 41, subLabel: "Garut" };
+  }
+  if (/\b(?:TASIKMALAYA|TASIK|TSM|SINGAPARNA|RAJAPOLAH)\b/.test(text)) {
+    return { zoneKey: "PRI_TIM", zoneLabel: "Priangan Timur", zoneOrder: 40, subOrder: 42, subLabel: "Tasikmalaya" };
+  }
+  if (/\b(?:CIAMIS|CMS|KAWALI)\b/.test(text)) {
+    return { zoneKey: "PRI_TIM", zoneLabel: "Priangan Timur", zoneOrder: 40, subOrder: 43, subLabel: "Ciamis" };
+  }
+  if (/\b(?:BANJAR|PANGANDARAN|BJR|PND)\b/.test(text)) {
+    return { zoneKey: "PRI_TIM", zoneLabel: "Priangan Timur", zoneOrder: 40, subOrder: 44, subLabel: "Banjar & Pangandaran" };
+  }
+
+  // 1. Jakarta Core (Cyber / APJII / IIX -> IDC Duren Tiga / Area31 -> Jakarta Lainnya)
+  if (/\b(?:CYBER|CYBER[\s_-]*1|CYBER[\s_-]*2|CYB|IIX|OPENIXP|KUNINGAN)\b/.test(text)) {
+    return { zoneKey: "JKT", zoneLabel: "Jakarta Core", zoneOrder: 10, subOrder: 11, subLabel: "Cyber / IXP JKT" };
+  }
+  if (/\b(?:IDC|DUREN[\s_-]*TIGA|IDC3D|AREA[\s_-]*31|TIFA|MATRIX|SIGMA)\b/.test(text)) {
+    return { zoneKey: "JKT", zoneLabel: "Jakarta Core", zoneOrder: 10, subOrder: 12, subLabel: "IDC Duren Tiga" };
+  }
+  if (/\b(?:JAKARTA|JKT|DKI|SUDIRMAN|SLIPI|SIMATUPANG|MAMPANG|PANCORAN|KEMAYORAN)\b/.test(text)) {
+    return { zoneKey: "JKT", zoneLabel: "Jakarta Core", zoneOrder: 10, subOrder: 13, subLabel: "Jakarta" };
+  }
+
+  // 2. Bekasi & Koridor Pantura (Bodetabek -> Bekasi/Cikarang -> Karawang/Purwakarta -> Subang -> Cirebon)
+  if (/\b(?:BEKASI|BKS|CIKARANG|CIBITUNG|TAMBUN|JABABEKA|MM2100|HEXA[\s_-]*ILG)\b/.test(text)) {
+    return { zoneKey: "BKS_PNT", zoneLabel: "Bekasi & Pantura", zoneOrder: 20, subOrder: 22, subLabel: "Bekasi & Cikarang" };
+  }
+  if (/\b(?:KARAWANG|KRW|CIKAMPEK|PURWAKARTA|PWK)\b/.test(text)) {
+    return { zoneKey: "BKS_PNT", zoneLabel: "Bekasi & Pantura", zoneOrder: 20, subOrder: 23, subLabel: "Karawang & Purwakarta" };
+  }
+  if (/\b(?:SUBANG|SBG|PAMANUKAN|KALIJATI)\b/.test(text)) {
+    return { zoneKey: "BKS_PNT", zoneLabel: "Bekasi & Pantura", zoneOrder: 20, subOrder: 24, subLabel: "Subang" };
+  }
+  if (/\b(?:CIREBON|CRB|INDRAMAYU|MAJALENGKA)\b/.test(text)) {
+    return { zoneKey: "BKS_PNT", zoneLabel: "Bekasi & Pantura", zoneOrder: 20, subOrder: 25, subLabel: "Cirebon & Pantura" };
+  }
+  if (/\b(?:BOGOR|BGR|DEPOK|DPK|TANGERANG|TNG|BANTEN|SERPONG|CIBINONG)\b/.test(text)) {
+    return { zoneKey: "BKS_PNT", zoneLabel: "Bekasi & Pantura", zoneOrder: 20, subOrder: 21, subLabel: "Bodetabek" };
+  }
+
+  // 3. Bandung Raya (BBU APJII/Neuviz -> CNDC/Neucentrix/Monex -> Bandung Kota/Cimahi -> Soreang/Kab. Bandung/Sumedang)
+  if (/\b(?:BBU|NEUVIZ|BUMIPUTERA)\b/.test(text)) {
+    return { zoneKey: "BDG", zoneLabel: "Bandung Raya", zoneOrder: 30, subOrder: 31, subLabel: "BBU / Neuviz" };
+  }
+  if (/\b(?:CNDC|NCIX|NEUCENTRIX|MONEX|LEMBONG|ASIA[\s_-]*AFRIKA|BRAGA)\b/.test(text)) {
+    return { zoneKey: "BDG", zoneLabel: "Bandung Raya", zoneOrder: 30, subOrder: 32, subLabel: "CNDC / Monex" };
+  }
+  if (/\b(?:SOREANG|SOR|CIWIDEY|PATUHA|MAJALAYA|BALEENDAH|BANJARAN|RANCAEKEK|JATINANGOR|SUMEDANG|SMD)\b/.test(text)) {
+    return { zoneKey: "BDG", zoneLabel: "Bandung Raya", zoneOrder: 30, subOrder: 34, subLabel: "Bandung Selatan & Sumedang" };
+  }
+  if (/\b(?:BANDUNG|BDG|CIMAHI|CMH|PADALARANG|PASTEUR|DAGO|SUKABUMI|CIANJUR|CIBADUYUT)\b/.test(text)) {
+    return { zoneKey: "BDG", zoneLabel: "Bandung Raya", zoneOrder: 30, subOrder: 33, subLabel: "Bandung Kota" };
+  }
+
+  return { zoneKey: "OTHER", zoneLabel: "Area / POP Lainnya", zoneOrder: 50, subOrder: 50, subLabel: dcCode || "Lainnya" };
+}
+
+/**
  * 2. KONSTRUKTOR PETA TOPOLOGI JARINGAN OTOMATIS (LLDP + LAG + INFRA PORT + DC)
  * Dipakai oleh Topology Map Viewer & Capacity Planning engine.
  */
@@ -1096,15 +1166,32 @@ function buildNetworkTopologyInternal_(auth, options) {
   var dcList = Object.keys(maps.dcMap).map(function(id) { return maps.dcMap[id]; });
   var swList = Object.keys(maps.switchMap).map(function(id) { return maps.switchMap[id]; });
 
-  // Index hostname switches secara toleran untuk mencocokkan LLDP neighbor antar-switch
-  var swByNormHost = {};
+  var telemetryBySw = {};
   swList.forEach(function(sw) {
-    var h = clean_(sw.HOSTNAME).toUpperCase();
-    if (!h) return;
-    swByNormHost[h] = sw;
-    swByNormHost[h.replace(/[^A-Z0-9]/g, "")] = sw;
-    var shortH = h.replace(/\.(?:CORP|LOCAL|LAN|INTERNAL|NET|ID)$/i, "");
-    swByNormHost[shortH] = sw;
+    var tel = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, {});
+    telemetryBySw[clean_(sw.SWITCH_ID)] = tel && typeof tel === "object" ? tel : {};
+  });
+
+  // Index hostname & SNMP sysName switches secara toleran untuk mencocokkan LLDP neighbor antar-switch
+  var swByNormHost = {};
+  var swMatchEntries = [];
+  swList.forEach(function(sw) {
+    var swId = clean_(sw.SWITCH_ID);
+    var tel = telemetryBySw[swId] || {};
+    var names = [clean_(sw.HOSTNAME), clean_(tel.sysName)].filter(Boolean);
+    names.forEach(function(nm) {
+      var h = nm.toUpperCase();
+      var compact = h.replace(/[^A-Z0-9]/g, "");
+      var shortH = h.replace(/\.(?:CORP|LOCAL|LAN|INTERNAL|NET|ID)$/i, "");
+      var shortCompact = shortH.replace(/[^A-Z0-9]/g, "");
+      if (h) swByNormHost[h] = sw;
+      if (compact) swByNormHost[compact] = sw;
+      if (shortH) swByNormHost[shortH] = sw;
+      if (shortCompact) swByNormHost[shortCompact] = sw;
+      if (compact.length >= 6) {
+        swMatchEntries.push({ sw: sw, hostU: h, compact: compact });
+      }
+    });
   });
 
   var findInternalSwitchByText_ = function(rawText) {
@@ -1112,10 +1199,12 @@ function buildNetworkTopologyInternal_(auth, options) {
     if (!s) return null;
     if (swByNormHost[s]) return swByNormHost[s];
     var compact = s.replace(/[^A-Z0-9]/g, "");
-    if (swByNormHost[compact]) return swByNormHost[compact];
-    for (var i = 0; i < swList.length; i++) {
-      var hostU = clean_(swList[i].HOSTNAME).toUpperCase();
-      if (hostU.length >= 4 && s.indexOf(hostU) !== -1) return swList[i];
+    if (compact && swByNormHost[compact]) return swByNormHost[compact];
+    for (var i = 0; i < swMatchEntries.length; i++) {
+      var ent = swMatchEntries[i];
+      if (s.indexOf(ent.hostU) !== -1 || (compact && compact.indexOf(ent.compact) !== -1)) {
+        return ent.sw;
+      }
     }
     return null;
   };
@@ -1127,23 +1216,22 @@ function buildNetworkTopologyInternal_(auth, options) {
     swPortsBySw[swId].push(p);
   });
 
-  var telemetryBySw = {};
-  swList.forEach(function(sw) {
-    var tel = parseJsonSafe_(sw.SNMP_TELEMETRY_JSON, {});
-    telemetryBySw[clean_(sw.SWITCH_ID)] = tel && typeof tel === "object" ? tel : {};
-  });
-
-  // Bangun Node Switch lengkap dengan ringkasan kesehatan & peran tier
+  // Bangun Node Switch lengkap dengan ringkasan kesehatan, koridor geografis & peran tier
   var nodes = [];
   var nodeById = {};
   var dcSummaryMap = {};
   dcList.forEach(function(dc) {
     var dcId = clean_(dc.DC_ID);
+    var geoDc = classifyTopologyGeoCorridor_(dc, null);
     dcSummaryMap[dcId] = {
       dcId: dcId,
       dcCode: clean_(dc.DC_CODE) || dcId,
       dcName: clean_(dc.DC_NAME) || dcId,
       location: clean_(dc.LOCATION),
+      geoZoneKey: geoDc.zoneKey,
+      geoZoneLabel: geoDc.zoneLabel,
+      geoZoneOrder: geoDc.zoneOrder,
+      geoSubOrder: geoDc.subOrder,
       switchCount: 0,
       totalPorts: 0,
       upPorts: 0,
@@ -1210,7 +1298,6 @@ function buildNetworkTopologyInternal_(auth, options) {
         if (!ins || typeof ins !== "object") return;
         var idNum = parseInt(ins.instanceId !== undefined ? ins.instanceId : ik, 10);
         if (isNaN(idNum) || idNum < 0) return;
-        instIds.push(idNum);
         var fwdCnt = 0;
         var blkCnt = 0;
         var pMap = ins.ports && typeof ins.ports === "object" ? ins.ports : {};
@@ -1220,6 +1307,10 @@ function buildNetworkTopologyInternal_(auth, options) {
           if (st === "forwarding") fwdCnt++;
           else if (st === "discarding" || st === "blocking" || rl === "alternate" || rl === "backup") blkCnt++;
         });
+        var insVlans = clean_(ins.vlans);
+        // Saring MSTI kosong / artefak tabel default switch yang tidak memiliki port aktif maupun VLAN terpetakan
+        if (idNum > 0 && !insVlans && fwdCnt === 0 && blkCnt === 0) return;
+        instIds.push(idNum);
         instOut[String(idNum)] = {
           instanceId: idNum,
           name: clean_(ins.name) || (idNum === 0 ? "CIST (Instance 0)" : ("MSTI " + idNum)),
@@ -1227,37 +1318,57 @@ function buildNetworkTopologyInternal_(auth, options) {
           rootBridgeId: clean_(ins.rootBridgeId),
           rootCost: Number(ins.rootCost || 0),
           rootPortId: clean_(ins.rootPortId),
-          vlans: clean_(ins.vlans) || (idNum === 0 ? "default" : ""),
+          vlans: insVlans || (idNum === 0 ? "default" : ""),
           bridgePriority: ins.bridgePriority !== undefined && ins.bridgePriority !== null ? Number(ins.bridgePriority) : Number(rawMstp.bridgePriority || 32768),
           forwardingCount: fwdCnt,
           blockingCount: blkCnt
         };
       });
       instIds.sort(function(a, b) { return a - b; });
-      mstpNodeSummary = {
-        enabled: true,
-        protocol: clean_(rawMstp.protocol) || (instIds.length > 1 || clean_(rawMstp.regionName) ? "MSTP" : "STP/RSTP"),
-        regionName: clean_(rawMstp.regionName),
-        revision: Number(rawMstp.revision || 0),
-        digest: clean_(rawMstp.digest),
-        bridgeId: clean_(rawMstp.bridgeId),
-        bridgeMac: clean_(rawMstp.bridgeMac),
-        bridgePriority: Number(rawMstp.bridgePriority || 32768),
-        instanceIds: instIds,
-        instances: instOut
-      };
+      var safeRegion = clean_(rawMstp.regionName);
+      if (/^\d+$/.test(safeRegion)) safeRegion = "";
+      var safeRev = Number(rawMstp.revision || 0);
+      if (isNaN(safeRev) || safeRev < 0 || safeRev >= 65535) safeRev = 0;
+      if (instIds.length > 0 || clean_(rawMstp.bridgeId) || safeRegion) {
+        mstpNodeSummary = {
+          enabled: true,
+          protocol: clean_(rawMstp.protocol) || (instIds.length > 1 || safeRegion ? "MSTP" : "STP/RSTP"),
+          regionName: safeRegion,
+          revision: safeRev,
+          digest: clean_(rawMstp.digest),
+          bridgeId: clean_(rawMstp.bridgeId),
+          bridgeMac: clean_(rawMstp.bridgeMac),
+          bridgePriority: Number(rawMstp.bridgePriority || 32768),
+          instanceIds: instIds,
+          instances: instOut
+        };
+      }
+    }
+
+    var geo = classifyTopologyGeoCorridor_(dc, sw);
+    if (dcSummaryMap[dcId] && dcSummaryMap[dcId].geoZoneOrder === 50 && geo.zoneOrder < 50) {
+      dcSummaryMap[dcId].geoZoneKey = geo.zoneKey;
+      dcSummaryMap[dcId].geoZoneLabel = geo.zoneLabel;
+      dcSummaryMap[dcId].geoZoneOrder = geo.zoneOrder;
+      dcSummaryMap[dcId].geoSubOrder = geo.subOrder;
     }
 
     var node = {
       nodeId: swId,
       switchId: swId,
       hostname: clean_(sw.HOSTNAME) || swId,
+      sysName: clean_(tel.sysName),
       vendor: clean_(sw.VENDOR),
       model: clean_(sw.MODEL),
       managementIp: safeSw.MANAGEMENT_IP || "",
       dcId: dcId,
       dcCode: dcCode,
       dcName: dc ? clean_(dc.DC_NAME) : dcCode,
+      geoZoneKey: geo.zoneKey,
+      geoZoneLabel: geo.zoneLabel,
+      geoZoneOrder: geo.zoneOrder,
+      geoSubOrder: geo.subOrder,
+      geoSubLabel: geo.subLabel,
       rackId: rk ? clean_(rk.RACK_ID) : "",
       rackName: rk ? clean_(rk.RACK_NAME) : "",
       tier: tier,
@@ -1324,7 +1435,11 @@ function buildNetworkTopologyInternal_(auth, options) {
       if (role !== "Uplink" && !lldp && !cls && !bondingGrp) return;
 
       var lldpInfo = parseLldpNeighborTarget_(lldp);
-      var remoteSw = findInternalSwitchByText_(lldpInfo.sysName) || findInternalSwitchByText_(upTarget) || findInternalSwitchByText_(notes);
+      var ifAliasTxt = clean_(pm.ifAlias);
+      var remoteSw = findInternalSwitchByText_(lldpInfo.sysName) ||
+        findInternalSwitchByText_(upTarget) ||
+        findInternalSwitchByText_(notes) ||
+        findInternalSwitchByText_(ifAliasTxt);
       if (remoteSw && clean_(remoteSw.SWITCH_ID) === swId) remoteSw = null;
 
       var logicalLag = bondingGrp ? logicalLagPorts[bondingGrp] : null;
@@ -1674,6 +1789,17 @@ function buildNetworkTopologyInternal_(auth, options) {
 
   var dcsOut = Object.keys(dcSummaryMap).map(function(k) { return dcSummaryMap[k]; }).filter(function(d) {
     return d.switchCount > 0 || d.dcId !== "UNASSIGNED";
+  }).sort(function(a, b) {
+    return (a.geoZoneOrder || 50) - (b.geoZoneOrder || 50) ||
+      (a.geoSubOrder || 50) - (b.geoSubOrder || 50) ||
+      String(a.dcCode || "").localeCompare(String(b.dcCode || ""));
+  });
+
+  nodes.sort(function(a, b) {
+    return (a.geoZoneOrder || 50) - (b.geoZoneOrder || 50) ||
+      (a.geoSubOrder || 50) - (b.geoSubOrder || 50) ||
+      String(a.dcCode || "").localeCompare(String(b.dcCode || "")) ||
+      String(a.hostname || "").localeCompare(String(b.hostname || ""));
   });
 
   var totalCapGbps = 0;
@@ -1781,6 +1907,9 @@ function buildNetworkTopologyInternal_(auth, options) {
       forwardingLinks: b.forwardingLinks,
       blockedLinks: b.blockedLinks
     };
+  }).filter(function(inst) {
+    // Selalu tampilkan CIST (0); untuk MSTI > 0 hanya tampilkan bila benar-benar terpakai (punya VLAN atau link STP aktif)
+    return inst.instanceId === 0 || Boolean(inst.vlans) || inst.forwardingLinks > 0 || inst.blockedLinks > 0;
   }).sort(function(a, b) { return a.instanceId - b.instanceId; });
 
   var regionsList = Object.keys(mstpRegionMap).map(function(k) { return mstpRegionMap[k]; });

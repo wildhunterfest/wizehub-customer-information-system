@@ -123,9 +123,8 @@
       </div>
       <div class="flex flex-wrap items-center gap-2">
         <div class="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 gap-0.5">
-          <button type="button" id="topoModeBtn-general" class="tab-pill active !py-1 !px-2.5 !text-[11px]" onclick="setTopologyViewMode('general')">Topologi Umum</button>
-          <button type="button" id="topoModeBtn-mstp" class="tab-pill !py-1 !px-2.5 !text-[11px]" onclick="setTopologyViewMode('mstp')">Peta MSTP</button>
-          <button type="button" id="topoModeBtn-vlan" class="tab-pill !py-1 !px-2.5 !text-[11px]" onclick="setTopologyViewMode('vlan')">Trace Jalur VLAN</button>
+          <button type="button" id="topoModeBtn-general" class="tab-pill active !py-1 !px-3 !text-[11px]" onclick="setTopologyViewMode('general')">Topologi Jaringan</button>
+          <button type="button" id="topoModeBtn-mstp" class="tab-pill !py-1 !px-3 !text-[11px]" onclick="setTopologyViewMode('mstp')">MSTP &amp; Trace VLAN</button>
         </div>
         <button type="button" class="btn-secondary !py-1.5 !text-[11px]" onclick="openSnmpAuditCenter()">
           <span class="ui-ico ui-ico-xs" data-ui-icon="activity"></span><span>Log SNMP</span>
@@ -141,22 +140,22 @@
     <!-- MSTP & VLAN PATH TRACER CONTROL BAR -->
     <div id="topoMstpControlBar" class="hidden card p-4 border-brand/30 bg-orange-50/30 space-y-3">
       <div class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
-        <div class="md:col-span-3">
-          <label class="field-label" for="topoMstpInstSel">MST Instance (Spanning Tree)</label>
-          <select id="topoMstpInstSel" class="field bg-white" onchange="onTopoMstpInstanceChange()">
-            <option value="0">CIST (Instance 0)</option>
-          </select>
-        </div>
-        <div class="md:col-span-5">
-          <label class="field-label" for="topoVlanTraceInput">Lacak Pergerakan VLAN ID atau Nama Pelanggan</label>
+        <div class="md:col-span-6">
+          <label class="field-label" for="topoVlanTraceInput">Lacak Pergerakan VLAN ID atau Nama Pelanggan <span class="font-normal text-slate-400">(MSTI otomatis terdeteksi)</span></label>
           <div class="flex gap-1.5">
             <input id="topoVlanTraceInput" type="search" class="field bg-white" placeholder="Contoh: 3061 atau ketik nama client..." onkeydown="if(event.key==='Enter'){event.preventDefault();runTopoVlanTrace();}">
             <button type="button" id="topoVlanTraceBtn" class="btn-primary !px-3.5 shrink-0 !text-[11.5px]" onclick="runTopoVlanTrace()">Lacak Jalur</button>
             <button type="button" class="btn-secondary !px-2.5 shrink-0 !text-[11px]" onclick="clearTopoVlanTrace()">Reset</button>
           </div>
         </div>
-        <div class="md:col-span-4 flex flex-wrap items-center justify-end gap-2">
-          <span id="topoTraceStatusPill" class="badge badge-blue !text-[10.5px]">Mode MSTP Aktif</span>
+        <div class="md:col-span-3">
+          <label class="field-label" for="topoMstpInstSel">Filter MST Instance <span class="font-normal text-slate-400">(Opsional · Default CIST)</span></label>
+          <select id="topoMstpInstSel" class="field bg-white" onchange="onTopoMstpInstanceChange()">
+            <option value="0">Otomatis · CIST (Default)</option>
+          </select>
+        </div>
+        <div class="md:col-span-3 flex flex-wrap items-center justify-end gap-2">
+          <span id="topoTraceStatusPill" class="badge badge-blue !text-[10.5px]">CIST (Default)</span>
           <button type="button" id="topoClearFailoverBtn" class="hidden btn-danger !py-1 !px-2.5 !text-[10.5px]" onclick="clearTopoFailoverSim()">Batalkan Simulasi Putus</button>
         </div>
       </div>
@@ -186,7 +185,8 @@
         <div class="sm:col-span-3">
           <label class="field-label">Tata Letak Peta (Layout)</label>
           <select id="topoLayoutModeSel" class="field" onchange="onTopoLayoutOptionChange()">
-            <option value="hierarchy" selected>Hierarki Tier (Root / Core → Dist → Access)</option>
+            <option value="corridor" selected>Koridor Geografis (Jakarta → Priangan Timur)</option>
+            <option value="hierarchy">Hierarki Tier (Root / Core → Dist → Access)</option>
             <option value="dc">Kelompok per Data Center / POP</option>
           </select>
         </div>
