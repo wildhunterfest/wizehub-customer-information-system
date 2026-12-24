@@ -148,7 +148,7 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
 - **Verification:** `node tests/run_tests.js` (**39/39 passed**); `node tests/test_nodejs_mysql.js` (**22/22 passed**).
 
 ### 2026-12-24 — Compact 8-Bit IP & VLAN Discovery Pop-Up + 2-Hour Reminder Engine
-- **Goal / Context:** User selected compact **Opsi A (8-Bit Pixel Cabinet)** square popup (`276px`, non-crowding) to alert operators when unregistered Router Gateway IP prefixes or unlinked active switch VLANs are detected, auto-dismissing in 5.5s (pause on hover), closable via `×`, clickable straight into cataloging modals, and reminding every **2 hours** until cataloged or ignored.
+- **Goal / Context:** User selected **Opsi A (8-Bit Pixel Cabinet)** square popup (`344px`, clean card without "Reminder 2 jam" / "Abaikan" clutter text) to alert operators when unregistered Router Gateway IP prefixes or unlinked active switch VLANs are detected, auto-dismissing in 5.5s (pause on hover), closable via `×`, clickable straight into cataloging modals, and silently reminding every **2 hours** until cataloged.
 - **Changes:**
   - Added `apiGetPendingDiscoveryItems` & `apiIgnoreDiscoveryItem` (`OperationsInsightsService.js`) + hidden setting key `DISCOVERY_IGNORED_JSON` (`ReportService.js`).
   - Added compact 8-bit square popup stack (`#discoveryPopupStack` in `Index.html`, `.px-disc-*` styles in `Styles.html`, max 2 stacked cards with `+N` overflow badge, 5.5s stepped pixel countdown bar with hover-pause) and 2-hour `localStorage` reminder loop + Notification Center pending bar (`#discoveryPendingBar`) in `Scripts.html`.

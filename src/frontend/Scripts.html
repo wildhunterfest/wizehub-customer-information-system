@@ -850,7 +850,8 @@ function showCompactDiscoveryCard_(item, extraCount) {
 
   const isIp = item.kind === 'ip';
   const badgeText = isIp ? 'IP BARU' : 'VLAN BARU';
-  const titleText = isIp ? 'Prefix Belum Didata' : 'VLAN Belum Ditautkan';
+  const titleText = isIp ? 'Prefix IP Baru' : 'VLAN Baru Aktif';
+  const ctaText = isIp ? 'Data ke IPAM' : 'Data VLAN';
   const codeText = isIp ? (item.cidr || '-') : (`VLAN ${item.vlanId}`);
   const srcText = isIp
     ? [item.routerName, item.dcLabel].filter(Boolean).join(' · ')
@@ -863,23 +864,19 @@ function showCompactDiscoveryCard_(item, extraCount) {
   cardEl.innerHTML = `
     <div class="px-disc-body">
       <div class="px-disc-head">
-        <div class="flex items-center gap-1.5 min-w-0">
+        <div class="flex items-center gap-2 min-w-0">
           <span class="px-disc-tag ${isIp ? '' : 'vlan'}">${badgeText}</span>
           <span class="px-disc-title">${escapeHtml(titleText)}</span>
           ${moreHtml}
         </div>
-        <button type="button" class="px-disc-close" data-disc-action="close" title="Tutup (pengingat muncul lagi 2 jam jika belum didata)">&times;</button>
+        <button type="button" class="px-disc-close" data-disc-action="close" title="Tutup">&times;</button>
       </div>
       <div class="px-disc-meta">
         <span class="px-disc-code ${isIp ? '' : 'vlan'}">${escapeHtml(codeText)}</span>
         <span class="px-disc-src" title="${escapeHtml(srcText)}">${escapeHtml(srcText || 'Terdeteksi SNMP')}</span>
       </div>
       <div class="px-disc-foot">
-        <span class="px-disc-hint">Reminder 2 jam</span>
-        <div class="flex items-center gap-2">
-          <button type="button" class="px-disc-ignore" data-disc-action="ignore" title="Jangan ingatkan item ini lagi">Abaikan</button>
-          <button type="button" class="px-disc-cta ${isIp ? '' : 'vlan'}" data-disc-action="catalog">Data &rsaquo;</button>
-        </div>
+        <button type="button" class="px-disc-cta ${isIp ? '' : 'vlan'}" data-disc-action="catalog">${ctaText} &rsaquo;</button>
       </div>
     </div>
     <div class="px-disc-bar-track"><div class="px-disc-bar-fill ${isIp ? '' : 'vlan'}"></div></div>
@@ -891,11 +888,6 @@ function showCompactDiscoveryCard_(item, extraCount) {
     if (act === 'close') {
       ev.stopPropagation();
       dismissDiscoveryCardEl_(cardEl);
-      return;
-    }
-    if (act === 'ignore') {
-      ev.stopPropagation();
-      ignoreDiscoveryItemFromCard_(cardEl, item);
       return;
     }
     dismissDiscoveryCardEl_(cardEl);
