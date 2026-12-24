@@ -131,6 +131,21 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
 - **Live Production Bug Fix (`eb9d944`):** Fixed Huawei `HUAWEI-MSTP-MIB` OIDs to official `.4.1.11`/`.12` (Oper Region/Rev), `.4.1.19.1.*` (Instance Table + 256B Low/High VLAN bitmasks), and `.4.1.20.1.*` (Port Table `.2` state / `.33` role), added 64B VLAN bitmask guard, and filtered out unconfigured empty MSTIs & bare-digit region artifacts (`"3"` / `rev 65535`).
 - **Verification:** `tests/run_tests.js` **38/38 passed**; `tests/test_nodejs_mysql.js` **21/21 passed**.
 
+### 2026-12-24 — Session Management Pro, Live SSE Push, Inter-DC Manual Links, 30d SLA & Optical Watchlist, Alert Routing & Bulk Ops (`c4ccf06`, `421be18`)
+- **Goal / Context:** Full 5-package operational upgrade requested by user: enterprise session visibility/control, full Jakarta→Priangan Timur inter-DC link coverage (DWDM/Metro), instant NOC push without polling lag, monthly SLA & SFP optical degradation analytics with `.xlsx` export, and regional alert routing + bulk NOC/CRM actions.
+- **Changes:**
+  1. **Session Management Pro:** Persistent `SESSION_REGISTRY_V1` in `KV_STORE`, IP & parsed device/browser tracking (injected from Express `/api/rpc`), **Remember Me (7 days)** vs 6h default, expiry warning banner + `apiExtendSession`, Admin Online Users / Force Logout / Kick All (`apiGetActiveSessions`, `apiRevokeSession`, `apiRevokeAllUserSessions`), User "My Active Devices / Logout Perangkat Lain", auto-revocation on password change/reset, role change, or deactivation (`AuthService.js`, `UserService.js`, `Index.html`, `Settings.html`, `Components.html`, `Scripts.html`), plus sanitized `GET /api/v1/settings/sessions`.
+  2. **Inter-DC Auto-POP & Manual Backbone Links:** Added `findInternalSwitchByPopHint_` in `OperationsInsightsService.js` (14 Jakarta/West Java POP keywords, skips external IXP/Transit/CDN) + pinned `TOPOLOGY_MANUAL_LINKS_JSON` CRUD (`apiGetTopologyManualLinks`, `apiSaveTopologyManualLink`, `apiDeleteTopologyManualLink`, REST `/api/v1/topology/manual-links`, `LLDP`/`Auto-POP`/`Manual / Metro` badges).
+  3. **Real-Time NOC Live Push (Zero-Dep SSE):** Added `lib/liveEventBus.js` and `GET /api/events/stream` in `server.js` (session-authenticated, 25s heartbeat, `X-Accel-Buffering: no`, broadcasts `snmp_event` from poller/trap and targeted `session_revoked` on force logout) + frontend `EventSource` client (`LIVE SSE` indicator) and `/health` `liveSse` status.
+  4. **30-Day Monthly SLA & SFP Optical Degradation Report + `.xlsx`:** Bumped default MySQL `SNMP_TELEMETRY_HISTORY` retention from 7d to **30d** (max 90d) and added `TelemetryHistoryStore.computeMonthlySla(days)` aggregating per-switch uptime %, outages, downtime/MTTR, peaks, and per-port optical baseline-vs-latest Rx dBm delta (`>= 2.0 dB` drop -> `DEGRADING`, `<= -26 dBm` -> `CRITICAL`); wired `apiGetSlaMonthlyReport`, 3-sheet `apiExportSlaMonthlyExcel`, `Reports.html` `SLA & Optik Bulanan` tab, and `GET /api/v1/reports/sla-monthly`.
+  5. **Regional Alert Routing + Bulk DC Maintenance Mute + Bulk Customer Actions:** Added `SNMP_ALERT_ROUTES_JSON` per corridor/DC Telegram/Webhook routing with strict secret masking (`apiGetAlertRoutes`, `apiSaveAlertRoute`, `apiDeleteAlertRoute`), 1-click DC mute (`apiBulkToggleDcMaintenance`), and batch customer status/staff update (`apiBulkUpdateCustomers`, max 200/batch).
+- **Gotchas / Invariants Added:**
+  - `lib/restApiV1.js` `createInternalAdminSession()` creates an ephemeral `EPH-*` cache entry directly without touching `SESSION_REGISTRY_V1`, preventing `X-API-Key` requests from polluting Admin Online Users.
+  - Always register `GET /api/v1/reports/sla-monthly` **above** `GET /api/v1/reports/:type` in `lib/restApiV1.js`.
+  - Keep `TOPOLOGY_MANUAL_LINKS_JSON` and `SNMP_ALERT_ROUTES_JSON` in `INTERNAL_HIDDEN_SETTING_KEYS` (`ReportService.js`) so tokens/internal JSON never leak via `apiGetSystemSettings`.
+  - `apiGetSlaMonthlyReport` uses `"interconnection:view"` (`Config.js` has no `"report:view"` permission); Stage 13 `.icon-excel` button count is now **7**.
+- **Verification:** `node tests/run_tests.js` (**39/39 passed**); `node tests/test_nodejs_mysql.js` (**22/22 passed**).
+
 ---
 
 ## 7. Entry Template for Future AI Sessions
