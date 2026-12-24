@@ -1058,6 +1058,129 @@ function isManageableSnmpInterfaceName_(rawName, ifType) {
   return false;
 }
 
+function normalizeMstpStateName_(raw) {
+  var s = clean_(raw).toLowerCase();
+  if (!s) return "";
+  if (s === "forwarding" || s === "fwd" || s === "5") return "Forwarding";
+  if (s === "discarding" || s === "blocking" || s === "blk" || s === "disc" || s === "2") return "Discarding";
+  if (s === "learning" || s === "lrn" || s === "4") return "Learning";
+  if (s === "listening" || s === "lsn" || s === "3") return "Listening";
+  if (s === "disabled" || s === "broken" || s === "1" || s === "6") return "Disabled";
+  return clean_(raw);
+}
+
+function normalizeMstpRoleName_(raw) {
+  var s = clean_(raw).toLowerCase();
+  if (!s) return "";
+  if (s === "root" || s === "rp") return "Root";
+  if (s === "designated" || s === "desg" || s === "dp") return "Designated";
+  if (s === "alternate" || s === "altn" || s === "alt") return "Alternate";
+  if (s === "backup" || s === "bak" || s === "bkup") return "Backup";
+  if (s === "master" || s === "mstr" || s === "boundary") return "Master";
+  if (s === "disabled" || s === "dis") return "Disabled";
+  return clean_(raw);
+}
+
+function normalizeIncomingMstpTelemetry_(rawMstp, ifMap, swPortsAll) {
+  if (!rawMstp || typeof rawMstp !== "object") return null;
+  var byNormName = {};
+  (swPortsAll || []).forEach(function(p) {
+    var pid = clean_(p.PORT_ID);
+    if (!pid) return;
+    var pNm = clean_(p.PORT_NAME);
+    if (pNm) {
+      byNormName[pNm.toLowerCase()] = pid;
+      byNormName[normalizeSnmpPortToken_(pNm)] = pid;
+      if (isBondingPortRow_(p)) {
+        var bNorm = normalizeBondingName_(pNm);
+        if (bNorm) byNormName[bNorm.toLowerCase()] = pid;
+      }
+    }
+  });
+  var resolvePid = function(entry) {
+    if (!entry) return "";
+    if (clean_(entry.portId)) return clean_(entry.portId);
+    var ifIdx = clean_(entry.ifIndex);
+    if (ifIdx && ifMap && ifMap[ifIdx]) return clean_(ifMap[ifIdx]);
+    var pNm = clean_(entry.portName);
+    if (pNm) {
+      var direct = byNormName[pNm.toLowerCase()] || byNormName[normalizeSnmpPortToken_(pNm)];
+      if (direct) return direct;
+      var bNorm = normalizeBondingName_(pNm);
+      if (bNorm && byNormName[bNorm.toLowerCase()]) return byNormName[bNorm.toLowerCase()];
+    }
+    return "";
+  };
+
+  var rawInsts = rawMstp.instances && typeof rawMstp.instances === "object" ? rawMstp.instances : {};
+  var normInsts = {};
+  var instKeys = Object.keys(rawInsts);
+  for (var ki = 0; ki < instKeys.length; ki++) {
+    var k = String(instKeys[ki]);
+    var inst = rawInsts[k];
+    if (!inst || typeof inst !== "object") continue;
+    var instIdNum = parseInt(inst.instanceId !== undefined ? inst.instanceId : k, 10);
+    if (isNaN(instIdNum) || instIdNum < 0) continue;
+    var kStr = String(instIdNum);
+    var portsOut = {};
+    var rawPorts = inst.ports;
+    if (Array.isArray(rawPorts)) {
+      rawPorts.forEach(function(pe) {
+        var pid = resolvePid(pe);
+        if (!pid) return;
+        portsOut[pid] = {
+          state: normalizeMstpStateName_(pe.state),
+          role: normalizeMstpRoleName_(pe.role),
+          cost: (pe.cost !== undefined && pe.cost !== null && isFinite(Number(pe.cost))) ? Number(pe.cost) : null,
+          designatedBridge: clean_(pe.designatedBridge),
+          ifIndex: clean_(pe.ifIndex)
+        };
+      });
+    } else if (rawPorts && typeof rawPorts === "object") {
+      Object.keys(rawPorts).forEach(function(pk) {
+        var pe = rawPorts[pk];
+        if (!pe || typeof pe !== "object") return;
+        var pid = resolvePid(Object.assign({ ifIndex: /^\d+$/.test(pk) ? pk : "", portId: /^PRT-/i.test(pk) ? pk : "", portName: pk }, pe));
+        if (!pid) return;
+        portsOut[pid] = {
+          state: normalizeMstpStateName_(pe.state),
+          role: normalizeMstpRoleName_(pe.role),
+          cost: (pe.cost !== undefined && pe.cost !== null && isFinite(Number(pe.cost))) ? Number(pe.cost) : null,
+          designatedBridge: clean_(pe.designatedBridge),
+          ifIndex: clean_(pe.ifIndex)
+        };
+      });
+    }
+    var rootPortPid = "";
+    if (clean_(inst.rootPortId)) rootPortPid = clean_(inst.rootPortId);
+    else if (clean_(inst.rootPortIfIndex) && ifMap && ifMap[clean_(inst.rootPortIfIndex)]) rootPortPid = clean_(ifMap[clean_(inst.rootPortIfIndex)]);
+    else if (clean_(inst.rootPortName)) rootPortPid = resolvePid({ portName: inst.rootPortName });
+
+    normInsts[kStr] = {
+      instanceId: instIdNum,
+      name: clean_(inst.name) || (instIdNum === 0 ? "CIST (Instance 0)" : ("MSTI " + instIdNum)),
+      rootBridgeId: clean_(inst.rootBridgeId),
+      isRoot: isTrue_(inst.isRoot),
+      rootCost: (inst.rootCost !== undefined && inst.rootCost !== null && isFinite(Number(inst.rootCost))) ? Number(inst.rootCost) : 0,
+      rootPortId: rootPortPid,
+      vlans: clean_(inst.vlans) || (instIdNum === 0 ? "default" : ""),
+      bridgePriority: (inst.bridgePriority !== undefined && inst.bridgePriority !== null && isFinite(Number(inst.bridgePriority))) ? Number(inst.bridgePriority) : null,
+      ports: portsOut
+    };
+  }
+  if (!Object.keys(normInsts).length && !clean_(rawMstp.bridgeId) && !clean_(rawMstp.regionName)) return null;
+  return {
+    protocol: clean_(rawMstp.protocol) || (Object.keys(normInsts).length > 1 || clean_(rawMstp.regionName) ? "MSTP" : "STP/RSTP"),
+    regionName: clean_(rawMstp.regionName),
+    revision: (rawMstp.revision !== undefined && rawMstp.revision !== null && isFinite(Number(rawMstp.revision))) ? Number(rawMstp.revision) : 0,
+    digest: clean_(rawMstp.digest),
+    bridgeId: clean_(rawMstp.bridgeId),
+    bridgeMac: clean_(rawMstp.bridgeMac),
+    bridgePriority: (rawMstp.bridgePriority !== undefined && rawMstp.bridgePriority !== null && isFinite(Number(rawMstp.bridgePriority))) ? Number(rawMstp.bridgePriority) : 32768,
+    instances: normInsts
+  };
+}
+
 function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
   var payload = pollSnapshot && typeof pollSnapshot === "object" ? Object.assign({}, pollSnapshot) : {};
   var settings = getSettingsMap_();
@@ -1748,6 +1871,13 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     }
   }
 
+  var nextMstp = null;
+  if (payload.mstp && typeof payload.mstp === "object") {
+    nextMstp = normalizeIncomingMstpTelemetry_(payload.mstp, ifMap, swPorts.concat(newPortsBatch));
+  } else if (prevTelemetry.mstp && typeof prevTelemetry.mstp === "object") {
+    nextMstp = prevTelemetry.mstp;
+  }
+
   var nextTelemetry = {
     uptimeSeconds: nextUptime || 0,
     cpuPct: (inTel.cpuPct !== undefined && inTel.cpuPct !== null) ? Number(inTel.cpuPct) : (prevTelemetry.cpuPct !== undefined ? prevTelemetry.cpuPct : null),
@@ -1761,6 +1891,7 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
     polledTier: clean_(payload.polledTier) || "full",
     updatedAt: new Date(pollNowMs).toISOString(),
     history: prevSwHistory,
+    mstp: nextMstp,
     ports: nextPortMetrics
   };
 

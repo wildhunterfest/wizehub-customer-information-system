@@ -6037,6 +6037,104 @@ function runTests() {
   assert.strictEqual(portHistCsv.success, true);
   assert.ok(portHistCsv.content.includes('Timestamp_ISO,Switch,Port,Oper_Up,In_bps') && portHistCsv.rowCount >= 3);
 
+  // =========================================================================
+  // 38. MSTP Topology Discovery, VLAN Path Tracer, FDB Hops & Failover Sim
+  // =========================================================================
+  console.log('Stage 38: MSTP Spanning Tree Topology, VLAN Path Tracer, Pruning Audit & Failover Simulator...');
+  // Build a 3-switch ring (Core Root <-> Dist-A <-> Dist-B <-> Core Root) where Dist-A <-> Dist-B is Alternate/Discarding on MSTI 1 (VLAN 3888)!
+  const swRingRoot = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: rack37.DC_ID, rackId: rack37.RACK_ID, hostname: 'SW-MSTP-CORE-ROOT', vendor: 'Huawei', model: 'CE6881-48S6CQ',
+    managementIp: '10.99.4.1', snmpVersion: 'v2c', snmpCommunity: 'mstp-ro', status: 'Active'
+  });
+  const swRingA = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: rack37.DC_ID, rackId: rack37.RACK_ID, hostname: 'SW-MSTP-DIST-A', vendor: 'Arista', model: 'DCS-7050S-52-R',
+    managementIp: '10.99.4.2', snmpVersion: 'v2c', snmpCommunity: 'mstp-ro', status: 'Active'
+  });
+  const swRingB = vlanBox.apiSaveSwitch(vlanTok, {
+    dcId: rack37.DC_ID, rackId: rack37.RACK_ID, hostname: 'SW-MSTP-DIST-B', vendor: 'Ruijie', model: 'RG-S6220-48XS6QXS',
+    managementIp: '10.99.4.3', snmpVersion: 'v2c', snmpCommunity: 'mstp-ro', status: 'Active'
+  });
+
+  // Poll MSTP + LLDP + VLAN 3888 + FDB MAC on all 3 ring switches
+  vlanBox.ingestSnmpPollSnapshotInternal_('SNMP_POLLER', {
+    switchId: swRingRoot.switchId,
+    ports: [
+      { ifIndex: '1', portName: '100GE1/0/1', portType: '100G QSFP28', operStatus: 'Up', lldpNeighbor: 'SW-MSTP-DIST-A (Ethernet1)', allowedVlans: [3888, 3889], macList: [{ mac: 'AA:BB:CC:00:00:01', vlan: '3888' }] },
+      { ifIndex: '2', portName: '100GE1/0/2', portType: '100G QSFP28', operStatus: 'Up', lldpNeighbor: 'SW-MSTP-DIST-B (Te0/1)', allowedVlans: [3888, 3889] }
+    ],
+    vlans: [{ vlanId: '3888', vlanName: 'CUST-MSTP-3888' }],
+    mstp: {
+      protocol: 'MSTP', regionName: 'CIFO-RING', revision: 2, digest: 'abcd1234',
+      bridgeId: '4096:00:11:22:33:44:01', bridgePriority: 4096,
+      instances: {
+        '0': { instanceId: 0, isRoot: true, rootBridgeId: '4096:00:11:22:33:44:01', rootCost: 0, vlans: 'default', ports: { '1': { state: 'Forwarding', role: 'Designated', cost: 200 }, '2': { state: 'Forwarding', role: 'Designated', cost: 200 } } },
+        '1': { instanceId: 1, isRoot: true, rootBridgeId: '4096:00:11:22:33:44:01', rootCost: 0, vlans: '3800-3899', bridgePriority: 4096, ports: { '1': { state: 'Forwarding', role: 'Designated', cost: 200 }, '2': { state: 'Forwarding', role: 'Designated', cost: 200 } } }
+      }
+    }
+  });
+  vlanBox.ingestSnmpPollSnapshotInternal_('SNMP_POLLER', {
+    switchId: swRingA.switchId,
+    ports: [
+      { ifIndex: '1', portName: 'Ethernet1', portType: '10G SFP+', operStatus: 'Up', lldpNeighbor: 'SW-MSTP-CORE-ROOT (100GE1/0/1)', allowedVlans: [3888, 3889], macList: [{ mac: 'AA:BB:CC:00:00:01', vlan: '3888' }] },
+      { ifIndex: '2', portName: 'Ethernet2', portType: '10G SFP+', operStatus: 'Up', lldpNeighbor: 'SW-MSTP-DIST-B (Te0/2)', allowedVlans: [3888, 3889] },
+      { ifIndex: '10', portName: 'Ethernet10', portType: '10G SFP+', operStatus: 'Up', ifAlias: 'PT-RING-CLIENT', pvid: '3888', untaggedVlans: [3888], macList: [{ mac: 'AA:BB:CC:00:00:01', vlan: '3888' }] }
+    ],
+    vlans: [{ vlanId: '3888', vlanName: 'CUST-MSTP-3888' }],
+    mstp: {
+      protocol: 'MSTP', regionName: 'CIFO-RING', revision: 2, digest: 'abcd1234',
+      bridgeId: '16384:00:11:22:33:44:02', bridgePriority: 16384,
+      instances: {
+        '0': { instanceId: 0, isRoot: false, rootBridgeId: '4096:00:11:22:33:44:01', rootCost: 2000, ports: { '1': { state: 'Forwarding', role: 'Root', cost: 2000 }, '2': { state: 'Forwarding', role: 'Designated', cost: 2000 } } },
+        '1': { instanceId: 1, isRoot: false, rootBridgeId: '4096:00:11:22:33:44:01', rootCost: 2000, vlans: '3800-3899', bridgePriority: 16384, ports: { '1': { state: 'Forwarding', role: 'Root', cost: 2000 }, '2': { state: 'Forwarding', role: 'Designated', cost: 2000 } } }
+      }
+    }
+  });
+  vlanBox.ingestSnmpPollSnapshotInternal_('SNMP_POLLER', {
+    switchId: swRingB.switchId,
+    ports: [
+      { ifIndex: '1', portName: 'Te0/1', portType: '10G SFP+', operStatus: 'Up', lldpNeighbor: 'SW-MSTP-CORE-ROOT (100GE1/0/2)', allowedVlans: [3888, 3889] },
+      { ifIndex: '2', portName: 'Te0/2', portType: '10G SFP+', operStatus: 'Up', lldpNeighbor: 'SW-MSTP-DIST-A (Ethernet2)', allowedVlans: [3888, 3889] }
+    ],
+    vlans: [{ vlanId: '3888', vlanName: 'CUST-MSTP-3888' }],
+    mstp: {
+      protocol: 'MSTP', regionName: 'CIFO-RING', revision: 2, digest: 'abcd1234',
+      bridgeId: '32768:00:11:22:33:44:03', bridgePriority: 32768,
+      instances: {
+        '0': { instanceId: 0, isRoot: false, rootBridgeId: '4096:00:11:22:33:44:01', rootCost: 2000, ports: { '1': { state: 'Forwarding', role: 'Root', cost: 2000 }, '2': { state: 'Discarding', role: 'Alternate', cost: 2000 } } },
+        '1': { instanceId: 1, isRoot: false, rootBridgeId: '4096:00:11:22:33:44:01', rootCost: 2000, vlans: '3800-3899', bridgePriority: 32768, ports: { '1': { state: 'Forwarding', role: 'Root', cost: 2000 }, '2': { state: 'Discarding', role: 'Alternate', cost: 2000 } } }
+      }
+    }
+  });
+
+  // 38a. Verify MSTP topology overview & link states
+  const topo38 = vlanBox.apiGetNetworkTopology(vlanTok, {});
+  assert.ok(topo38.mstpOverview && topo38.mstpOverview.stpEnabledSwitches >= 3, 'Topology must report MSTP enabled switches');
+  const msti1Ov = topo38.mstpOverview.availableInstances.find(i => i.instanceId === 1);
+  assert.ok(msti1Ov && msti1Ov.rootSwitchIds.includes(swRingRoot.switchId), 'MSTI 1 must identify SW-MSTP-CORE-ROOT as Root Bridge');
+  assert.strictEqual(msti1Ov.forwardingLinks, 2, 'Ring must have 2 Forwarding links on MSTI 1');
+  assert.strictEqual(msti1Ov.blockedLinks, 1, 'Ring must have 1 Blocked/Alternate link on MSTI 1');
+
+  // 38b. Trace VLAN 3888 -> resolves MSTI 1, 2 active forwarding hops, 1 blocked backup link, 1 client endpoint & FDB MAC confirmation!
+  const tr3888 = vlanBox.apiTraceVlanMstpPath(vlanTok, { query: '3888' });
+  assert.strictEqual(tr3888.success, true);
+  assert.strictEqual(tr3888.mode, 'vlan');
+  assert.strictEqual(tr3888.vlanId, 3888);
+  assert.strictEqual(tr3888.instanceId, 1, 'VLAN 3888 must automatically map to MSTI 1 (3800-3899)');
+  assert.strictEqual(tr3888.summary.activeForwardLinks, 2);
+  assert.strictEqual(tr3888.summary.blockedBackupLinks, 1);
+  assert.ok(tr3888.endpoints.some(e => e.switchId === swRingA.switchId && e.portName === 'Ethernet10'), 'VLAN 3888 trace must find SNMP Access client port on SW-MSTP-DIST-A');
+  assert.ok(tr3888.fdbSwitchIds.includes(swRingRoot.switchId) && tr3888.fdbSwitchIds.includes(swRingA.switchId), 'VLAN 3888 trace must confirm live FDB MAC hops');
+  assert.ok(tr3888.hopSteps.length === 2, 'VLAN 3888 active tree must list 2 ordered hops from Root Bridge');
+
+  // 38c. Simulate Link Cut on Root <-> Dist-A -> Blocked link Dist-A <-> Dist-B must become failover_reroute!
+  const rootToALink = topo38.links.find(lk => lk.isInternal && ((lk.sourceId === swRingRoot.switchId && lk.targetId === swRingA.switchId) || (lk.sourceId === swRingA.switchId && lk.targetId === swRingRoot.switchId)));
+  const aToBLink = topo38.links.find(lk => lk.isInternal && ((lk.sourceId === swRingA.switchId && lk.targetId === swRingB.switchId) || (lk.sourceId === swRingB.switchId && lk.targetId === swRingA.switchId)));
+  assert.ok(rootToALink && aToBLink);
+  const simFail = vlanBox.apiTraceVlanMstpPath(vlanTok, { query: '3888', failedLinkId: rootToALink.linkId });
+  assert.strictEqual(simFail.linkStates[rootToALink.linkId].status, 'link_down');
+  assert.strictEqual(simFail.linkStates[aToBLink.linkId].status, 'failover_reroute', 'Cutting Root<->Dist-A must promote blocked Dist-A<->Dist-B link to failover_reroute');
+  assert.ok(simFail.audits.some(a => a.code === 'FAILOVER_READY'));
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

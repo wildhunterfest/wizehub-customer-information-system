@@ -7799,13 +7799,278 @@ async function executeGlobalSearchItem(idx) {
   }
 }
 
-/**************** 4. NETWORK TOPOLOGY MAP (LLDP + LAG + INFRA) ****************/
+/**************** 4. NETWORK TOPOLOGY MAP 2.0 (HIERARCHICAL + MSTP + VLAN PATH TRACER) ****************/
+
+const topoUiState = {
+  mode: 'general',          // 'general' | 'mstp' | 'vlan'
+  layout: 'hierarchy',      // 'hierarchy' | 'dc'
+  instanceId: 0,
+  traceQuery: '',
+  failedLinkId: '',
+  traceData: null,
+  expanded: false,
+  hoverNodeId: '',
+  vp: { scale: 1, tx: 20, ty: 20, contentW: 1100, contentH: 560, dragging: false, startX: 0, startY: 0, origTx: 0, origTy: 0 }
+};
 
 function onTopoSearchInput() {
   clearTimeout(state.topoSearchTimer);
   state.topoSearchTimer = setTimeout(() => {
     loadNetworkTopologyView();
   }, 220);
+}
+
+function setTopologyViewMode(mode) {
+  topoUiState.mode = (mode === 'mstp' || mode === 'vlan') ? mode : 'general';
+  ['general', 'mstp', 'vlan'].forEach(m => {
+    const btn = document.getElementById('topoModeBtn-' + m);
+    if (btn) btn.classList.toggle('active', m === topoUiState.mode);
+  });
+  const mstpBar = document.getElementById('topoMstpControlBar');
+  if (mstpBar) mstpBar.classList.toggle('hidden', topoUiState.mode === 'general');
+
+  // Dalam mode MSTP / Trace VLAN, fokus ke graf L2 antar-switch (sembunyikan cloud eksternal secara default agar bersih)
+  const extChk = document.getElementById('topoShowExtChk');
+  if (extChk) extChk.checked = topoUiState.mode === 'general';
+
+  if (topoUiState.mode === 'general') {
+    topoUiState.failedLinkId = '';
+    topoUiState.traceData = null;
+    if (state.topologyData) {
+      renderNetworkTopologySvg(state.topologyData, true);
+      renderTopologyLinksTable(state.topologyData);
+      renderTopologyDefaultInspector();
+    }
+  } else if (topoUiState.mode === 'mstp') {
+    topoUiState.traceQuery = '';
+    const vInp = document.getElementById('topoVlanTraceInput');
+    if (vInp) vInp.value = '';
+    runTopoMstpOrVlanTrace();
+  } else if (topoUiState.mode === 'vlan') {
+    const vInp = document.getElementById('topoVlanTraceInput');
+    if (vInp) vInp.focus();
+    if (topoUiState.traceQuery || (vInp && vInp.value.trim())) {
+      runTopoVlanTrace();
+    } else {
+      runTopoMstpOrVlanTrace();
+    }
+  }
+}
+
+function onTopoMstpInstanceChange() {
+  const sel = document.getElementById('topoMstpInstSel');
+  topoUiState.instanceId = sel ? (parseInt(sel.value, 10) || 0) : 0;
+  topoUiState.failedLinkId = '';
+  runTopoMstpOrVlanTrace();
+}
+
+function runTopoVlanTrace() {
+  const vInp = document.getElementById('topoVlanTraceInput');
+  const q = vInp ? String(vInp.value || '').trim() : '';
+  topoUiState.traceQuery = q;
+  topoUiState.failedLinkId = '';
+  if (q && topoUiState.mode === 'general') {
+    topoUiState.mode = 'vlan';
+    ['general', 'mstp', 'vlan'].forEach(m => {
+      document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === 'vlan');
+    });
+    document.getElementById('topoMstpControlBar')?.classList.remove('hidden');
+    const extChk = document.getElementById('topoShowExtChk');
+    if (extChk) extChk.checked = false;
+  }
+  runTopoMstpOrVlanTrace();
+}
+
+function clearTopoVlanTrace() {
+  topoUiState.traceQuery = '';
+  topoUiState.failedLinkId = '';
+  const vInp = document.getElementById('topoVlanTraceInput');
+  if (vInp) vInp.value = '';
+  if (topoUiState.mode === 'vlan') topoUiState.mode = 'mstp';
+  ['general', 'mstp', 'vlan'].forEach(m => {
+    document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === topoUiState.mode);
+  });
+  runTopoMstpOrVlanTrace();
+}
+
+function simulateTopoLinkFailover(linkId) {
+  topoUiState.failedLinkId = (topoUiState.failedLinkId === linkId) ? '' : (linkId || '');
+  if (topoUiState.mode === 'general') {
+    topoUiState.mode = 'mstp';
+    ['general', 'mstp', 'vlan'].forEach(m => {
+      document.getElementById('topoModeBtn-' + m)?.classList.toggle('active', m === 'mstp');
+    });
+    document.getElementById('topoMstpControlBar')?.classList.remove('hidden');
+  }
+  runTopoMstpOrVlanTrace();
+}
+
+function clearTopoFailoverSim() {
+  topoUiState.failedLinkId = '';
+  runTopoMstpOrVlanTrace();
+}
+
+function onTopoLayoutOptionChange() {
+  const laySel = document.getElementById('topoLayoutModeSel');
+  topoUiState.layout = laySel ? (laySel.value || 'hierarchy') : 'hierarchy';
+  if (state.topologyData) renderNetworkTopologySvg(state.topologyData, true);
+}
+
+function toggleTopologyFullscreen() {
+  topoUiState.expanded = !topoUiState.expanded;
+  const stageCard = document.getElementById('topoStageCard');
+  const inspCard = document.getElementById('topoInspectorCard');
+  const mapEl = document.getElementById('topoMapContainer');
+  const btn = document.getElementById('topoFullscreenBtn');
+  if (stageCard && inspCard) {
+    stageCard.classList.toggle('xl:col-span-8', !topoUiState.expanded);
+    stageCard.classList.toggle('xl:col-span-12', topoUiState.expanded);
+    inspCard.classList.toggle('xl:col-span-4', !topoUiState.expanded);
+    inspCard.classList.toggle('xl:col-span-12', topoUiState.expanded);
+  }
+  if (mapEl) mapEl.classList.toggle('topo-stage-expanded', topoUiState.expanded);
+  if (btn) btn.textContent = topoUiState.expanded ? 'Normal' : 'Lebar';
+  setTimeout(() => fitTopologyToView(), 60);
+}
+
+function applyTopologyViewportTransform() {
+  const g = document.querySelector('#topoMapContainer [data-topo-viewport="1"]');
+  if (g) {
+    const vp = topoUiState.vp;
+    g.setAttribute('transform', `translate(${vp.tx.toFixed(1)}, ${vp.ty.toFixed(1)}) scale(${vp.scale.toFixed(3)})`);
+  }
+  const zLbl = document.getElementById('topoZoomLabel');
+  if (zLbl) zLbl.textContent = `${Math.round(topoUiState.vp.scale * 100)}%`;
+}
+
+function zoomTopologyBy(factor) {
+  const wrap = document.getElementById('topoMapContainer');
+  if (!wrap) return;
+  const vp = topoUiState.vp;
+  const cx = wrap.clientWidth / 2;
+  const cy = wrap.clientHeight / 2;
+  const nextScale = Math.max(0.32, Math.min(2.2, vp.scale * factor));
+  const ratio = nextScale / vp.scale;
+  vp.tx = cx - (cx - vp.tx) * ratio;
+  vp.ty = cy - (cy - vp.ty) * ratio;
+  vp.scale = nextScale;
+  applyTopologyViewportTransform();
+}
+
+function fitTopologyToView() {
+  const wrap = document.getElementById('topoMapContainer');
+  if (!wrap) return;
+  const vp = topoUiState.vp;
+  const w = Math.max(320, wrap.clientWidth || 860);
+  const h = Math.max(320, wrap.clientHeight || 540);
+  const pad = 28;
+  const sx = (w - pad * 2) / Math.max(1, vp.contentW);
+  const sy = (h - pad * 2) / Math.max(1, vp.contentH);
+  vp.scale = Math.max(0.38, Math.min(1.12, Math.min(sx, sy)));
+  vp.tx = (w - vp.contentW * vp.scale) / 2;
+  vp.ty = Math.max(16, (h - vp.contentH * vp.scale) / 2);
+  applyTopologyViewportTransform();
+}
+
+function bindTopologyPanZoom(wrap) {
+  if (!wrap || wrap.dataset.pzBound === '1') return;
+  wrap.dataset.pzBound = '1';
+  wrap.addEventListener('mousedown', ev => {
+    if (ev.button !== 0 || ev.target.closest('.topo-svg-node, .topo-svg-link')) return;
+    topoUiState.vp.dragging = true;
+    topoUiState.vp.startX = ev.clientX;
+    topoUiState.vp.startY = ev.clientY;
+    topoUiState.vp.origTx = topoUiState.vp.tx;
+    topoUiState.vp.origTy = topoUiState.vp.ty;
+    wrap.classList.add('is-panning');
+  });
+  window.addEventListener('mousemove', ev => {
+    if (!topoUiState.vp.dragging) return;
+    topoUiState.vp.tx = topoUiState.vp.origTx + (ev.clientX - topoUiState.vp.startX);
+    topoUiState.vp.ty = topoUiState.vp.origTy + (ev.clientY - topoUiState.vp.startY);
+    applyTopologyViewportTransform();
+  });
+  window.addEventListener('mouseup', () => {
+    if (!topoUiState.vp.dragging) return;
+    topoUiState.vp.dragging = false;
+    wrap.classList.remove('is-panning');
+  });
+  wrap.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const rect = wrap.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const my = ev.clientY - rect.top;
+    const vp = topoUiState.vp;
+    const factor = ev.deltaY < 0 ? 1.12 : 0.89;
+    const nextScale = Math.max(0.32, Math.min(2.2, vp.scale * factor));
+    const ratio = nextScale / vp.scale;
+    vp.tx = mx - (mx - vp.tx) * ratio;
+    vp.ty = my - (my - vp.ty) * ratio;
+    vp.scale = nextScale;
+    applyTopologyViewportTransform();
+  }, { passive: false });
+}
+
+async function runTopoMstpOrVlanTrace() {
+  const dcId = valueOf('topoDcFilter');
+  const pill = document.getElementById('topoTraceStatusPill');
+  const clrFailBtn = document.getElementById('topoClearFailoverBtn');
+  if (pill) pill.textContent = 'Menganalisis jalur...';
+  try {
+    const tr = await apiCall('apiTraceVlanMstpPath', {
+      query: topoUiState.traceQuery,
+      instanceId: topoUiState.traceQuery ? '' : String(topoUiState.instanceId),
+      failedLinkId: topoUiState.failedLinkId,
+      dcId
+    });
+    topoUiState.traceData = tr;
+    if (tr.mode === 'vlan' && tr.vlanId) {
+      topoUiState.instanceId = tr.instanceId || 0;
+      const instSel = document.getElementById('topoMstpInstSel');
+      if (instSel && [...instSel.options].some(o => String(o.value) === String(tr.instanceId))) {
+        instSel.value = String(tr.instanceId);
+      }
+      if (pill) {
+        pill.className = 'badge badge-orange !text-[10.5px]';
+        pill.textContent = `VLAN ${tr.vlanId} · ${tr.instanceName} (${tr.summary.activeForwardLinks} Aktif · ${tr.summary.blockedBackupLinks} Blocked)`;
+      }
+    } else {
+      if (pill) {
+        pill.className = 'badge badge-blue !text-[10.5px]';
+        pill.textContent = `${tr.instanceName} · ${tr.summary.activeForwardLinks} Forwarding · ${tr.summary.blockedBackupLinks} Blocked`;
+      }
+    }
+    if (clrFailBtn) clrFailBtn.classList.toggle('hidden', !topoUiState.failedLinkId);
+    renderTopoMstpAudits(tr.audits || []);
+    if (state.topologyData) {
+      renderNetworkTopologySvg(state.topologyData, false);
+      renderTopologyLinksTable(state.topologyData);
+    }
+    renderTopologyTraceInspector(tr);
+  } catch (err) {
+    if (pill) pill.textContent = 'Gagal trace';
+    showToast(err.message || 'Gagal menganalisis jalur MSTP/VLAN.', 'error');
+  }
+}
+
+function renderTopoMstpAudits(audits) {
+  const bar = document.getElementById('topoMstpAuditBar');
+  if (!bar) return;
+  if (!audits || !audits.length) {
+    bar.classList.add('hidden');
+    bar.innerHTML = '';
+    return;
+  }
+  bar.classList.remove('hidden');
+  bar.innerHTML = audits.slice(0, 4).map(a => {
+    const cls = a.severity === 'CRITICAL'
+      ? 'border-rose-200 bg-rose-50 text-rose-900'
+      : (a.severity === 'WARNING' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-sky-200 bg-sky-50 text-sky-900');
+    return `<div class="rounded-lg border px-3 py-1.5 text-[11px] flex flex-wrap items-center justify-between gap-2 ${cls}">
+      <span><b>${escapeHtml(a.title)}:</b> ${escapeHtml(a.detail || '')}</span>
+      <span class="font-mono text-[9.5px] font-bold uppercase opacity-75">${escapeHtml(a.code || a.severity)}</span>
+    </div>`;
+  }).join('');
 }
 
 async function loadNetworkTopologyView() {
@@ -7826,9 +8091,32 @@ async function loadNetworkTopologyView() {
       if (prevDc) dcSel.value = prevDc;
     }
 
+    const instSel = document.getElementById('topoMstpInstSel');
+    if (instSel) {
+      const avail = (topo.mstpOverview && topo.mstpOverview.availableInstances) || [];
+      const prevInst = String(topoUiState.instanceId);
+      if (avail.length) {
+        instSel.innerHTML = avail.map(ins => {
+          const rootTxt = ins.rootHostnames && ins.rootHostnames.length ? ` · Root: ${ins.rootHostnames[0]}` : '';
+          const vTxt = ins.vlans && ins.instanceId > 0 ? ` [${String(ins.vlans).slice(0, 24)}]` : '';
+          return `<option value="${ins.instanceId}">${escapeHtml(ins.name)}${escapeHtml(vTxt)}${escapeHtml(rootTxt)}</option>`;
+        }).join('');
+        if (avail.some(i => String(i.instanceId) === prevInst)) instSel.value = prevInst;
+        else { instSel.value = String(avail[0].instanceId); topoUiState.instanceId = avail[0].instanceId; }
+      } else {
+        instSel.innerHTML = '<option value="0">CIST (Instance 0 — Default)</option>';
+        topoUiState.instanceId = 0;
+      }
+    }
+
     renderTopologySummary(topo);
-    renderNetworkTopologySvg(topo);
-    renderTopologyLinksTable(topo);
+    if (topoUiState.mode !== 'general') {
+      await runTopoMstpOrVlanTrace();
+    } else {
+      renderNetworkTopologySvg(topo, true);
+      renderTopologyLinksTable(topo);
+      if (!state.topoSelectedNodeId && !state.topoSelectedLinkId) renderTopologyDefaultInspector();
+    }
   } catch (err) {
     container.innerHTML = `<div class="p-6 text-xs text-rose-600">${escapeHtml(err.message)}</div>`;
   }
@@ -7838,21 +8126,158 @@ function renderTopologySummary(topo) {
   const el = document.getElementById('topoSummaryStrip');
   if (!el) return;
   const s = topo.summary || {};
+  const mo = topo.mstpOverview || {};
+  const instList = mo.availableInstances || [];
+  const totalBlk = instList.reduce((acc, i) => acc + (i.blockedLinks || 0), 0);
+  const cistObj = instList.find(i => i.instanceId === 0) || instList[0] || null;
+  const rootLbl = cistObj && cistObj.rootHostnames && cistObj.rootHostnames.length ? cistObj.rootHostnames[0] : 'Belum Sync STP';
   el.innerHTML = `
     <div class="card p-3.5"><div class="eyebrow">Data Center / Switch</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalDataCenters || 0} DC · ${s.totalSwitches || 0} SW</div><div class="text-[10px] text-emerald-700 font-semibold">${s.snmpConnectedSwitches || 0} SNMP Live</div></div>
-    <div class="card p-3.5"><div class="eyebrow">Total Link Infra</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalLinks || 0}</div><div class="text-[10px] text-slate-500">${s.interDcLinks || 0} Inter-DC · ${s.intraDcLinks || 0} Intra-DC</div></div>
-    <div class="card p-3.5"><div class="eyebrow">IXP &amp; Peering</div><div class="font-display text-lg font-extrabold text-purple-700 mt-1">${s.ixpLinks || 0} Link</div><div class="text-[10px] text-slate-500">APJII / IIX / OpenIXP</div></div>
-    <div class="card p-3.5"><div class="eyebrow">Transit &amp; Content</div><div class="font-display text-lg font-extrabold text-sky-700 mt-1">${(s.transitLinks || 0) + (s.cdnLinks || 0)} Link</div><div class="text-[10px] text-slate-500">${s.transitLinks || 0} Transit · ${s.cdnLinks || 0} CDN</div></div>
+    <div class="card p-3.5"><div class="eyebrow">Link Backbone</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalLinks || 0}</div><div class="text-[10px] text-slate-500">${s.interDcLinks || 0} Inter-DC · ${s.intraDcLinks || 0} Intra-DC</div></div>
+    <div class="card p-3.5 cursor-pointer hover:border-brand/50 transition" onclick="setTopologyViewMode('mstp')"><div class="eyebrow">MSTP / Spanning Tree</div><div class="font-display text-lg font-extrabold text-amber-700 mt-1">${mo.stpEnabledSwitches || 0} SW · ${instList.length || 0} MSTI</div><div class="text-[10px] text-slate-500 truncate" title="${escapeHtml(rootLbl)}">Root: ${escapeHtml(rootLbl)}</div></div>
+    <div class="card p-3.5"><div class="eyebrow">IXP &amp; Transit / CDN</div><div class="font-display text-lg font-extrabold text-purple-700 mt-1">${(s.ixpLinks || 0) + (s.transitLinks || 0) + (s.cdnLinks || 0)} Link</div><div class="text-[10px] text-slate-500">${s.ixpLinks || 0} IXP · ${s.transitLinks || 0} Transit · ${s.cdnLinks || 0} CDN</div></div>
     <div class="card p-3.5"><div class="eyebrow">Kapasitas Backbone</div><div class="font-display text-lg font-extrabold text-ink mt-1">${s.totalBackboneCapacityGbps || 0} Gbps</div><div class="text-[10px] text-slate-500">Live Peak: ${escapeHtml(formatBpsShort(s.totalLiveTrafficBps || 0))}</div></div>
-    <div class="card p-3.5"><div class="eyebrow">Kesehatan Link</div><div class="font-display text-lg font-extrabold ${(s.downLinks || s.degradedLinks) ? 'text-rose-600' : 'text-emerald-700'} mt-1">${s.healthyLinks || 0} OK</div><div class="text-[10px] text-slate-500">${s.degradedLinks || 0} Warn/Crit · ${s.downLinks || 0} Down</div></div>`;
+    <div class="card p-3.5"><div class="eyebrow">Kesehatan &amp; Redundansi</div><div class="font-display text-lg font-extrabold ${(s.downLinks || s.degradedLinks) ? 'text-rose-600' : 'text-emerald-700'} mt-1">${s.healthyLinks || 0} OK</div><div class="text-[10px] text-slate-500">${totalBlk} Blocked (Backup) · ${s.downLinks || 0} Down</div></div>`;
 }
 
-function renderNetworkTopologySvg(topo) {
+function renderTopologyDefaultInspector() {
+  const card = document.getElementById('topoInspectorCard');
+  const topo = state.topologyData;
+  if (!card || !topo) return;
+  const mo = topo.mstpOverview || {};
+  const regions = mo.regions || [];
+  const insts = mo.availableInstances || [];
+  card.innerHTML = `
+    <div class="space-y-3">
+      <div>
+        <div class="eyebrow">Ringkasan Topologi &amp; MSTP</div>
+        <div class="font-display font-extrabold text-[14.5px] text-ink">Panduan Interaksi Peta</div>
+        <div class="text-[11px] text-slate-500 mt-0.5">Klik node switch atau garis link untuk melihat detail port, peran MSTP, dan traffic live. Seret kanvas untuk pan &amp; scroll untuk zoom.</div>
+      </div>
+      ${insts.length ? `
+        <div class="rounded-xl border border-slate-200 p-3 space-y-2">
+          <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">MST Instance Aktif (${insts.length})</div>
+          ${insts.map(ins => `<button type="button" onclick="topoUiState.instanceId=${ins.instanceId}; setTopologyViewMode('mstp')" class="w-full text-left rounded-lg border border-slate-200 px-2.5 py-2 hover:border-brand/50 transition text-[11px]">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-ink">${escapeHtml(ins.name)}</span>
+              <span class="font-mono text-[10px] text-emerald-700 font-bold">${ins.forwardingLinks} FWD · ${ins.blockedLinks} BLK</span>
+            </div>
+            <div class="text-[10px] text-slate-500 truncate mt-0.5">Root: ${escapeHtml((ins.rootHostnames || []).join(', ') || '—')}</div>
+          </button>`).join('')}
+        </div>` : ''}
+      ${regions.length ? `
+        <div class="rounded-xl border border-slate-200 p-3 space-y-1.5">
+          <div class="text-[10.5px] font-bold uppercase tracking-wider text-slate-500">MST Region (${regions.length})</div>
+          ${regions.map(r => `<div class="text-[11px]"><b class="font-mono text-ink">${escapeHtml(r.regionName)}</b> <span class="text-slate-400">rev ${r.revision}</span> · <span class="text-slate-600">${r.hostnames.length} switch</span></div>`).join('')}
+        </div>` : ''}
+      <div class="grid grid-cols-2 gap-2">
+        <button type="button" class="btn-secondary !py-2 !text-[11px]" onclick="setTopologyViewMode('mstp')">Buka Peta MSTP</button>
+        <button type="button" class="btn-primary !py-2 !text-[11px]" onclick="setTopologyViewMode('vlan')">Trace Jalur VLAN</button>
+      </div>
+    </div>`;
+}
+
+function renderTopologyTraceInspector(tr) {
+  const card = document.getElementById('topoInspectorCard');
+  if (!card || !tr) return;
+  const isVlan = tr.mode === 'vlan' && tr.vlanId;
+  const hops = tr.hopSteps || [];
+  const eps = tr.endpoints || [];
+  const fdb = tr.fdbHops || [];
+  const titleTxt = isVlan
+    ? `Jalur VLAN ${tr.vlanId}${tr.vlanName && tr.vlanName !== ('VLAN ' + tr.vlanId) ? ' — ' + tr.vlanName : ''}`
+    : `Peta Spanning Tree · ${tr.instanceName}`;
+  const subTxt = isVlan
+    ? `${tr.instanceName}${tr.matchedCustomer ? ' · Client: ' + tr.matchedCustomer.customerName : ''} · ${tr.summary.activeNodes} node terlibat`
+    : `${tr.summary.activeForwardLinks} link Forwarding · ${tr.summary.blockedBackupLinks} link Blocked (Alternate)`;
+
+  card.innerHTML = `
+    <div class="space-y-3">
+      <div class="flex items-start justify-between gap-2">
+        <div class="min-w-0">
+          <div class="eyebrow">${isVlan ? 'VLAN Path Tracer' : 'MSTP Spanning Tree'}</div>
+          <div class="font-display font-extrabold text-[14.5px] text-ink truncate">${escapeHtml(titleTxt)}</div>
+          <div class="text-[11px] text-slate-500 mt-0.5">${escapeHtml(subTxt)}</div>
+        </div>
+        ${tr.failedLinkId ? '<span class="badge badge-red shrink-0">Simulasi Putus</span>' : ''}
+      </div>
+
+      <div class="grid grid-cols-3 gap-2 text-center">
+        <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">FWD AKTIF</div><div class="font-mono font-extrabold text-sm text-emerald-700">${tr.summary.activeForwardLinks}</div></div>
+        <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">ALT / BLK</div><div class="font-mono font-extrabold text-sm text-amber-600">${tr.summary.blockedBackupLinks}</div></div>
+        <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">${isVlan ? 'FDB MAC' : 'NODE'}</div><div class="font-mono font-extrabold text-sm text-sky-700">${isVlan ? tr.summary.fdbConfirmedNodes : tr.summary.activeNodes}</div></div>
+      </div>
+
+      ${(tr.candidateVlans && tr.candidateVlans.length > 1) ? `
+        <div class="space-y-1">
+          <div class="text-[10px] font-bold text-slate-500 uppercase">VLAN Lain Milik Pelanggan Ini:</div>
+          <div class="flex flex-wrap gap-1">${tr.candidateVlans.slice(0, 8).map(cv => `<button type="button" class="sw-filter-pill ${cv.vlanId === tr.vlanId ? 'active' : ''}" onclick="document.getElementById('topoVlanTraceInput').value='${cv.vlanId}'; runTopoVlanTrace();">VLAN ${cv.vlanId}</button>`).join('')}</div>
+        </div>` : ''}
+
+      <div>
+        <div class="flex items-center justify-between mb-1.5">
+          <span class="text-[11px] font-bold text-slate-700">Alur Pergerakan Antar-Node (${hops.length} Hop)</span>
+          <span class="text-[9.5px] text-slate-400">Klik hop untuk simulasi putus</span>
+        </div>
+        <div class="space-y-1.5 max-h-[210px] overflow-y-auto">
+          ${hops.length ? hops.map(h => `
+            <div class="rounded-lg border border-slate-200 px-2.5 py-2 text-[11px] hover:border-brand/50 transition cursor-pointer" onclick="selectTopologyLink('${escapeHtml(h.linkId)}')">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-mono text-[10px] font-bold text-brand">HOP ${h.hop}</span>
+                <div class="flex items-center gap-1">
+                  ${h.fdbConfirmed ? '<span class="badge badge-blue !text-[9px] !py-0">FDB OK</span>' : ''}
+                  <span class="font-mono text-[10px] text-slate-500">${escapeHtml(h.capacityLabel)}</span>
+                </div>
+              </div>
+              <div class="font-bold text-ink mt-0.5">${escapeHtml(h.fromHostname)} <span class="text-brand">→</span> ${escapeHtml(h.toHostname)}</div>
+              <div class="font-mono text-[9.5px] text-slate-500 truncate">${escapeHtml(h.fromPort)}${h.mstpRoleFrom ? ' [' + escapeHtml(h.mstpRoleFrom) + ']' : ''} ↔ ${escapeHtml(h.toPort)}${h.mstpRoleTo ? ' [' + escapeHtml(h.mstpRoleTo) + ']' : ''}</div>
+            </div>`).join('') : '<div class="text-[11px] text-slate-400 py-2">Belum ada hop link antar-switch aktif untuk filter/VLAN ini.</div>'}
+        </div>
+      </div>
+
+      ${eps.length ? `
+        <div>
+          <div class="text-[11px] font-bold text-slate-700 mb-1">Port Ujung / Client VLAN ${tr.vlanId} (${eps.length})</div>
+          <div class="space-y-1 max-h-[130px] overflow-y-auto">
+            ${eps.slice(0, 12).map(ep => `<div class="rounded-lg border border-slate-200 px-2.5 py-1.5 text-[10.5px] flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="font-bold text-ink truncate">${escapeHtml(ep.hostname)} : <span class="font-mono">${escapeHtml(ep.portName)}</span></div>
+                <div class="text-[10px] text-slate-500 truncate">${escapeHtml(ep.customerName)} · ${escapeHtml(ep.vlanMode)}</div>
+              </div>
+              <button type="button" class="btn-ghost !px-1.5 !py-0.5 !text-[10px] text-brand shrink-0" onclick="jumpToPortInInventory('${escapeHtml(ep.switchId)}','${escapeHtml(ep.portId)}')">Port</button>
+            </div>`).join('')}
+          </div>
+        </div>` : ''}
+
+      ${fdb.length ? `
+        <div>
+          <div class="text-[11px] font-bold text-slate-700 mb-1">MAC FDB Live Terkonfirmasi pada VLAN ${tr.vlanId}</div>
+          <div class="space-y-1 max-h-[110px] overflow-y-auto">
+            ${fdb.slice(0, 8).map(f => `<div class="rounded-lg border border-sky-200 bg-sky-50/50 px-2.5 py-1.5 text-[10px]">
+              <div class="font-mono font-bold text-sky-900">${escapeHtml(f.hostname)} : ${escapeHtml(f.portName)} (${f.macCount} MAC)</div>
+              <div class="font-mono text-[9.5px] text-slate-500 truncate">${escapeHtml((f.sampleMacs || []).join(', '))}</div>
+            </div>`).join('')}
+          </div>
+        </div>` : ''}
+    </div>`;
+}
+
+function renderNetworkTopologySvg(topo, shouldAutoFit = false) {
   const wrap = document.getElementById('topoMapContainer');
   if (!wrap) return;
+  bindTopologyPanZoom(wrap);
+
   const allNodes = topo.nodes || [];
-  const links = topo.links || [];
-  const extNodes = (topo.externalNodes || []).filter(en => links.some(lk => lk.targetId === en.nodeId));
+  const allLinks = topo.links || [];
+  const showExt = !!document.getElementById('topoShowExtChk')?.checked;
+  const showLabels = !!document.getElementById('topoShowLabelsChk')?.checked;
+  const layoutMode = topoUiState.layout || 'hierarchy';
+  const isMstpOrVlan = topoUiState.mode !== 'general';
+  const tr = isMstpOrVlan ? topoUiState.traceData : null;
+  const activeInstKey = String(tr ? tr.instanceId : (topoUiState.instanceId || 0));
+
+  const links = allLinks.filter(lk => showExt || lk.isInternal);
+  const extNodes = showExt ? (topo.externalNodes || []).filter(en => links.some(lk => lk.targetId === en.nodeId)) : [];
   const fDc = valueOf('topoDcFilter');
   const connectedNodeIds = new Set();
   links.forEach(lk => {
@@ -7862,179 +8287,473 @@ function renderNetworkTopologySvg(topo) {
   const visNodes = allNodes.filter(n => (!fDc || n.dcId === fDc || connectedNodeIds.has(n.nodeId)));
 
   if (!visNodes.length && !extNodes.length) {
-    wrap.innerHTML = '<div class="empty-state !py-12 text-xs">Belum ada switch atau link infrastruktur pada filter ini.</div>';
+    wrap.innerHTML = '<div class="empty-state !py-16 text-xs">Belum ada switch atau link infrastruktur pada filter ini.</div>';
     return;
   }
 
   const isDark = getCurrentTheme() === 'dark';
   const col = {
-    cardBg: isDark ? '#1A1E28' : '#FFFFFF',
+    cardBg: isDark ? '#161B26' : '#FFFFFF',
     cardBorder: isDark ? '#334155' : '#CBD5E1',
-    dcBg: isDark ? 'rgba(30, 36, 48, 0.72)' : 'rgba(255, 255, 255, 0.78)',
+    dcBg: isDark ? 'rgba(30, 36, 48, 0.55)' : 'rgba(255, 255, 255, 0.72)',
     dcStroke: isDark ? '#475569' : '#CBD5E1',
     text: isDark ? '#F1F5F9' : '#0F172A',
     muted: isDark ? '#94A3B8' : '#64748B',
     extBg: isDark ? '#231C35' : '#FAF5FF',
-    extStroke: isDark ? '#7E22CE' : '#C084FC',
-    pillBg: isDark ? '#111827' : '#F8FAFC'
+    pillBg: isDark ? '#0F172A' : '#F8FAFC',
+    tierLine: isDark ? 'rgba(148,163,184,0.12)' : 'rgba(15,23,42,0.06)'
   };
 
-  // Layout geometris: Baris atas = External Upstream/IXP/CDN; Tengah/Bawah = Group per Data Center
-  const nodeW = 192;
-  const nodeH = 62;
-  const dcPadX = 18;
-  const dcPadTop = 34;
-  const dcPadBot = 16;
-  const nodeGapX = 18;
-  const nodeGapY = 18;
+  const nodeW = 224;
+  const nodeH = 74;
+  const posMap = {};
+  const bgZones = [];
+  const rootSet = new Set((tr && tr.rootSwitchIds) || []);
+  const activeNodeSet = new Set((tr && tr.activeNodeIds) || []);
+  const endpointSet = new Set((tr && tr.endpointSwitchIds) || []);
+  const fdbNodeSet = new Set((tr && tr.fdbSwitchIds) || []);
 
-  const dcBuckets = {};
-  const dcOrder = [];
+  // Also detect CIST/selected instance roots directly from topo.nodes when tr isn't loaded yet
   visNodes.forEach(n => {
-    const k = n.dcId || 'UNASSIGNED';
-    if (!dcBuckets[k]) {
-      dcBuckets[k] = { dcId: k, label: n.dcCode || n.dcName || k, nodes: [] };
-      dcOrder.push(k);
-    }
-    dcBuckets[k].nodes.push(n);
+    const ins = n.mstp && n.mstp.instances && (n.mstp.instances[activeInstKey] || n.mstp.instances['0']);
+    if (ins && ins.isRoot) rootSet.add(n.nodeId);
   });
 
-  const maxRowWidth = Math.max(920, wrap.clientWidth ? wrap.clientWidth - 16 : 960);
-  const posMap = {};
-  const dcBoxes = [];
+  if (layoutMode === 'hierarchy') {
+    // Layout Hierarki 4-Lapisan dengan Barycenter Ordering agar garis minimal persilangan
+    const gapX = 48;
+    const tierGapY = 148;
+    const padX = 44;
+    let curY = 34;
 
-  // Baris External Clouds (IXP / Transit / CDN / External Routers)
-  let extY = 22;
-  if (extNodes.length) {
-    const extW = 162;
-    const extH = 52;
-    const extGap = 16;
-    const perRowExt = Math.max(1, Math.floor((maxRowWidth - 40) / (extW + extGap)));
-    extNodes.forEach((en, idx) => {
-      const r = Math.floor(idx / perRowExt);
-      const c = idx % perRowExt;
-      const x = 24 + c * (extW + extGap);
-      const y = extY + r * (extH + 14);
-      posMap[en.nodeId] = { cx: x + extW / 2, cy: y + extH / 2, x, y, w: extW, h: extH, isExt: true, data: en };
+    const extRow = extNodes.map(en => ({ id: en.nodeId, isExt: true, data: en, w: 184, h: 56 }));
+    const row1 = []; // Root Bridges & Core
+    const row2 = []; // Distribution / Aggregation
+    const row3 = []; // Access / Edge
+
+    visNodes.forEach(sw => {
+      const isRoot = rootSet.has(sw.nodeId);
+      if ((isMstpOrVlan && isRoot) || sw.tier === 'core') row1.push(sw);
+      else if (sw.tier === 'distribution') row2.push(sw);
+      else row3.push(sw);
     });
-    const extRows = Math.ceil(extNodes.length / perRowExt);
-    extY += extRows * (extH + 14) + 38;
+    // Jika semua switch berada di tier access (belum ada core), angkat switch dengan uplink terbanyak ke Row 1
+    if (!row1.length && (row2.length || row3.length)) {
+      const pool = row2.length ? row2 : row3;
+      pool.sort((a, b) => (b.uplinkPorts || 0) - (a.uplinkPorts || 0) || a.hostname.localeCompare(b.hostname));
+      const promoteCnt = Math.min(Math.max(1, Math.ceil(pool.length / 3)), 4);
+      for (let i = 0; i < promoteCnt; i++) row1.push(pool.shift());
+    }
+
+    // Build adjacency for barycenter crossing minimization
+    const adjMap = {};
+    links.forEach(lk => {
+      if (!adjMap[lk.sourceId]) adjMap[lk.sourceId] = [];
+      if (!adjMap[lk.targetId]) adjMap[lk.targetId] = [];
+      adjMap[lk.sourceId].push(lk.targetId);
+      adjMap[lk.targetId].push(lk.sourceId);
+    });
+
+    row1.sort((a, b) => {
+      const rDiff = (rootSet.has(b.nodeId) ? 1 : 0) - (rootSet.has(a.nodeId) ? 1 : 0);
+      if (rDiff) return rDiff;
+      return String(a.dcCode || '').localeCompare(String(b.dcCode || '')) || a.hostname.localeCompare(b.hostname);
+    });
+
+    const rowsSpec = [];
+    if (extRow.length) rowsSpec.push({ title: 'EXTERNAL UPSTREAM · IXP · TRANSIT · CDN', items: extRow, isExtRow: true, itemW: 184, itemH: 56 });
+    if (row1.length) rowsSpec.push({ title: isMstpOrVlan ? 'ROOT BRIDGE & CORE BACKBONE' : 'CORE / BORDER SWITCHES', items: row1.map(sw => ({ id: sw.nodeId, isExt: false, data: sw, w: nodeW, h: nodeH })), itemW: nodeW, itemH: nodeH });
+    if (row2.length) rowsSpec.push({ title: 'DISTRIBUTION / AGGREGATION', items: row2.map(sw => ({ id: sw.nodeId, isExt: false, data: sw, w: nodeW, h: nodeH })), itemW: nodeW, itemH: nodeH });
+    if (row3.length) rowsSpec.push({ title: 'ACCESS / EDGE SWITCHES', items: row3.map(sw => ({ id: sw.nodeId, isExt: false, data: sw, w: nodeW, h: nodeH })), itemW: nodeW, itemH: nodeH });
+
+    const maxRowCount = Math.max(1, ...rowsSpec.map(r => r.items.length));
+    const maxCanvasW = Math.max(1060, padX * 2 + maxRowCount * (nodeW + gapX) - gapX);
+
+    const assignedCx = {};
+    rowsSpec.forEach((rSpec, rIdx) => {
+      // Order non-first rows by average X of already-placed neighbors (Sugiyama barycenter heuristic)
+      if (rIdx > 0 && !rSpec.isExtRow) {
+        rSpec.items.sort((a, b) => {
+          const avgX = id => {
+            const nbs = (adjMap[id] || []).filter(nb => assignedCx[nb] !== undefined);
+            if (!nbs.length) return 999999;
+            return nbs.reduce((acc, nb) => acc + assignedCx[nb], 0) / nbs.length;
+          };
+          const diff = avgX(a.id) - avgX(b.id);
+          if (Math.abs(diff) > 1) return diff;
+          return String(a.data.dcCode || '').localeCompare(String(b.data.dcCode || '')) || String(a.data.hostname || '').localeCompare(String(b.data.hostname || ''));
+        });
+      }
+      const rowSpanW = rSpec.items.length * rSpec.itemW + Math.max(0, rSpec.items.length - 1) * gapX;
+      const startX = Math.max(padX, (maxCanvasW - rowSpanW) / 2);
+      const zoneY = curY - 20;
+      const zoneH = rSpec.itemH + 34;
+      bgZones.push({ x: 18, y: zoneY, w: maxCanvasW - 36, h: zoneH, label: rSpec.title, isTier: true });
+
+      rSpec.items.forEach((it, idx) => {
+        const x = startX + idx * (rSpec.itemW + gapX);
+        const y = curY + 8;
+        posMap[it.id] = { cx: x + it.w / 2, cy: y + it.h / 2, x, y, w: it.w, h: it.h, isExt: it.isExt, tierIdx: rIdx, data: it.data };
+        assignedCx[it.id] = x + it.w / 2;
+      });
+      curY += rSpec.itemH + tierGapY;
+    });
+  } else {
+    // Layout 2: Kelompok per Data Center / POP dengan koridor lebar
+    const dcPadX = 24;
+    const dcPadTop = 40;
+    const dcPadBot = 22;
+    const nodeGapX = 28;
+    const nodeGapY = 26;
+    const dcBuckets = {};
+    const dcOrder = [];
+    visNodes.forEach(n => {
+      const k = n.dcId || 'UNASSIGNED';
+      if (!dcBuckets[k]) {
+        dcBuckets[k] = { dcId: k, label: n.dcCode || n.dcName || k, nodes: [] };
+        dcOrder.push(k);
+      }
+      dcBuckets[k].nodes.push(n);
+    });
+    const maxRowW = 1320;
+    let curY = 26;
+    if (extNodes.length) {
+      const extW = 180;
+      const extH = 54;
+      const extGap = 24;
+      const perRowExt = Math.max(1, Math.floor((maxRowW - 48) / (extW + extGap)));
+      extNodes.forEach((en, idx) => {
+        const r = Math.floor(idx / perRowExt);
+        const c = idx % perRowExt;
+        const x = 32 + c * (extW + extGap);
+        const y = curY + r * (extH + 18);
+        posMap[en.nodeId] = { cx: x + extW / 2, cy: y + extH / 2, x, y, w: extW, h: extH, isExt: true, tierIdx: 0, data: en };
+      });
+      curY += Math.ceil(extNodes.length / perRowExt) * (extH + 18) + 64;
+    }
+    let curX = 32;
+    let rowMaxH = 0;
+    dcOrder.forEach(dcId => {
+      const grp = dcBuckets[dcId];
+      const colsInDc = grp.nodes.length >= 4 ? 2 : 1;
+      const rowsInDc = Math.ceil(grp.nodes.length / colsInDc);
+      const boxW = dcPadX * 2 + colsInDc * nodeW + Math.max(0, colsInDc - 1) * nodeGapX;
+      const boxH = dcPadTop + rowsInDc * nodeH + Math.max(0, rowsInDc - 1) * nodeGapY + dcPadBot;
+      if (curX > 32 && (curX + boxW + 32) > maxRowW) {
+        curX = 32;
+        curY += rowMaxH + 64;
+        rowMaxH = 0;
+      }
+      bgZones.push({ x: curX, y: curY, w: boxW, h: boxH, label: grp.label, isTier: false });
+      grp.nodes.forEach((sw, idx) => {
+        const c = idx % colsInDc;
+        const r = Math.floor(idx / colsInDc);
+        const nx = curX + dcPadX + c * (nodeW + nodeGapX);
+        const ny = curY + dcPadTop + r * (nodeH + nodeGapY);
+        posMap[sw.nodeId] = { cx: nx + nodeW / 2, cy: ny + nodeH / 2, x: nx, y: ny, w: nodeW, h: nodeH, isExt: false, tierIdx: 1, data: sw };
+      });
+      curX += boxW + 56;
+      if (boxH > rowMaxH) rowMaxH = boxH;
+    });
   }
 
-  let curX = 24;
-  let curY = extY;
-  let rowMaxH = 0;
+  const allPos = Object.values(posMap);
+  const totalW = Math.max(1060, ...bgZones.map(b => b.x + b.w + 32), ...allPos.map(p => p.x + p.w + 48));
+  const totalH = Math.max(520, ...bgZones.map(b => b.y + b.h + 44), ...allPos.map(p => p.y + p.h + 64));
+  topoUiState.vp.contentW = totalW;
+  topoUiState.vp.contentH = totalH;
 
-  dcOrder.forEach(dcId => {
-    const grp = dcBuckets[dcId];
-    const colsInDc = grp.nodes.length >= 4 ? 2 : 1;
-    const rowsInDc = Math.ceil(grp.nodes.length / colsInDc);
-    const boxW = dcPadX * 2 + colsInDc * nodeW + Math.max(0, colsInDc - 1) * nodeGapX;
-    const boxH = dcPadTop + rowsInDc * nodeH + Math.max(0, rowsInDc - 1) * nodeGapY + dcPadBot;
-
-    if (curX > 24 && (curX + boxW + 24) > maxRowWidth) {
-      curX = 24;
-      curY += rowMaxH + 28;
-      rowMaxH = 0;
-    }
-
-    dcBoxes.push({ dcId, label: grp.label, x: curX, y: curY, w: boxW, h: boxH });
-    grp.nodes.forEach((sw, idx) => {
-      const c = idx % colsInDc;
-      const r = Math.floor(idx / colsInDc);
-      const nx = curX + dcPadX + c * (nodeW + nodeGapX);
-      const ny = curY + dcPadTop + r * (nodeH + nodeGapY);
-      posMap[sw.nodeId] = { cx: nx + nodeW / 2, cy: ny + nodeH / 2, x: nx, y: ny, w: nodeW, h: nodeH, isExt: false, data: sw };
-    });
-
-    curX += boxW + 24;
-    if (boxH > rowMaxH) rowMaxH = boxH;
+  // Group parallel links between same node pairs so they fan out cleanly without stacking!
+  const pairGroups = {};
+  links.forEach(lk => {
+    const pairKey = [lk.sourceId, lk.targetId].sort().join('||');
+    if (!pairGroups[pairKey]) pairGroups[pairKey] = [];
+    pairGroups[pairKey].push(lk.linkId);
   });
 
-  const totalW = Math.max(maxRowWidth, ...dcBoxes.map(b => b.x + b.w + 24), ...Object.values(posMap).map(p => p.x + p.w + 24));
-  const totalH = Math.max(360, curY + rowMaxH + 28);
+  // Active focus filtering (hover or selection dimming for crystal clarity)
+  const focusNodeId = topoUiState.hoverNodeId || state.topoSelectedNodeId || '';
+  const focusLinkIds = new Set();
+  const focusNeighborNodes = new Set();
+  if (focusNodeId) {
+    focusNeighborNodes.add(focusNodeId);
+    links.forEach(lk => {
+      if (lk.sourceId === focusNodeId || lk.targetId === focusNodeId) {
+        focusLinkIds.add(lk.linkId);
+        focusNeighborNodes.add(lk.sourceId);
+        focusNeighborNodes.add(lk.targetId);
+      }
+    });
+  }
 
-  const linkStroke = lk => {
-    if (lk.health === 'down' || lk.health === 'crit') return '#E11D48';
-    if (lk.health === 'warn') return '#F59E0B';
-    if (lk.category === 'IXP_PEERING') return '#9333EA';
-    if (lk.category === 'UPSTREAM_TRANSIT' || lk.category === 'CONTENT_CDN') return '#0284C7';
-    if (lk.health === 'standby') return '#94A3B8';
-    return '#10B981';
+  const roleShort = r => {
+    if (!r) return '';
+    if (r === 'Root') return 'RP';
+    if (r === 'Designated') return 'DP';
+    if (r === 'Alternate') return 'ALT';
+    if (r === 'Backup') return 'BAK';
+    if (r === 'Master') return 'MST';
+    return r.slice(0, 3).toUpperCase();
   };
 
   const linkSvg = links.map(lk => {
     const a = posMap[lk.sourceId];
     const b = posMap[lk.targetId];
     if (!a || !b) return '';
-    const dx = b.cx - a.cx;
-    const dy = b.cy - a.cy;
-    const curveOffset = Math.abs(dy) < 25 ? -36 : Math.min(48, Math.max(-48, dx * 0.12));
-    const midX = (a.cx + b.cx) / 2 + (Math.abs(dy) >= 25 ? curveOffset * 0.45 : 0);
-    const midY = (a.cy + b.cy) / 2 + curveOffset;
-    const dPath = `M ${a.cx} ${a.cy} Q ${midX} ${midY} ${b.cx} ${b.cy}`;
-    const stroke = linkStroke(lk);
-    const widthPx = lk.capacityMbps >= 40000 ? 3.5 : (lk.capacityMbps >= 10000 ? 2.5 : 1.8);
-    const dash = lk.health === 'standby' ? ' stroke-dasharray="5 4"' : '';
-    const selected = state.topoSelectedLinkId === lk.linkId;
-    const lblX = Math.round((a.cx + 2 * midX + b.cx) / 4);
-    const lblY = Math.round((a.cy + 2 * midY + b.cy) / 4);
-    const rateTxt = lk.peakBps > 0 ? formatBpsShort(lk.peakBps) : lk.capacityLabel;
 
-    return `<g class="topo-svg-link" opacity="${selected ? '1' : '0.84'}" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')">
-      <path d="${dPath}" fill="none" stroke="transparent" stroke-width="12"/>
-      <path d="${dPath}" fill="none" stroke="${stroke}" stroke-width="${selected ? widthPx + 1.5 : widthPx}"${dash}/>
-      <rect x="${lblX - 28}" y="${lblY - 9}" width="56" height="16" rx="5" fill="${col.cardBg}" stroke="${selected ? '#F04E23' : stroke}" stroke-width="${selected ? '1.8' : '1'}"/>
-      <text x="${lblX}" y="${lblY + 2}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="JetBrains Mono, monospace" fill="${col.text}">${escapeHtml(rateTxt)}</text>
+    const pairKey = [lk.sourceId, lk.targetId].sort().join('||');
+    const siblings = pairGroups[pairKey] || [lk.linkId];
+    const sibIdx = siblings.indexOf(lk.linkId);
+    const fanOffset = siblings.length > 1 ? (sibIdx - (siblings.length - 1) / 2) * 34 : 0;
+
+    // Edge-anchored exit/entry points so lines NEVER slice through card text!
+    let x1 = a.cx, y1 = a.cy, x2 = b.cx, y2 = b.cy;
+    let c1x, c1y, c2x, c2y;
+    const sameRow = Math.abs(a.cy - b.cy) < 42;
+    if (sameRow) {
+      // Peer link on the same horizontal tier: graceful arch above/below cards
+      const leftToRight = a.cx <= b.cx;
+      x1 = a.cx + (leftToRight ? a.w * 0.22 : -a.w * 0.22) + fanOffset * 0.3;
+      x2 = b.cx + (leftToRight ? -b.w * 0.22 : b.w * 0.22) + fanOffset * 0.3;
+      const archDir = (sibIdx % 2 === 0) ? -1 : 1;
+      y1 = archDir < 0 ? a.y : (a.y + a.h);
+      y2 = archDir < 0 ? b.y : (b.y + b.h);
+      const archH = 54 + Math.min(72, Math.abs(b.cx - a.cx) * 0.14) + Math.abs(fanOffset);
+      c1x = x1; c1y = y1 + archDir * archH;
+      c2x = x2; c2y = y2 + archDir * archH;
+    } else if (a.cy < b.cy) {
+      x1 = a.cx + fanOffset * 0.55;
+      y1 = a.y + a.h;
+      x2 = b.cx + fanOffset * 0.55;
+      y2 = b.y;
+      const dy = Math.max(40, (y2 - y1) * 0.48);
+      c1x = x1 + fanOffset * 0.6; c1y = y1 + dy;
+      c2x = x2 + fanOffset * 0.6; c2y = y2 - dy;
+    } else {
+      x1 = a.cx + fanOffset * 0.55;
+      y1 = a.y;
+      x2 = b.cx + fanOffset * 0.55;
+      y2 = b.y + b.h;
+      const dy = Math.max(40, (y1 - y2) * 0.48);
+      c1x = x1 + fanOffset * 0.6; c1y = y1 - dy;
+      c2x = x2 + fanOffset * 0.6; c2y = y2 + dy;
+    }
+
+    const dPath = `M ${x1.toFixed(1)} ${y1.toFixed(1)} C ${c1x.toFixed(1)} ${c1y.toFixed(1)}, ${c2x.toFixed(1)} ${c2y.toFixed(1)}, ${x2.toFixed(1)} ${y2.toFixed(1)}`;
+    // Evaluate point on cubic Bézier at t (0..1)
+    const bezPt = t => {
+      const mt = 1 - t;
+      return {
+        x: mt * mt * mt * x1 + 3 * mt * mt * t * c1x + 3 * mt * t * t * c2x + t * t * t * x2,
+        y: mt * mt * mt * y1 + 3 * mt * mt * t * c1y + 3 * mt * t * t * c2y + t * t * t * y2
+      };
+    };
+
+    const ls = (tr && tr.linkStates && tr.linkStates[lk.linkId]) || null;
+    const mstpSt = (ls && ls.mstpState) || (lk.mstpByInstance && (lk.mstpByInstance[activeInstKey] || lk.mstpByInstance['0'])) || null;
+
+    let stroke = '#10B981';
+    let dash = '';
+    let extraCls = '';
+    let widthPx = lk.capacityMbps >= 40000 ? 3.4 : (lk.capacityMbps >= 10000 ? 2.5 : 1.9);
+    let opacity = 0.88;
+    let midBadgeTxt = lk.peakBps > 0 ? formatBpsShort(lk.peakBps) : lk.capacityLabel;
+    let midBadgeStroke = '';
+
+    if (isMstpOrVlan && ls) {
+      if (ls.status === 'not_carried' || ls.status === 'external') {
+        stroke = isDark ? '#334155' : '#CBD5E1';
+        opacity = 0.16;
+        widthPx = 1.4;
+        midBadgeTxt = '';
+      } else if (ls.status === 'active_forward') {
+        stroke = tr.mode === 'vlan' ? '#F04E23' : '#10B981';
+        widthPx = tr.mode === 'vlan' ? 3.8 : 3.2;
+        opacity = 1;
+        if (tr.mode === 'vlan') extraCls = ' topo-flow-anim';
+        midBadgeTxt = tr.mode === 'vlan'
+          ? (ls.fdbConfirmed ? `FWD · FDB` : `FWD · ${lk.capacityLabel}`)
+          : `FWD · ${lk.capacityLabel}`;
+      } else if (ls.status === 'mstp_blocked') {
+        stroke = '#E11D48';
+        dash = ' stroke-dasharray="7 5"';
+        widthPx = 2.6;
+        opacity = 0.92;
+        midBadgeTxt = 'BLOCKED (ALT)';
+      } else if (ls.status === 'failover_reroute') {
+        stroke = '#7C3AED';
+        widthPx = 3.8;
+        opacity = 1;
+        extraCls = ' topo-flow-anim';
+        midBadgeTxt = 'FAILOVER AKTIF';
+      } else if (ls.status === 'vlan_mismatch') {
+        stroke = '#E11D48';
+        dash = ' stroke-dasharray="3 3"';
+        widthPx = 3.2;
+        opacity = 1;
+        midBadgeTxt = 'PRUNE MISMATCH!';
+      } else if (ls.status === 'link_down') {
+        stroke = '#94A3B8';
+        dash = ' stroke-dasharray="4 4"';
+        widthPx = 2.2;
+        opacity = ls.isSimulatedFailed ? 0.95 : 0.45;
+        midBadgeTxt = ls.isSimulatedFailed ? 'SIMULASI PUTUS' : 'DOWN';
+      }
+    } else {
+      if (lk.health === 'down' || lk.health === 'crit') stroke = '#E11D48';
+      else if (lk.health === 'warn') stroke = '#F59E0B';
+      else if (lk.category === 'IXP_PEERING') stroke = '#9333EA';
+      else if (lk.category === 'UPSTREAM_TRANSIT' || lk.category === 'CONTENT_CDN') stroke = '#0284C7';
+      else if (lk.health === 'standby') { stroke = '#94A3B8'; dash = ' stroke-dasharray="5 4"'; }
+      if (focusNodeId && !focusLinkIds.has(lk.linkId)) opacity = 0.14;
+      if (state.topoSelectedLinkId && state.topoSelectedLinkId !== lk.linkId) opacity = Math.min(opacity, 0.25);
+    }
+
+    const isSelected = state.topoSelectedLinkId === lk.linkId;
+    if (isSelected) { opacity = 1; widthPx += 1.4; }
+    midBadgeStroke = isSelected ? '#F04E23' : stroke;
+
+    const mid = bezPt(0.5);
+    const shouldDrawPill = midBadgeTxt && (showLabels || isSelected || (isMstpOrVlan && ls && ls.status !== 'not_carried'));
+    const pillW = Math.max(58, midBadgeTxt.length * 6.2 + 12);
+
+    // Role / Blocking end-markers in MSTP/VLAN mode
+    let endMarkersSvg = '';
+    if (isMstpOrVlan && mstpSt && (!ls || ls.status !== 'not_carried')) {
+      const pSrc = bezPt(0.18);
+      const pDst = bezPt(0.82);
+      const sLbl = (mstpSt.srcState === 'Discarding' || mstpSt.srcRole === 'Alternate') ? 'BLK' : roleShort(mstpSt.srcRole);
+      const dLbl = (mstpSt.dstState === 'Discarding' || mstpSt.dstRole === 'Alternate') ? 'BLK' : roleShort(mstpSt.dstRole);
+      const drawEndTag = (pt, txt) => {
+        if (!txt) return '';
+        const isBlk = txt === 'BLK' || txt === 'ALT';
+        const bg = isBlk ? '#E11D48' : (txt === 'RP' ? '#0284C7' : '#059669');
+        return `<rect x="${(pt.x - 15).toFixed(1)}" y="${(pt.y - 8).toFixed(1)}" width="30" height="16" rx="4" fill="${bg}"/>
+                <text x="${pt.x.toFixed(1)}" y="${(pt.y + 3).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="JetBrains Mono, monospace" fill="#FFFFFF">${escapeHtml(txt)}</text>`;
+      };
+      endMarkersSvg = drawEndTag(pSrc, sLbl) + drawEndTag(pDst, dLbl);
+    }
+
+    return `<g class="topo-svg-link" opacity="${opacity}" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')">
+      <path d="${dPath}" fill="none" stroke="transparent" stroke-width="14"/>
+      <path d="${dPath}" fill="none" stroke="${stroke}" stroke-width="${widthPx}" stroke-linecap="round"${dash} class="${extraCls}"/>
+      ${shouldDrawPill ? `<rect x="${(mid.x - pillW / 2).toFixed(1)}" y="${(mid.y - 9).toFixed(1)}" width="${pillW.toFixed(1)}" height="18" rx="6" fill="${col.cardBg}" stroke="${midBadgeStroke}" stroke-width="${isSelected ? '1.8' : '1.1'}"/>
+      <text x="${mid.x.toFixed(1)}" y="${(mid.y + 3).toFixed(1)}" text-anchor="middle" font-size="8.5" font-weight="700" font-family="JetBrains Mono, monospace" fill="${col.text}">${escapeHtml(midBadgeTxt)}</text>` : ''}
+      ${endMarkersSvg}
     </g>`;
   }).join('');
 
-  const dcSvg = dcBoxes.map(b => `
-    <g>
-      <rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="12" fill="${col.dcBg}" stroke="${col.dcStroke}" stroke-width="1.2" stroke-dasharray="5 3"/>
-      <text x="${b.x + 12}" y="${b.y + 20}" font-size="10.5" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(b.label)}</text>
-    </g>`).join('');
+  const zonesSvg = bgZones.map(z => z.isTier
+    ? `<g>
+        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="12" fill="none" stroke="${col.tierLine}" stroke-width="1" stroke-dasharray="4 4"/>
+        <text x="${z.x + 12}" y="${z.y + 14}" font-size="9" font-weight="800" letter-spacing="0.06em" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}" opacity="0.78">${escapeHtml(z.label)}</text>
+      </g>`
+    : `<g>
+        <rect x="${z.x}" y="${z.y}" width="${z.w}" height="${z.h}" rx="14" fill="${col.dcBg}" stroke="${col.dcStroke}" stroke-width="1.3" stroke-dasharray="6 4"/>
+        <text x="${z.x + 14}" y="${z.y + 23}" font-size="11" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(z.label)}</text>
+      </g>`).join('');
 
   const nodesSvg = Object.keys(posMap).map(id => {
     const p = posMap[id];
     const isSel = state.topoSelectedNodeId === id;
+    let nodeOpacity = 1;
+    if (isMstpOrVlan && tr && tr.mode === 'vlan' && activeNodeSet.size > 0 && !activeNodeSet.has(id)) {
+      nodeOpacity = 0.22;
+    } else if (focusNodeId && !focusNeighborNodes.has(id)) {
+      nodeOpacity = 0.25;
+    }
+
     if (p.isExt) {
       const en = p.data;
       const extAccent = en.category === 'IXP_PEERING' ? '#9333EA' : (en.category === 'MANAGEMENT_OOB' ? '#64748B' : '#0284C7');
-      return `<g class="topo-svg-node" onclick="selectTopologyNode('${escapeHtml(id)}')">
-        <rect class="topo-node-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="${col.extBg}" stroke="${isSel ? '#F04E23' : extAccent}" stroke-width="${isSel ? '2.4' : '1.4'}"/>
-        <text x="${p.cx}" y="${p.y + 22}" text-anchor="middle" font-size="11" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.text}">${escapeHtml(en.label)}</text>
-        <text x="${p.cx}" y="${p.y + 38}" text-anchor="middle" font-size="9" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(en.subtitle)} · ${en.linkCount} link</text>
+      return `<g class="topo-svg-node" opacity="${nodeOpacity}" onclick="selectTopologyNode('${escapeHtml(id)}')">
+        <rect class="topo-node-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="12" fill="${col.extBg}" stroke="${isSel ? '#F04E23' : extAccent}" stroke-width="${isSel ? '2.5' : '1.5'}"/>
+        <text x="${p.cx}" y="${p.y + 24}" text-anchor="middle" font-size="11" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.text}">${escapeHtml(String(en.label || '').slice(0, 22))}</text>
+        <text x="${p.cx}" y="${p.y + 41}" text-anchor="middle" font-size="9" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(en.subtitle)} · ${en.linkCount} link</text>
       </g>`;
     }
+
     const sw = p.data;
+    const isRoot = isMstpOrVlan && rootSet.has(id);
+    const isEndpoint = isMstpOrVlan && endpointSet.has(id);
+    const isFdb = isMstpOrVlan && fdbNodeSet.has(id);
+    const swMstpInst = sw.mstp && sw.mstp.instances && (sw.mstp.instances[activeInstKey] || sw.mstp.instances['0']);
     const dotCol = sw.snmpState === 'connected' ? '#10B981' : (sw.snmpState === 'disconnected' ? '#E11D48' : '#94A3B8');
-    const subText = [sw.vendor || '', `${sw.upPorts}/${sw.totalPorts} Up`].filter(Boolean).join(' · ');
-    return `<g class="topo-svg-node" onclick="selectTopologyNode('${escapeHtml(id)}')">
-      <rect class="topo-node-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="10" fill="${col.cardBg}" stroke="${isSel ? '#F04E23' : col.cardBorder}" stroke-width="${isSel ? '2.4' : '1.2'}"/>
-      <circle cx="${p.x + 14}" cy="${p.y + 21}" r="4.5" fill="${dotCol}"/>
-      <text x="${p.x + 24}" y="${p.y + 24}" font-size="11" font-weight="800" font-family="JetBrains Mono, monospace" fill="${col.text}">${escapeHtml(String(sw.hostname || '').slice(0, 19))}</text>
-      <text x="${p.x + 12}" y="${p.y + 42}" font-size="9.5" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(subText)}</text>
-      <rect x="${p.x + p.w - 46}" y="${p.y + 32}" width="36" height="15" rx="4" fill="${col.pillBg}" stroke="${col.dcStroke}" stroke-width="0.8"/>
-      <text x="${p.x + p.w - 28}" y="${p.y + 42.5}" text-anchor="middle" font-size="8" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml((sw.tier || 'SW').toUpperCase().slice(0, 5))}</text>
+    const borderCol = isSel ? '#F04E23' : (isRoot ? '#D97706' : (isEndpoint ? '#0284C7' : col.cardBorder));
+    const accentCol = isRoot ? '#F59E0B' : (isEndpoint ? '#0284C7' : (sw.snmpState === 'connected' ? '#10B981' : '#94A3B8'));
+    const line2 = isMstpOrVlan && swMstpInst
+      ? `Prio ${swMstpInst.bridgePriority || sw.mstp.bridgePriority} · Cost ${swMstpInst.rootCost}${sw.mstp.regionName ? ' · ' + sw.mstp.regionName.slice(0, 10) : ''}`
+      : [sw.dcCode, sw.vendor || '', `${sw.upPorts}/${sw.totalPorts} Up`].filter(Boolean).join(' · ');
+
+    let topTagSvg = '';
+    if (isRoot) {
+      topTagSvg = `<rect x="${p.x + p.w - 86}" y="${p.y - 10}" width="80" height="17" rx="5" fill="#D97706"/>
+        <text x="${p.x + p.w - 46}" y="${p.y + 1.5}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="#FFFFFF">ROOT BRIDGE</text>`;
+    } else if (isEndpoint) {
+      topTagSvg = `<rect x="${p.x + p.w - 92}" y="${p.y - 10}" width="86" height="17" rx="5" fill="#0284C7"/>
+        <text x="${p.x + p.w - 49}" y="${p.y + 1.5}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="#FFFFFF">${isFdb ? 'CLIENT · FDB' : 'CLIENT PORT'}</text>`;
+    } else if (isFdb) {
+      topTagSvg = `<rect x="${p.x + p.w - 72}" y="${p.y - 10}" width="66" height="17" rx="5" fill="#059669"/>
+        <text x="${p.x + p.w - 39}" y="${p.y + 1.5}" text-anchor="middle" font-size="8.5" font-weight="800" font-family="Plus Jakarta Sans, sans-serif" fill="#FFFFFF">MAC FDB</text>`;
+    }
+
+    return `<g class="topo-svg-node" opacity="${nodeOpacity}" onclick="selectTopologyNode('${escapeHtml(id)}')">
+      <rect class="topo-node-bg" x="${p.x}" y="${p.y}" width="${p.w}" height="${p.h}" rx="11" fill="${col.cardBg}" stroke="${borderCol}" stroke-width="${isSel || isRoot || isEndpoint ? '2.2' : '1.2'}"/>
+      <rect x="${p.x + 1}" y="${p.y + 10}" width="4" height="${p.h - 20}" rx="2" fill="${accentCol}"/>
+      ${topTagSvg}
+      <circle cx="${p.x + 17}" cy="${p.y + 24}" r="4.2" fill="${dotCol}"/>
+      <text x="${p.x + 27}" y="${p.y + 27}" font-size="11.5" font-weight="800" font-family="JetBrains Mono, monospace" fill="${col.text}">${escapeHtml(String(sw.hostname || '').slice(0, 21))}</text>
+      <text x="${p.x + 14}" y="${p.y + 47}" font-size="9.5" font-weight="600" font-family="Plus Jakarta Sans, sans-serif" fill="${col.muted}">${escapeHtml(String(line2).slice(0, 34))}</text>
+      <text x="${p.x + 14}" y="${p.y + 62}" font-size="8.8" font-weight="700" font-family="JetBrains Mono, monospace" fill="${col.muted}" opacity="0.85">${escapeHtml(sw.dcCode || '')} · ${escapeHtml((sw.tier || 'SW').toUpperCase())}</text>
     </g>`;
   }).join('');
 
-  wrap.innerHTML = `<svg width="${totalW}" height="${totalH}" viewBox="0 0 ${totalW} ${totalH}" xmlns="http://www.w3.org/2000/svg" class="block">
-    ${dcSvg}
-    ${linkSvg}
-    ${nodesSvg}
+  wrap.innerHTML = `<svg width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" class="block">
+    <g data-topo-viewport="1">
+      ${zonesSvg}
+      ${linkSvg}
+      ${nodesSvg}
+    </g>
   </svg>`;
+
+  if (shouldAutoFit) fitTopologyToView();
+  else applyTopologyViewportTransform();
+
+  const legend = document.getElementById('topoLegendBar');
+  if (legend) {
+    legend.innerHTML = isMstpOrVlan
+      ? `<div class="flex flex-wrap items-center gap-3">
+           <span class="inline-flex items-center gap-1"><span class="w-3 h-0.5 bg-amber-500 inline-block"></span><b>ROOT BRIDGE</b></span>
+           <span class="inline-flex items-center gap-1"><span class="w-3 h-1 rounded ${topoUiState.mode === 'vlan' ? 'bg-brand' : 'bg-emerald-500'} inline-block"></span>Jalur Aktif (Forwarding)</span>
+           <span class="inline-flex items-center gap-1"><span class="w-3 h-0.5 border-t-2 border-dashed border-rose-500 inline-block"></span>Jalur Backup / Blocked (ALT)</span>
+           <span class="inline-flex items-center gap-1"><span class="w-3 h-1 rounded bg-violet-600 inline-block"></span>Failover Reroute</span>
+           <span class="font-mono text-[9.5px] text-slate-400">RP = Root Port · DP = Designated Port · BLK = Blocking/Discarding</span>
+         </div>
+         <span class="text-[10px] text-slate-400">Klik link aktif untuk simulasi failover</span>`
+      : `<div class="flex flex-wrap items-center gap-3">
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-emerald-500 inline-block"></span>Up / Sehat</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-amber-500 inline-block"></span>Warning / ≥65%</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block"></span>Down / Kritis</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-purple-500 inline-block"></span>IXP / Peering</span>
+           <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-sky-500 inline-block"></span>Transit / CDN</span>
+         </div>
+         <span class="text-[10px] text-slate-400">Seret kanvas untuk geser · Scroll untuk zoom</span>`;
+  }
 }
 
 function selectTopologyNode(nodeId) {
-  state.topoSelectedNodeId = nodeId;
+  state.topoSelectedNodeId = (state.topoSelectedNodeId === nodeId) ? '' : nodeId;
   state.topoSelectedLinkId = '';
   const topo = state.topologyData;
   if (!topo) return;
-  renderNetworkTopologySvg(topo);
+  renderNetworkTopologySvg(topo, false);
   const card = document.getElementById('topoInspectorCard');
   if (!card) return;
+  if (!state.topoSelectedNodeId) {
+    if (topoUiState.mode !== 'general' && topoUiState.traceData) renderTopologyTraceInspector(topoUiState.traceData);
+    else renderTopologyDefaultInspector();
+    return;
+  }
 
   const swNode = (topo.nodes || []).find(n => n.nodeId === nodeId);
   const extNode = (topo.externalNodes || []).find(e => e.nodeId === nodeId);
@@ -8044,6 +8763,19 @@ function selectTopologyNode(nodeId) {
     const snmpPill = swNode.snmpState === 'connected'
       ? '<span class="badge badge-green">SNMP Connected</span>'
       : (swNode.snmpState === 'disconnected' ? '<span class="badge badge-red">SNMP Disconnected</span>' : '<span class="badge badge-gray">SNMP Off</span>');
+    const mstp = swNode.mstp || null;
+    const mstpHtml = mstp && mstp.enabled ? `
+      <div class="rounded-lg border border-amber-200 bg-amber-50/60 p-2.5 text-[10.5px] space-y-1">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-bold text-amber-900">MSTP · ${escapeHtml(mstp.protocol || 'STP')}</span>
+          <span class="font-mono text-[10px] text-amber-800">Prio ${mstp.bridgePriority}</span>
+        </div>
+        ${mstp.regionName ? `<div class="text-slate-600">Region: <b class="font-mono">${escapeHtml(mstp.regionName)}</b> (rev ${mstp.revision})</div>` : ''}
+        <div class="flex flex-wrap gap-1 pt-0.5">${(mstp.instanceIds || []).map(iid => {
+          const ins = mstp.instances[String(iid)];
+          return `<span class="badge ${ins && ins.isRoot ? 'badge-amber' : 'badge-gray'} !text-[9.5px] font-mono">${ins && ins.isRoot ? 'ROOT ' : ''}MSTI ${iid} (Cost ${ins ? ins.rootCost : 0})</span>`;
+        }).join('')}</div>
+      </div>` : '';
     card.innerHTML = `
       <div class="space-y-3">
         <div class="flex items-start justify-between gap-2">
@@ -8054,13 +8786,14 @@ function selectTopologyNode(nodeId) {
           </div>
           ${snmpPill}
         </div>
+        ${mstpHtml}
         <div class="grid grid-cols-3 gap-2 text-center">
           <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">PORT UP</div><div class="font-display font-bold text-sm text-emerald-700">${swNode.upPorts}/${swNode.totalPorts}</div></div>
           <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">KOSONG</div><div class="font-display font-bold text-sm text-ink">${swNode.emptyPorts}</div></div>
           <div class="rounded-lg border border-slate-200 p-2"><div class="text-[9.5px] text-slate-400 font-bold">CPU / TEMP</div><div class="font-display font-bold text-sm text-ink">${swNode.cpuPct !== null ? swNode.cpuPct + '%' : '—'}${swNode.tempC !== null ? ' / ' + swNode.tempC + '°C' : ''}</div></div>
         </div>
         <div class="text-[11px] font-bold text-slate-600">Link Terhubung (${relLinks.length})</div>
-        <div class="space-y-1.5 max-h-[210px] overflow-y-auto">
+        <div class="space-y-1.5 max-h-[190px] overflow-y-auto">
           ${relLinks.map(lk => `<button type="button" onclick="selectTopologyLink('${escapeHtml(lk.linkId)}')" class="w-full text-left rounded-lg border border-slate-200 px-2.5 py-2 hover:border-brand/50 transition text-[11px]">
             <div class="flex items-center justify-between gap-2">
               <span class="font-bold text-ink truncate">${escapeHtml(lk.sourceId === nodeId ? ('→ ' + lk.targetLabel) : ('← ' + lk.sourceHostname))}</span>
@@ -8069,7 +8802,10 @@ function selectTopologyNode(nodeId) {
             <div class="text-[10px] text-slate-400 font-mono truncate">${escapeHtml(lk.sourcePortLabel)}</div>
           </button>`).join('') || '<div class="text-[11px] text-slate-400">Belum ada link Uplink/LLDP terpetakan.</div>'}
         </div>
-        <button type="button" class="btn-primary w-full !py-2 !text-[11.5px]" onclick="jumpToSwitchInInventory('${escapeHtml(swNode.switchId)}')">Buka Switch di Inventory →</button>
+        <div class="grid grid-cols-2 gap-2">
+          <button type="button" class="btn-secondary !py-2 !text-[11px]" onclick="openTelemetryHistoryModal('${escapeHtml(swNode.switchId)}', '')">Histori 24j/7h</button>
+          <button type="button" class="btn-primary !py-2 !text-[11px]" onclick="jumpToSwitchInInventory('${escapeHtml(swNode.switchId)}')">Buka Inventory →</button>
+        </div>
       </div>`;
   } else if (extNode) {
     card.innerHTML = `
@@ -8097,14 +8833,28 @@ function selectTopologyLink(linkId) {
   state.topoSelectedNodeId = '';
   const topo = state.topologyData;
   if (!topo) return;
-  renderNetworkTopologySvg(topo);
+  renderNetworkTopologySvg(topo, false);
   const card = document.getElementById('topoInspectorCard');
   const lk = (topo.links || []).find(l => l.linkId === linkId);
   if (!card || !lk) return;
 
+  const activeInstKey = String(topoUiState.traceData ? topoUiState.traceData.instanceId : (topoUiState.instanceId || 0));
+  const mstpSt = (lk.mstpByInstance && (lk.mstpByInstance[activeInstKey] || lk.mstpByInstance['0'])) || null;
+  const isSimCut = topoUiState.failedLinkId === lk.linkId;
+
   const hBadge = lk.health === 'down'
     ? '<span class="badge badge-red">DOWN</span>'
     : (lk.health === 'crit' ? '<span class="badge badge-red">KRITIS</span>' : (lk.health === 'warn' ? '<span class="badge badge-yellow">WARNING</span>' : '<span class="badge badge-green">UP / SEHAT</span>'));
+  const mstpBox = mstpSt ? `
+    <div class="rounded-lg border ${mstpSt.effectiveState === 'blocked' ? 'border-rose-200 bg-rose-50/70' : 'border-emerald-200 bg-emerald-50/60'} p-2.5 text-[11px] space-y-1">
+      <div class="flex items-center justify-between">
+        <span class="font-bold ${mstpSt.effectiveState === 'blocked' ? 'text-rose-800' : 'text-emerald-800'}">MSTP Instance ${mstpSt.instanceId}</span>
+        <span class="badge ${mstpSt.effectiveState === 'blocked' ? 'badge-red' : 'badge-green'} !text-[9.5px] uppercase">${escapeHtml(mstpSt.effectiveState)}</span>
+      </div>
+      <div class="font-mono text-[10px] text-slate-600">${escapeHtml(lk.sourceHostname)}: <b>${escapeHtml(mstpSt.srcRole || '—')}</b> (${escapeHtml(mstpSt.srcState || '—')})</div>
+      ${lk.isInternal ? `<div class="font-mono text-[10px] text-slate-600">${escapeHtml(lk.targetLabel)}: <b>${escapeHtml(mstpSt.dstRole || '—')}</b> (${escapeHtml(mstpSt.dstState || '—')})</div>` : ''}
+    </div>` : '';
+
   card.innerHTML = `
     <div class="space-y-3">
       <div class="flex items-start justify-between gap-2">
@@ -8115,6 +8865,8 @@ function selectTopologyLink(linkId) {
         </div>
         ${hBadge}
       </div>
+      ${mstpBox}
+      ${lk.isInternal ? `<button type="button" class="${isSimCut ? 'btn-danger' : 'btn-secondary'} w-full !py-1.5 !text-[11px]" onclick="simulateTopoLinkFailover('${escapeHtml(lk.linkId)}')">${isSimCut ? 'Batalkan Simulasi Link Putus' : 'Simulasi Link Putus (Tes Failover MSTP)'}</button>` : ''}
       <div class="grid grid-cols-2 gap-2">
         <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">KAPASITAS</div><div class="font-display font-bold text-sm text-ink">${escapeHtml(lk.capacityLabel)}</div></div>
         <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">UTILISASI PEAK</div><div class="font-display font-bold text-sm ${lk.utilizationPct >= 80 ? 'text-rose-600' : 'text-emerald-700'}">${lk.utilizationPct}%</div></div>
@@ -8122,7 +8874,7 @@ function selectTopologyLink(linkId) {
         <div class="rounded-lg border border-slate-200 p-2.5"><div class="text-[9.5px] text-slate-400 font-bold">TX LIVE</div><div class="font-mono font-bold text-xs text-sky-700">↑ ${escapeHtml(formatBpsShort(lk.outBps))}</div></div>
       </div>
       <div class="text-[11px] font-bold text-slate-600">Member Port (${(lk.ports || []).length})</div>
-      <div class="space-y-1.5 max-h-[190px] overflow-y-auto">
+      <div class="space-y-1.5 max-h-[175px] overflow-y-auto">
         ${(lk.ports || []).map(pt => `<div class="rounded-lg border border-slate-200 px-2.5 py-2 flex items-center justify-between gap-2 text-[11px]">
           <div class="min-w-0">
             <div class="font-mono font-bold text-ink truncate">${escapeHtml(pt.switchHostname)} : ${escapeHtml(pt.portName)}</div>
@@ -8138,6 +8890,7 @@ function renderTopologyLinksTable(topo) {
   const wrap = document.getElementById('topoLinksTableWrap');
   const cntEl = document.getElementById('topoLinksCount');
   const links = topo.links || [];
+  const activeInstKey = String(topoUiState.traceData ? topoUiState.traceData.instanceId : (topoUiState.instanceId || 0));
   if (cntEl) cntEl.textContent = `${links.length} link infrastruktur ditampilkan`;
   if (!wrap) return;
   if (!links.length) {
@@ -8149,7 +8902,7 @@ function renderTopologyLinksTable(topo) {
       <tr>
         <th>Sumber (DC / Switch / Port)</th>
         <th>Tujuan (Target / Peer)</th>
-        <th>Kategori</th>
+        <th>MSTP (MSTI ${escapeHtml(activeInstKey)})</th>
         <th>Kapasitas</th>
         <th>Traffic Live</th>
         <th>Utilisasi</th>
@@ -8164,6 +8917,10 @@ function renderTopologyLinksTable(topo) {
           : (lk.health === 'crit' ? '<span class="badge badge-red">Kritis</span>' : (lk.health === 'warn' ? '<span class="badge badge-yellow">Warning</span>' : (lk.health === 'standby' ? '<span class="badge badge-gray">Standby</span>' : '<span class="badge badge-green">Up</span>')));
         const barCol = lk.utilizationPct >= 80 ? 'bg-rose-500' : (lk.utilizationPct >= 65 ? 'bg-amber-500' : 'bg-emerald-500');
         const firstPort = (lk.ports || [])[0];
+        const ms = lk.mstpByInstance && (lk.mstpByInstance[activeInstKey] || lk.mstpByInstance['0']);
+        const mstpCell = ms
+          ? `<span class="badge ${ms.effectiveState === 'blocked' ? 'badge-red' : 'badge-green'} !text-[9.5px] font-mono">${ms.effectiveState === 'blocked' ? 'BLOCKED' : 'FWD'}</span><div class="font-mono text-[9.5px] text-slate-400 mt-0.5">${escapeHtml([ms.srcRole, ms.dstRole].filter(Boolean).join(' ↔ ') || '—')}</div>`
+          : `<span class="text-[10.5px] text-slate-400">${escapeHtml(lk.categoryLabel)}</span>`;
         return `<tr>
           <td>
             <div class="font-bold text-ink text-[12px]">${escapeHtml(lk.sourceHostname)} <span class="font-normal text-slate-400">(${escapeHtml(lk.sourceDcCode || '-')})</span></div>
@@ -8173,7 +8930,7 @@ function renderTopologyLinksTable(topo) {
             <div class="font-semibold text-ink text-[12px]">${escapeHtml(lk.targetLabel)} ${lk.targetDcCode ? `<span class="text-slate-400 font-normal">(${escapeHtml(lk.targetDcCode)})</span>` : ''}</div>
             <div class="font-mono text-[10.5px] text-slate-500 truncate max-w-[220px]">${escapeHtml(lk.targetPortLabel || '-')}</div>
           </td>
-          <td class="whitespace-nowrap"><span class="badge badge-gray">${escapeHtml(lk.categoryLabel)}</span></td>
+          <td class="whitespace-nowrap">${mstpCell}</td>
           <td class="font-mono text-[11px] font-bold whitespace-nowrap">${escapeHtml(lk.capacityLabel)}</td>
           <td class="font-mono text-[11px] whitespace-nowrap">↓ ${escapeHtml(formatBpsShort(lk.inBps))} · ↑ ${escapeHtml(formatBpsShort(lk.outBps))}</td>
           <td class="min-w-[110px]">

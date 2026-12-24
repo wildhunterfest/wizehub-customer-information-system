@@ -1284,17 +1284,35 @@
   }
 
   .topo-stage {
+    position: relative;
     width: 100%;
-    overflow-x: auto;
+    height: 560px;
+    overflow: hidden;
     border-radius: 12px;
     border: 1px solid var(--line);
-    background: var(--surface-2);
-    min-height: 360px;
+    background-color: var(--surface-2);
+    background-image: radial-gradient(rgba(100, 116, 139, 0.22) 1px, transparent 1px);
+    background-size: 20px 20px;
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
   }
-  .topo-svg-node { cursor: pointer; transition: opacity .15s ease; }
-  .topo-svg-node:hover rect.topo-node-bg { stroke: var(--brand); stroke-width: 2; }
-  .topo-svg-link { cursor: pointer; transition: opacity .15s ease; }
+  html[data-theme="dark"] .topo-stage {
+    background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
+  }
+  .topo-stage.is-panning { cursor: grabbing; }
+  .topo-stage-expanded { height: 74vh !important; min-height: 620px; }
+  .topo-svg-node { cursor: pointer; transition: opacity .16s ease; }
+  .topo-svg-node:hover rect.topo-node-bg { stroke: var(--brand); stroke-width: 2.2; }
+  .topo-svg-link { cursor: pointer; transition: opacity .16s ease; }
   .topo-svg-link:hover { opacity: 1 !important; }
+  @keyframes topoDashFlow {
+    to { stroke-dashoffset: -28; }
+  }
+  .topo-flow-anim {
+    stroke-dasharray: 8 6;
+    animation: topoDashFlow 1.2s linear infinite;
+  }
 
   .cap-bar-track {
     height: 6px;
