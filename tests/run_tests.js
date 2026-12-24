@@ -6296,6 +6296,58 @@ function runTests() {
   assert.strictEqual(cBulk1After.CUSTOMER_STATUS, 'Active');
   assert.strictEqual(cBulk1After.ASSIGNED_STAFF, 'noc39@company.local');
 
+  // 39e. Pending IP & VLAN Discovery Reminder Engine (Router Gateway IP + Unlinked Switch VLAN + Ignore/Restore + RBAC)
+  const rtDisc = s39Box.apiSaveIpamRouter(s39AdminTok, {
+    name: 'RO-DISC-TEST', vendor: 'MikroTik', managementIp: '10.99.99.1',
+    snmpCommunity: 'ro-disc', dcId: dcTsm39.dcId, vrf: 'Global Public', snmpEnabled: true
+  });
+  assert.strictEqual(rtDisc.success, true);
+  s39Box.apiIngestRouterGatewaySnapshot_({
+    routerId: rtDisc.router.routerId,
+    connectedSubnets: [
+      { cidr: '103.56.80.104/30', ip: '103.56.80.105', prefixLen: 30 },
+      { cidr: '103.56.80.108/30', ip: '103.56.80.109', prefixLen: 30 }
+    ],
+    interfaceIpCount: 2, arpCount: 3, routeCount: 2
+  });
+  const pVlan39 = s39Box.apiSavePort(s39AdminTok, {
+    switchId: swTsm39.switchId, portName: '10GE1/0/16', portType: '10G SFP+',
+    operationalStatus: 'Up', portRole: 'Client', notes: 'PT-CLIENT-BELUM-TERTAUT'
+  });
+  s39Box.updateRowById_(s39Box.DB.SWITCH, 'SWITCH_ID', swTsm39.switchId, {
+    SNMP_TELEMETRY_JSON: JSON.stringify({
+      polledAt: new Date().toISOString(),
+      ports: {
+        [pVlan39.portId]: { ifAlias: 'PT-CLIENT-BELUM-TERTAUT', pvid: 3921, untaggedVlans: [3921], allowedVlans: [3921] }
+      }
+    })
+  });
+  const disc1 = s39Box.apiGetPendingDiscoveryItems(s39AdminTok);
+  assert.strictEqual(disc1.success, true);
+  assert.strictEqual(disc1.reminderIntervalMs, 2 * 60 * 60 * 1000);
+  assert.ok(disc1.ipItems.some(i => i.cidr === '103.56.80.104/30' && i.routerName === 'RO-DISC-TEST'), 'Unregistered router interface subnet must appear in pending discovery');
+  assert.ok(disc1.vlanItems.some(v => v.vlanId === 3921 && v.switchId === swTsm39.switchId), 'Unlinked active switch VLAN must appear in pending discovery');
+
+  // Registering 103.56.80.104/30 into IPAM automatically removes it from pending reminders
+  const saveDiscSub = s39Box.apiSaveIpamSubnet(s39AdminTok, {
+    cidr: '103.56.80.104/30', gateway: '103.56.80.105', gatewayRouter: 'RO-DISC-TEST',
+    vrf: 'Global Public', dcId: dcTsm39.dcId, role: 'POP Pool', subnetName: 'Gateway RO-DISC-TEST', ownerEntity: 'CIFO'
+  });
+  assert.strictEqual(saveDiscSub.success, true);
+  const disc2 = s39Box.apiGetPendingDiscoveryItems(s39AdminTok);
+  assert.ok(!disc2.ipItems.some(i => i.cidr === '103.56.80.104/30'), 'Registered IPAM prefix must disappear automatically from pending discovery');
+  assert.ok(disc2.ipItems.some(i => i.cidr === '103.56.80.108/30'), 'Still-unregistered prefix must remain pending');
+
+  // Ignore & Restore + Hidden setting key guard
+  const ignRes = s39Box.apiIgnoreDiscoveryItem(s39AdminTok, 'IP:103.56.80.108/30', false);
+  assert.strictEqual(ignRes.ignored, true);
+  const disc3 = s39Box.apiGetPendingDiscoveryItems(s39AdminTok);
+  assert.ok(!disc3.ipItems.some(i => i.cidr === '103.56.80.108/30'), 'Ignored discovery item must be hidden');
+  const sysAfterIgn = s39Box.apiGetSystemSettings(s39AdminTok);
+  assert.ok(!sysAfterIgn.some(s => s.SETTING_KEY === 'DISCOVERY_IGNORED_JSON'), 'DISCOVERY_IGNORED_JSON must stay hidden from generic settings');
+  s39Box.apiIgnoreDiscoveryItem(s39AdminTok, 'IP:103.56.80.108/30', true);
+  assert.ok(s39Box.apiGetPendingDiscoveryItems(s39AdminTok).ipItems.some(i => i.cidr === '103.56.80.108/30'), 'Restored discovery item must reappear');
+
   console.log('ALL TESTS PASSED SUCCESSFULLY!');
 }
 

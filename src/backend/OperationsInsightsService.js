@@ -3133,3 +3133,160 @@ function apiGetCapacityPlanning(sessionToken, options) {
     ipamCapacity: ipamPools.slice(0, 30)
   };
 }
+
+/******************************************************
+ * 4. PENDING IP & VLAN DISCOVERY REMINDER ENGINE
+ * Memantau Prefix IP baru (Router Gateway SNMP yang belum masuk IPAM)
+ * serta VLAN baru aktif di switch yang belum ditautkan ke pelanggan CIS.
+ ******************************************************/
+
+var DISCOVERY_IGNORED_SETTING_KEY = "DISCOVERY_IGNORED_JSON";
+var DISCOVERY_REMINDER_INTERVAL_MS = 2 * 60 * 60 * 1000; // 2 jam
+
+function readDiscoveryIgnoredMap_() {
+  var sMap = getSettingsMap_();
+  var parsed = parseJsonSafe_(sMap[DISCOVERY_IGNORED_SETTING_KEY] || "{}", {});
+  return (parsed && typeof parsed === "object" && !Array.isArray(parsed)) ? parsed : {};
+}
+
+function saveDiscoveryIgnoredMap_(mapObj, actor) {
+  var cleanMap = (mapObj && typeof mapObj === "object" && !Array.isArray(mapObj)) ? mapObj : {};
+  var keys = Object.keys(cleanMap);
+  if (keys.length > 500) {
+    keys.sort(function(a, b) {
+      return String((cleanMap[b] && cleanMap[b].ignoredAt) || "").localeCompare(String((cleanMap[a] && cleanMap[a].ignoredAt) || ""));
+    });
+    var trimmed = {};
+    keys.slice(0, 500).forEach(function(k) { trimmed[k] = cleanMap[k]; });
+    cleanMap = trimmed;
+  }
+  upsertSetting_(DISCOVERY_IGNORED_SETTING_KEY, JSON.stringify(cleanMap), actor || "SYSTEM");
+}
+
+function apiGetPendingDiscoveryItems(sessionToken) {
+  var auth = requireAuth_(sessionToken, "");
+  var canManageIp = !!(auth.permissions && auth.permissions["ipam:manage"]);
+  var canManageVlan = !!(auth.permissions && auth.permissions["interconnection:manage"]);
+  var ignoredMap = readDiscoveryIgnoredMap_();
+
+  var ipItems = [];
+  if (canManageIp && typeof readIpamRoutersRaw_ === "function") {
+    var activeSubnets = (readObjects_(DB.IPAM_SUBNETS) || []).filter(function(s) { return !isTrue_(s.IS_DELETED); });
+    var subnetCidrSet = {};
+    activeSubnets.forEach(function(s) {
+      var c = clean_(s.CIDR);
+      if (c) subnetCidrSet[c] = clean_(s.SUBNET_ID);
+    });
+    var dcMap = {};
+    (readObjects_(DB.DC) || []).forEach(function(d) { dcMap[clean_(d.DC_ID)] = d; });
+
+    var seenCidr = {};
+    readIpamRoutersRaw_().forEach(function(rt) {
+      var tel = rt && rt.telemetry && typeof rt.telemetry === "object" ? rt.telemetry : {};
+      var connSubs = Array.isArray(tel.connectedSubnets) ? tel.connectedSubnets : [];
+      var dc = clean_(rt.dcId) ? dcMap[clean_(rt.dcId)] : null;
+      var dcLabel = dc ? clean_(dc.DC_CODE || dc.DC_NAME) : "";
+      connSubs.forEach(function(cs) {
+        var cidr = clean_(cs && cs.cidr);
+        if (!cidr || subnetCidrSet[cidr] || seenCidr[cidr]) return;
+        var itemKey = "IP:" + cidr;
+        if (ignoredMap[itemKey]) return;
+        seenCidr[cidr] = true;
+        ipItems.push({
+          itemKey: itemKey,
+          kind: "ip",
+          cidr: cidr,
+          gatewayIp: clean_(cs.ip),
+          routerId: clean_(rt.routerId),
+          routerName: clean_(rt.name) || "Router Gateway",
+          vrf: clean_(rt.vrf) || "Global Public",
+          dcId: clean_(rt.dcId),
+          dcLabel: dcLabel,
+          regionCode: clean_(rt.regionCode),
+          detectedAt: clean_(rt.lastSyncedAt || rt.lastSyncAt || rt.updatedAt || "")
+        });
+      });
+    });
+    ipItems.sort(function(a, b) {
+      return String(b.detectedAt).localeCompare(String(a.detectedAt)) || a.cidr.localeCompare(b.cidr);
+    });
+  }
+
+  var vlanItems = [];
+  if (canManageVlan && typeof buildVlanInventoryIndex_ === "function") {
+    var vIdx = buildVlanInventoryIndex_({ status: "UNMATCHED_SWITCH" });
+    var rawList = (vIdx && Array.isArray(vIdx.items)) ? vIdx.items : [];
+    rawList.forEach(function(it) {
+      var vid = parseInt(it && it.vlanId, 10);
+      if (isNaN(vid) || vid < 2) return;
+      var edges = Array.isArray(it.edgeBindings) ? it.edgeBindings : [];
+      var eb = edges.find(function(e) { return !clean_(e.customerId); }) || edges[0] || null;
+      if (!eb) return;
+      var dKey = clean_(eb.domainKey) || "ALL";
+      var itemKey = "VLAN:" + dKey + ":" + vid;
+      if (ignoredMap[itemKey]) return;
+      vlanItems.push({
+        itemKey: itemKey,
+        kind: "vlan",
+        vlanId: vid,
+        domainKey: dKey,
+        domainLabel: clean_(eb.domainLabel) || dKey,
+        switchId: clean_(eb.switchId),
+        switchHostname: clean_(eb.switchHostname) || clean_(it.primarySwitchHostname),
+        portId: clean_(eb.portId),
+        portName: clean_(eb.portName),
+        description: clean_(eb.portDescription || it.primaryLabel),
+        detectedAt: clean_(it.lastSeenAt || "")
+      });
+    });
+    vlanItems.sort(function(a, b) {
+      return String(b.detectedAt).localeCompare(String(a.detectedAt)) || (a.vlanId - b.vlanId);
+    });
+  }
+
+  return {
+    success: true,
+    generatedAt: new Date().toISOString(),
+    reminderIntervalMs: DISCOVERY_REMINDER_INTERVAL_MS,
+    counts: {
+      ip: ipItems.length,
+      vlan: vlanItems.length,
+      total: ipItems.length + vlanItems.length
+    },
+    ipItems: ipItems.slice(0, 60),
+    vlanItems: vlanItems.slice(0, 60)
+  };
+}
+
+function apiIgnoreDiscoveryItem(sessionToken, itemKey, restore) {
+  var auth = requireAuth_(sessionToken, "");
+  if (!auth.permissions["ipam:manage"] && !auth.permissions["interconnection:manage"]) {
+    throw new Error("Akses ditolak: Anda tidak memiliki izin mengelola pendataan IP/VLAN.");
+  }
+  var key = clean_(itemKey).slice(0, 120);
+  if (!key || !/^(?:IP|VLAN):/.test(key)) {
+    throw new Error("Kunci item deteksi tidak valid.");
+  }
+  return withLock_(function() {
+    var map = readDiscoveryIgnoredMap_();
+    if (isTrue_(restore)) {
+      delete map[key];
+    } else {
+      map[key] = {
+        ignoredAt: new Date().toISOString(),
+        ignoredBy: auth.actor
+      };
+    }
+    saveDiscoveryIgnoredMap_(map, auth.actor);
+    logAction_(auth.actor, isTrue_(restore) ? "RESTORE" : "IGNORE", "DISCOVERY", key,
+      (isTrue_(restore) ? "Mengaktifkan kembali pengingat deteksi " : "Mengabaikan pengingat deteksi ") + key + ".");
+    return {
+      success: true,
+      itemKey: key,
+      ignored: !isTrue_(restore),
+      message: isTrue_(restore)
+        ? ("Pengingat untuk " + key + " diaktifkan kembali.")
+        : ("Item " + key + " diabaikan dari pengingat pop-up.")
+    };
+  });
+}
