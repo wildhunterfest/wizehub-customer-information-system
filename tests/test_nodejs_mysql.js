@@ -2242,6 +2242,280 @@ async function run() {
                 assert.ok(csv20.content.includes('Timestamp_ISO,Switch,Port') && csv20.rowCount >= 3);
                 const pruneRes = await runtime2.telemetryHistory.pruneOlderThan(7);
                 assert.ok(pruneRes.deleted >= 2, '7-day retention pruner must remove 10-day-old switch + port samples');
+
+                console.log('21. Testing Real UDP Multi-Vendor MSTP SNMP Walks (Huawei + Arista IEEE + Ruijie CIST), REST /api/v1/topology/mstp-trace & Failover...');
+                const makeVlanBitmask4k = (vids, oneBased) => {
+                  const buf = Buffer.alloc(128, 0);
+                  for (const v of vids) {
+                    const bitPos = v - 3072 - (oneBased ? 1 : 0);
+                    if (bitPos >= 0 && bitPos < 1024) {
+                      buf[Math.floor(bitPos / 8)] |= (0x80 >> (bitPos % 8));
+                    }
+                  }
+                  return buf;
+                };
+                const makeBridgeIdBuf = (prio, macHex) => {
+                  const bytes = macHex.split(':').map(h => parseInt(h, 16));
+                  return Buffer.from([(prio >> 8) & 0xff, prio & 0xff, ...bytes]);
+                };
+                const msti1Range = [];
+                for (let v = 3900; v <= 3950; v++) msti1Range.push(v);
+                const hwVlanMask4k = makeVlanBitmask4k(msti1Range, false);
+                const ieeeVlanMask3 = makeVlanBitmask4k(msti1Range, true);
+                const rootBidBuf = makeBridgeIdBuf(4096, 'AA:00:00:00:00:01');
+                const ariBidBuf = makeBridgeIdBuf(16384, 'BB:00:00:00:00:02');
+
+                const startMultiCommunityV2Agent = async (mibsByCommunity) => {
+                  const sortedByComm = {};
+                  for (const [comm, entries] of Object.entries(mibsByCommunity)) {
+                    sortedByComm[comm] = entries.slice().sort((a, b) => oidCmp(a.oid, b.oid));
+                  }
+                  const sock = dgram.createSocket('udp4');
+                  sock.on('message', (msg, rinfo) => {
+                    try {
+                      const reqPdu = decodeSnmpPduPacket(msg);
+                      const sorted = sortedByComm[reqPdu.community];
+                      if (!sorted) return;
+                      let outVbs = [];
+                      if (reqPdu.pduTag === 0xA0) {
+                        outVbs = (reqPdu.varbinds || []).map(vb => sorted.find(it => it.oid === vb.oid) || { oid: vb.oid, type: 'noSuchObject' });
+                      } else {
+                        const startOid = (reqPdu.varbinds[0] && reqPdu.varbinds[0].oid) || '1';
+                        const maxRep = reqPdu.pduTag === 0xA5 ? 10 : 1;
+                        let cursor = startOid;
+                        for (let i = 0; i < maxRep; i++) {
+                          const nxt = sorted.find(it => oidCmp(it.oid, cursor) > 0);
+                          if (!nxt) { outVbs.push({ oid: cursor, type: 'endOfMibView' }); break; }
+                          outVbs.push(nxt);
+                          cursor = nxt.oid;
+                        }
+                      }
+                      sock.send(encodeSnmpResponsePacket({ community: reqPdu.community, requestId: reqPdu.requestId, varbinds: outVbs }), rinfo.port, rinfo.address);
+                    } catch (_e) {}
+                  });
+                  await new Promise(resolve => sock.bind(0, '127.0.0.1', resolve));
+                  return { sock, port: sock.address().port };
+                };
+
+                // 3-Switch Multi-Vendor MSTP Ring on single multi-community UDP agent
+                const mstpAgent21 = await startMultiCommunityV2Agent({
+                  // Switch 1: Huawei CE6881 (HUAWEI-MSTP-MIB, Root Bridge for CIST 0 & MSTI 1 VLAN 3900-3950)
+                  'mstp-hw': [
+                    { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Huawei Versatile Routing Platform Software CE6881-48S6CQ' },
+                    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.2011.2.239.5' },
+                    { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 900000 },
+                    { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-MSTP-HW-ROOT' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: '100GE1/0/1' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: '100GE1/0/2' },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 100000 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 100000 },
+                    { oid: '1.3.6.1.2.1.17.1.1.0', type: 'octet', value: Buffer.from([0xAA, 0x00, 0x00, 0x00, 0x00, 0x01]) },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.2', type: 'int', value: 2 },
+                    { oid: '1.3.6.1.2.1.17.2.2.0', type: 'int', value: 4096 },
+                    { oid: '1.3.6.1.2.1.17.2.5.0', type: 'octet', value: rootBidBuf },
+                    { oid: '1.3.6.1.2.1.17.2.6.0', type: 'int', value: 0 },
+                    { oid: '1.3.6.1.2.1.17.2.7.0', type: 'int', value: 0 },
+                    { oid: '1.3.6.1.2.1.17.2.15.1.3.1', type: 'int', value: 5 },
+                    { oid: '1.3.6.1.2.1.17.2.15.1.3.2', type: 'int', value: 5 },
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3910', type: 'octet', value: 'VLAN-MSTP-3910' },
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.2.3910', type: 'octet', value: Buffer.from([0xC0]) }, // bridgePorts 1,2
+                    { oid: '1.0.8802.1.1.2.1.3.7.1.3.1', type: 'octet', value: '100GE1/0/1' },
+                    { oid: '1.0.8802.1.1.2.1.3.7.1.3.2', type: 'octet', value: '100GE1/0/2' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.1.1', type: 'octet', value: 'Ethernet1' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.2.1', type: 'octet', value: 'Te0/1' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.1.1', type: 'octet', value: 'SW-MSTP-ARI-AGG' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.2.1', type: 'octet', value: 'SW-MSTP-RUI-EDGE' },
+                    // HUAWEI-MSTP-MIB
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.2.0', type: 'octet', value: 'CIFO-CORE' },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.3.0', type: 'int', value: 2 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.3.1', type: 'int', value: 4096 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.5.1', type: 'octet', value: rootBidBuf },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.6.1', type: 'int', value: 0 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.20.1.16.1', type: 'octet', value: hwVlanMask4k },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.3.1.1', type: 'int', value: 200 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.3.1.2', type: 'int', value: 200 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.4.1.1', type: 'int', value: 4 }, // Huawei 4=forwarding
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.4.1.2', type: 'int', value: 4 },
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.5.1.1', type: 'int', value: 3 }, // Huawei 3=designated
+                    { oid: '1.3.6.1.4.1.2011.5.25.42.4.1.21.1.5.1.2', type: 'int', value: 3 }
+                  ],
+                  // Switch 2: Arista DCS-7050S (IEEE8021-MSTP-MIB, Non-root, VLAN 3910 Access + FDB MAC)
+                  'mstp-ari': [
+                    { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Arista Networks EOS version 4.28.3M DCS-7050S-52' },
+                    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.30065.1.3011' },
+                    { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 900000 },
+                    { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-MSTP-ARI-AGG' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: 'Ethernet1' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: 'Ethernet2' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.3', type: 'octet', value: 'Ethernet10' },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.3', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.3', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 100000 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 10000 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.3', type: 'gauge', value: 10000 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.18.3', type: 'octet', value: 'PT-MSTP-LIVE-CLIENT' },
+                    { oid: '1.3.6.1.2.1.17.1.1.0', type: 'octet', value: Buffer.from([0xBB, 0x00, 0x00, 0x00, 0x00, 0x02]) },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.2', type: 'int', value: 2 },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.3', type: 'int', value: 3 },
+                    { oid: '1.3.6.1.2.1.17.2.2.0', type: 'int', value: 16384 },
+                    { oid: '1.3.6.1.2.1.17.2.5.0', type: 'octet', value: rootBidBuf },
+                    { oid: '1.3.6.1.2.1.17.2.6.0', type: 'int', value: 200 },
+                    { oid: '1.3.6.1.2.1.17.2.7.0', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.17.2.15.1.3.1', type: 'int', value: 5 },
+                    { oid: '1.3.6.1.2.1.17.2.15.1.3.2', type: 'int', value: 5 },
+                    // Q-BRIDGE FDB MAC on VLAN 3910 -> bridgePort 3 (Ethernet10)
+                    { oid: '1.3.6.1.2.1.17.7.1.2.2.1.2.3910.222.173.190.239.57.16', type: 'int', value: 3 },
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3910', type: 'octet', value: 'VLAN-MSTP-3910' },
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.2.3910', type: 'octet', value: Buffer.from([0xE0]) }, // bridgePorts 1,2,3
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.4.3910', type: 'octet', value: Buffer.from([0x20]) }, // bridgePort 3 untagged
+                    { oid: '1.3.6.1.2.1.17.7.1.4.5.1.1.3', type: 'int', value: 3910 },
+                    { oid: '1.0.8802.1.1.2.1.3.7.1.3.1', type: 'octet', value: 'Ethernet1' },
+                    { oid: '1.0.8802.1.1.2.1.3.7.1.3.2', type: 'octet', value: 'Ethernet2' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.1.1', type: 'octet', value: '100GE1/0/1' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.2.1', type: 'octet', value: 'Te0/2' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.1.1', type: 'octet', value: 'SW-MSTP-HW-ROOT' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.2.1', type: 'octet', value: 'SW-MSTP-RUI-EDGE' },
+                    // IEEE8021-MSTP-MIB
+                    { oid: '1.3.111.2.802.1.1.6.1.2.1.4.1.1', type: 'octet', value: rootBidBuf },
+                    { oid: '1.3.111.2.802.1.1.6.1.2.1.5.1.1', type: 'int', value: 200 },
+                    { oid: '1.3.111.2.802.1.1.6.1.2.1.6.1.1', type: 'int', value: 1 },
+                    { oid: '1.3.111.2.802.1.1.6.1.2.1.7.1.1', type: 'int', value: 16384 },
+                    { oid: '1.3.111.2.802.1.1.6.1.2.1.8.1.1', type: 'octet', value: Buffer.alloc(128, 0) },
+                    { oid: '1.3.111.2.802.1.1.6.1.2.1.11.1.1', type: 'octet', value: ieeeVlanMask3 },
+                    { oid: '1.3.111.2.802.1.1.6.1.4.1.4.1.1.1', type: 'int', value: 5 }, // Forwarding
+                    { oid: '1.3.111.2.802.1.1.6.1.4.1.4.1.1.2', type: 'int', value: 5 }, // Forwarding
+                    { oid: '1.3.111.2.802.1.1.6.1.4.1.11.1.1.1', type: 'int', value: 1 }, // IEEE 1=root
+                    { oid: '1.3.111.2.802.1.1.6.1.4.1.11.1.1.2', type: 'int', value: 3 }, // IEEE 3=designated
+                    { oid: '1.3.111.2.802.1.1.6.1.7.1.2.1', type: 'octet', value: 'CIFO-CORE' },
+                    { oid: '1.3.111.2.802.1.1.6.1.7.1.3.1', type: 'int', value: 2 }
+                  ],
+                  // Switch 3: Ruijie RG-S6120 (RUIJIE-MSTP-MIB region + universal BRIDGE-MIB CIST with Te0/2 Blocking/Alternate!)
+                  'mstp-rui': [
+                    { oid: '1.3.6.1.2.1.1.1.0', type: 'octet', value: 'Ruijie 10G Ethernet Switch RG-S6120-20XS4VS2QXS' },
+                    { oid: '1.3.6.1.2.1.1.2.0', type: 'oid', value: '1.3.6.1.4.1.4881.1.1.10.1.150' },
+                    { oid: '1.3.6.1.2.1.1.3.0', type: 'timeticks', value: 900000 },
+                    { oid: '1.3.6.1.2.1.1.5.0', type: 'octet', value: 'SW-MSTP-RUI-EDGE' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.1', type: 'octet', value: 'Te0/1' },
+                    { oid: '1.3.6.1.2.1.2.2.1.2.2', type: 'octet', value: 'Te0/2' },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.1', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.3.2', type: 'int', value: 6 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.2.2.1.8.2', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.1', type: 'gauge', value: 10000 },
+                    { oid: '1.3.6.1.2.1.31.1.1.1.15.2', type: 'gauge', value: 10000 },
+                    { oid: '1.3.6.1.2.1.17.1.1.0', type: 'octet', value: Buffer.from([0xCC, 0x00, 0x00, 0x00, 0x00, 0x03]) },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.1', type: 'int', value: 1 },
+                    { oid: '1.3.6.1.2.1.17.1.4.1.2.2', type: 'int', value: 2 },
+                    { oid: '1.3.6.1.2.1.17.2.2.0', type: 'int', value: 32768 },
+                    { oid: '1.3.6.1.2.1.17.2.5.0', type: 'octet', value: rootBidBuf },
+                    { oid: '1.3.6.1.2.1.17.2.6.0', type: 'int', value: 2000 },
+                    { oid: '1.3.6.1.2.1.17.2.7.0', type: 'int', value: 1 }, // Root port = Te0/1
+                    { oid: '1.3.6.1.2.1.17.2.15.1.3.1', type: 'int', value: 5 }, // Forwarding -> Root
+                    { oid: '1.3.6.1.2.1.17.2.15.1.3.2', type: 'int', value: 2 }, // Blocking/Discarding -> Alternate!
+                    { oid: '1.3.6.1.2.1.17.2.15.1.8.2', type: 'octet', value: ariBidBuf },
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.1.3910', type: 'octet', value: 'VLAN-MSTP-3910' },
+                    { oid: '1.3.6.1.2.1.17.7.1.4.3.1.2.3910', type: 'octet', value: Buffer.from([0xC0]) },
+                    { oid: '1.0.8802.1.1.2.1.3.7.1.3.1', type: 'octet', value: 'Te0/1' },
+                    { oid: '1.0.8802.1.1.2.1.3.7.1.3.2', type: 'octet', value: 'Te0/2' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.1.1', type: 'octet', value: '100GE1/0/2' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.7.0.2.1', type: 'octet', value: 'Ethernet2' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.1.1', type: 'octet', value: 'SW-MSTP-HW-ROOT' },
+                    { oid: '1.0.8802.1.1.2.1.4.1.1.9.0.2.1', type: 'octet', value: 'SW-MSTP-ARI-AGG' },
+                    { oid: '1.3.6.1.4.1.4881.1.1.10.2.16.1.1.1.0', type: 'octet', value: 'CIFO-CORE' },
+                    { oid: '1.3.6.1.4.1.4881.1.1.10.2.16.1.1.2.0', type: 'int', value: 2 }
+                  ]
+                });
+
+                const prevPort21 = snmpPoller.port;
+                const savedMstpIds = [];
+                try {
+                  snmpPoller.port = mstpAgent21.port;
+                  const swHw21 = await runtime2.callRpc('apiSaveSwitch', [token, {
+                    dcId: rack20.DC_ID, rackId: rack20.RACK_ID, hostname: 'SW-MSTP-HW-ROOT',
+                    managementIp: '127.0.0.1', snmpVersion: 'v2c', snmpCommunity: 'mstp-hw', status: 'Active'
+                  }]);
+                  savedMstpIds.push(swHw21.switchId);
+                  const swAri21 = await runtime2.callRpc('apiSaveSwitch', [token, {
+                    dcId: rack20.DC_ID, rackId: rack20.RACK_ID, hostname: 'SW-MSTP-ARI-AGG',
+                    managementIp: '127.0.0.1', snmpVersion: 'v2c', snmpCommunity: 'mstp-ari', status: 'Active'
+                  }]);
+                  savedMstpIds.push(swAri21.switchId);
+                  const swRui21 = await runtime2.callRpc('apiSaveSwitch', [token, {
+                    dcId: rack20.DC_ID, rackId: rack20.RACK_ID, hostname: 'SW-MSTP-RUI-EDGE',
+                    managementIp: '127.0.0.1', snmpVersion: 'v2c', snmpCommunity: 'mstp-rui', status: 'Active'
+                  }]);
+                  savedMstpIds.push(swRui21.switchId);
+
+                  await snmpPoller.syncSwitchNow(swHw21.switchId, 'TEST_MSTP_HW');
+                  await snmpPoller.syncSwitchNow(swAri21.switchId, 'TEST_MSTP_ARI');
+                  await snmpPoller.syncSwitchNow(swRui21.switchId, 'TEST_MSTP_RUI');
+
+                  // Verify fast-tier poll preserves slow-tier MSTP telemetry (does not wipe it!)
+                  const fastHwSnap = await snmpPoller.walkSwitch(runtime2.getSwitchTarget(swHw21.switchId), { forceSlow: false });
+                  assert.strictEqual(fastHwSnap.polledTier, 'fast');
+                  assert.strictEqual(fastHwSnap.mstp, undefined, 'Fast-tier poll must skip MSTP SNMP walks to keep 60s polls lightweight');
+                  await runtime2.ingestSnmpPollSnapshot(fastHwSnap);
+
+                  // Verify topology MSTP enrichment across all 3 vendors
+                  const topo21Res = await httpRequest(`${baseUrl}/api/v1/topology`, 'GET', null, fullKeyHdr);
+                  assert.strictEqual(topo21Res.status, 200);
+                  const topo21 = JSON.parse(topo21Res.body).result;
+                  assert.ok(topo21.mstpOverview && topo21.mstpOverview.stpEnabledSwitches >= 3, 'All 3 polled switches must expose STP/MSTP telemetry');
+                  const hwNode21 = topo21.nodes.find(n => n.switchId === swHw21.switchId);
+                  const ariNode21 = topo21.nodes.find(n => n.switchId === swAri21.switchId);
+                  const ruiNode21 = topo21.nodes.find(n => n.switchId === swRui21.switchId);
+                  assert.ok(hwNode21 && hwNode21.mstp && hwNode21.mstp.regionName === 'CIFO-CORE' && hwNode21.mstp.instances['1'] && hwNode21.mstp.instances['1'].isRoot === true, 'Huawei switch must be detected as MSTI 1 Root Bridge');
+                  assert.strictEqual(hwNode21.mstp.instances['1'].vlans, '3900-3950');
+                  assert.ok(ariNode21 && ariNode21.mstp && ariNode21.mstp.instances['1'] && ariNode21.mstp.instances['1'].vlans === '3900-3950', 'Arista IEEE8021-MSTP-MIB 1-based VLAN bitmask must decode to 3900-3950');
+                  assert.ok(ruiNode21 && ruiNode21.mstp && ruiNode21.mstp.regionName === 'CIFO-CORE' && ruiNode21.mstp.instances['0'], 'Ruijie switch must expose Region + BRIDGE-MIB CIST');
+
+                  // RBAC & OpenAPI verification for /api/v1/topology/mstp-trace
+                  assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/topology/mstp-trace?query=3910`, 'GET')).status, 401);
+                  assert.strictEqual((await httpRequest(`${baseUrl}/api/v1/topology/mstp-trace?query=3910`, 'GET', null, limHdr)).status, 403);
+                  assert.ok(oapi20.paths['/topology/mstp-trace'], 'OpenAPI must document /topology/mstp-trace');
+
+                  // Trace VLAN 3910 via REST API v1
+                  const trace21Res = await httpRequest(`${baseUrl}/api/v1/topology/mstp-trace?query=3910`, 'GET', null, fullKeyHdr);
+                  assert.strictEqual(trace21Res.status, 200);
+                  const trace21 = JSON.parse(trace21Res.body).result;
+                  assert.strictEqual(trace21.vlanId, 3910);
+                  assert.strictEqual(trace21.instanceId, 1, 'VLAN 3910 must auto-resolve to MSTI 1');
+                  assert.ok(trace21.rootSwitchIds.includes(swHw21.switchId), 'Huawei CE6881 must be MSTI 1 Root Bridge');
+                  assert.strictEqual(trace21.summary.activeForwardLinks, 2, '3-switch ring must have 2 active forwarding links');
+                  assert.strictEqual(trace21.summary.blockedBackupLinks, 1, '3-switch ring must have 1 MSTP blocked backup link (Te0/2)');
+                  assert.strictEqual(trace21.summary.mismatchLinks, 0);
+                  assert.ok(trace21.summary.fdbConfirmedNodes >= 1, 'FDB MAC de:ad:be:ef:39:10 on VLAN 3910 must confirm Arista switch hop');
+                  assert.ok(trace21.endpoints.some(ep => ep.switchId === swAri21.switchId && ep.portName === 'Ethernet10'), 'Access port Ethernet10 must appear as VLAN 3910 endpoint');
+
+                  // Simulate fiber cut on HW <-> ARI link -> Ruijie blocked Alternate link must become failover_reroute!
+                  const hwAriLink = topo21.links.find(l =>
+                    (l.sourceId === swHw21.switchId && l.targetId === swAri21.switchId) ||
+                    (l.sourceId === swAri21.switchId && l.targetId === swHw21.switchId)
+                  );
+                  assert.ok(hwAriLink && trace21.linkStates[hwAriLink.linkId] && trace21.linkStates[hwAriLink.linkId].status === 'active_forward');
+                  const fail21Res = await httpRequest(`${baseUrl}/api/v1/topology/mstp-trace?query=3910&failedLinkId=${encodeURIComponent(hwAriLink.linkId)}`, 'GET', null, fullKeyHdr);
+                  assert.strictEqual(fail21Res.status, 200);
+                  const fail21 = JSON.parse(fail21Res.body).result;
+                  assert.ok(Array.isArray(fail21.failoverRerouteLinkIds) && fail21.failoverRerouteLinkIds.length >= 1, 'Simulated fiber cut must calculate failover path via blocked backup link');
+                  assert.strictEqual(fail21.linkStates[hwAriLink.linkId].status, 'link_down');
+                  assert.strictEqual(fail21.linkStates[fail21.failoverRerouteLinkIds[0]].status, 'failover_reroute');
+                } finally {
+                  snmpPoller.port = prevPort21;
+                  for (const id of savedMstpIds) {
+                    try { await runtime2.callRpc('apiDeleteSwitch', [token, id, true]); } catch (_e) {}
+                  }
+                  try { await new Promise(resolve => mstpAgent21.sock.close(resolve)); } catch (_e) {}
+                }
               } finally {
                 snmpPoller.port = prevPort20;
                 if (savedV3SwId) {
