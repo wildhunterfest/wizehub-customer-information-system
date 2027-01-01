@@ -889,17 +889,46 @@ function buildExistingIndexes(customers, sites, sb) {
   };
 }
 
+function isMissingCompanyIdentity(cand, sb) {
+  if (!cand) return false;
+  if (sb.clean_(cand.COMPANY_NAME) !== '') return false;
+  const ext = sb.parseExtendedFieldsSafe_(cand);
+  return sb.clean_(ext.PERUSAHAAN) === '';
+}
+
+function isCompatibleForExactKey(cand, row, groupName, sb, exactKeyIsFbOrSite) {
+  if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) {
+    return true;
+  }
+  // Tangani kasus impor lama SIMAYA saat COMPANY_NAME & ext.PERUSAHAAN kosong sehingga CUSTOMER_NAME jatuh ke NAMA_PIC:
+  // (mis. CUSTOMER_NAME='Ivan Gumilar', COMPANY_NAME='', NO_FB='20260110' vs CSV 'CV Bambu Runcing Festival').
+  if (isMissingCompanyIdentity(cand, sb)) {
+    const ext = sb.parseExtendedFieldsSafe_(cand);
+    const candFb = sb.clean_(ext.NO_FB).toUpperCase();
+    const rowFb = sb.clean_(row && row.noFb).toUpperCase();
+    if (exactKeyIsFbOrSite || (candFb && rowFb && candFb === rowFb)) {
+      return true;
+    }
+    const candPic = normalizeSafeName(cand.CONTACT_PERSON || cand.CUSTOMER_NAME, sb);
+    const rowPic = normalizeSafeName(row && row.ext && row.ext.NAMA_PIC, sb);
+    if (candPic && rowPic && (candPic === rowPic || diceSimilarity(candPic, rowPic) >= 0.8)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function findMatchingCustomer(groupRows, idx, sb) {
   const sheet = groupRows[0].sourceSheet.toUpperCase();
   const groupName = sb.clean_(groupRows[0].rec.COMPANY_NAME || groupRows[0].rec.CUSTOMER_NAME);
   const groupBase = baseEntityKey(groupName, sb);
   const groupExtId = groupRows.find(r => r.validExtId)?.validExtId || '';
 
-  // 1. Exact SOURCE_SHEET + NO_FB di MASTER_PELANGGAN (tahan re-numbering ID_PELANGGAN; tetap cek kompatibilitas nama agar No FB duplikat tidak salah timpa)
+  // 1. Exact SOURCE_SHEET + NO_FB di MASTER_PELANGGAN (tahan re-numbering ID_PELANGGAN & tangani COMPANY_NAME kosong fallback PIC)
   for (const r of groupRows) {
     if (r.noFb && idx.bySheetFb.has(`${sheet}|${r.noFb}`)) {
       const cands = idx.bySheetFb.get(`${sheet}|${r.noFb}`);
-      const compatible = cands.find(cand => areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb));
+      const compatible = cands.find(cand => isCompatibleForExactKey(cand, r, groupName, sb, true));
       if (compatible) return { customer: compatible, matchedViaSite: false, matchBy: 'NO_FB' };
     }
   }
@@ -907,16 +936,16 @@ function findMatchingCustomer(groupRows, idx, sb) {
   for (const r of groupRows) {
     if (r.siteId && r.siteId !== 'COMPLIMENT' && idx.bySheetSiteId.has(`${sheet}|${r.siteId}`)) {
       const cand = idx.bySheetSiteId.get(`${sheet}|${r.siteId}`);
-      if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) {
+      if (isCompatibleForExactKey(cand, r, groupName, sb, true)) {
         return { customer: cand, matchedViaSite: false, matchBy: 'SITE_ID' };
       }
     }
   }
-  // 3. Exact SOURCE_SHEET + valid ID_PELANGGAN (wajib kompatibel nama / fuzzy >= 0.78 agar ID geser/typo tidak menimpa perusahaan lain)
+  // 3. Exact SOURCE_SHEET + valid ID_PELANGGAN (wajib kompatibel nama / fuzzy >= 0.78 atau COMPANY_NAME kosong + NO_FB/PIC cocok)
   for (const r of groupRows) {
     if (r.validExtId && idx.bySheetExtId.has(`${sheet}|${r.validExtId}`)) {
       const cands = idx.bySheetExtId.get(`${sheet}|${r.validExtId}`);
-      const compatible = cands.find(cand => areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb));
+      const compatible = cands.find(cand => isCompatibleForExactKey(cand, r, groupName, sb, false));
       if (compatible) return { customer: compatible, matchedViaSite: false, matchBy: 'ID_PELANGGAN' };
     }
   }
@@ -946,13 +975,13 @@ function findMatchingCustomer(groupRows, idx, sb) {
       return { customer: parent, matchedViaSite: true, matchBy: 'SITE_NO_FB' };
     }
   }
-  // 6. Global valid ID_PELANGGAN jika SOURCE_SHEET lama kosong atau sama & nama kompatibel
+  // 6. Global valid ID_PELANGGAN jika SOURCE_SHEET lama kosong atau sama & kompatibel
   for (const r of groupRows) {
     if (r.validExtId && idx.byGlobalExtId.has(r.validExtId)) {
       const cands = idx.byGlobalExtId.get(r.validExtId);
       const compatible = cands.find(cand => {
         const cs = sb.clean_(cand.SOURCE_SHEET).toUpperCase();
-        return (!cs || cs === sheet) && areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb);
+        return (!cs || cs === sheet) && isCompatibleForExactKey(cand, r, groupName, sb, false);
       });
       if (compatible) return { customer: compatible, matchedViaSite: false, matchBy: 'GLOBAL_ID' };
     }
@@ -963,12 +992,12 @@ function findMatchingCustomer(groupRows, idx, sb) {
     const cand = idx.byBlankSheetName.get(r.normName) || (groupBase.length >= 4 ? idx.byBlankSheetName.get(groupBase) : null);
     if (cand) return { customer: cand, matchedViaSite: false, matchBy: 'BLANK_SHEET_NAME' };
   }
-  // 8. SOURCE_SHEET + SOURCE_KEY (dengan cek nama)
+  // 8. SOURCE_SHEET + SOURCE_KEY (dengan cek nama / PIC kosong)
   for (const r of groupRows) {
     const sk = sb.clean_(r.rec.SOURCE_KEY);
     if (sk && !/^ROW_\d+$/.test(sk) && idx.bySheetKey.has(`${sheet}|${sk}`)) {
       const cand = idx.bySheetKey.get(`${sheet}|${sk}`);
-      if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) {
+      if (isCompatibleForExactKey(cand, r, groupName, sb, false)) {
         return { customer: cand, matchedViaSite: false, matchBy: 'SOURCE_KEY' };
       }
     }
