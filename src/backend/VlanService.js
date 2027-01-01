@@ -21,6 +21,8 @@ var VLAN_STATUS_META = {
   BOOKED: { key: "BOOKED", code: "B", label: "Booked", badge: "badge-amber", hex: "#f59e0b" },
   UNMATCHED_SWITCH: { key: "UNMATCHED_SWITCH", code: "U", label: "Switch (Belum Taut Client)", badge: "badge-amber", hex: "#eab308" },
   INFRA: { key: "INFRA", code: "I", label: "Used · Infra / Peering", badge: "badge-purple", hex: "#7c3aed" },
+  MGMT: { key: "MGMT", code: "M", label: "Management / OOB", badge: "badge-cyan", hex: "#0891b2" },
+  SERVER_FARM: { key: "SERVER_FARM", code: "S", label: "Server Farm / Internal", badge: "badge-indigo", hex: "#4f46e5" },
   IDLE_SWITCH: { key: "IDLE_SWITCH", code: "D", label: "Idle (Switch Config)", badge: "badge-gray", hex: "#f97316" },
   ZOMBIE: { key: "ZOMBIE", code: "Z", label: "Zombie (Client Non-Aktif)", badge: "badge-rose", hex: "#ec4899" },
   CONFLICT: { key: "CONFLICT", code: "X", label: "Konflik / Duplikat", badge: "badge-red", hex: "#e11d48" },
@@ -971,7 +973,7 @@ function buildVlanInventoryIndex_(filters) {
     var pVlanMeta = extractSwitchPortVlanSpecs_(p, pTel);
     if (!pVlanMeta.vlans.length && !pVlanMeta.intervals.length) return;
 
-    var isInfraDedicated = !!(infraCls && (infraCls.category === "MANAGEMENT_OOB" || infraCls.category === "IXP_PEERING" || infraCls.category === "UPSTREAM_TRANSIT" || infraCls.category === "CONTENT_CDN"));
+    var isInfraDedicated = !!(infraCls && (infraCls.category === "MANAGEMENT_OOB" || infraCls.category === "SERVER_FARM" || infraCls.category === "IXP_PEERING" || infraCls.category === "UPSTREAM_TRANSIT" || infraCls.category === "CONTENT_CDN"));
     var matchedFromPort = (!hasExplicitConn && !isInfraDedicated && rawDesc)
       ? matchLabelToCustomerForVlan_(rawDesc, custLookup)
       : null;
@@ -1210,33 +1212,170 @@ function buildVlanInventoryIndex_(filters) {
       return (domainCatalogMap[dk] && domainCatalogMap[dk].domainLabel) || dk;
     }).join(" + ");
 
+  // Helper klasifikasi kategori fungsional VLAN (Management / OOB, Server Farm, Infra/Peering, Backbone)
+  // untuk membedakan VLAN bersama yang sah dari konflik pelanggan nyata.
+  var classifyVlanUsageForDomain = function(dbk) {
+    var result = {
+      primaryCategory: "",
+      primaryLabel: "",
+      reason: "",
+      tags: []
+    };
+    var tagSeen = {};
+    var addTag = function(catKey, label, reason) {
+      if (!catKey || tagSeen[catKey]) return;
+      tagSeen[catKey] = true;
+      result.tags.push(catKey);
+      if (!result.primaryCategory) {
+        result.primaryCategory = catKey;
+        result.primaryLabel = label;
+        result.reason = reason || "";
+      }
+    };
+
+    // 1. Prioritaskan nama VLAN switch eksplisit (paling kuat untuk membedakan VLAN-MGMT / SERVER-FARM)
+    if (typeof classifyNetworkPortDescription_ === "function") {
+      for (var vi = 0; vi < dbk.switchVlanNames.length; vi++) {
+        var vn = clean_(dbk.switchVlanNames[vi]);
+        if (!vn) continue;
+        var clsV = classifyNetworkPortDescription_(vn, { isFromSwitch: true });
+        if (clsV && clsV.category !== "CLI_ARTIFACT") {
+          addTag(clsV.category, clsV.label, "Terdeteksi dari nama VLAN switch '" + vn + "'");
+        }
+      }
+    }
+
+    // 2. Periksa binding infrastruktur yang sudah diklasifikasikan
+    var infraCounts = {};
+    dbk.infraBindings.forEach(function(ib) {
+      var cat = clean_(ib.category).toUpperCase();
+      if (!cat || cat === "CLI_ARTIFACT") return;
+      infraCounts[cat] = (infraCounts[cat] || 0) + 1;
+    });
+    ["MANAGEMENT_OOB", "SERVER_FARM", "IXP_PEERING", "UPSTREAM_TRANSIT", "CONTENT_CDN", "UPLINK_DOWNLINK_BACKBONE"].forEach(function(cat) {
+      if (infraCounts[cat]) {
+        var meta = (typeof INFRA_PORT_CATEGORIES !== "undefined" && INFRA_PORT_CATEGORIES[cat]) || null;
+        addTag(cat, meta ? meta.label : cat, infraCounts[cat] + " port terklasifikasi sebagai " + (meta ? meta.label : cat));
+      }
+    });
+
+    // 3. Periksa deskripsi port mentah yang belum tertaut pelanggan ERP (mis. "SRV-01", "PROXMOX-02", "SW-MGMT", "OLT-MGMT")
+    if (typeof classifyNetworkPortDescription_ === "function") {
+      var edgeCatHits = {};
+      var edgeUnlinkedCount = 0;
+      dbk.edgeBindings.forEach(function(eb) {
+        if (eb.customerId) return;
+        edgeUnlinkedCount++;
+        var desc = clean_(eb.portDescription);
+        if (!desc) return;
+        var clsE = classifyNetworkPortDescription_(desc, { isFromSwitch: true });
+        if (clsE && clsE.category !== "CLI_ARTIFACT") {
+          edgeCatHits[clsE.category] = (edgeCatHits[clsE.category] || 0) + 1;
+        }
+      });
+      ["MANAGEMENT_OOB", "SERVER_FARM", "IXP_PEERING", "UPSTREAM_TRANSIT", "CONTENT_CDN", "UPLINK_DOWNLINK_BACKBONE"].forEach(function(cat) {
+        if (edgeCatHits[cat]) {
+          var meta = (typeof INFRA_PORT_CATEGORIES !== "undefined" && INFRA_PORT_CATEGORIES[cat]) || null;
+          addTag(cat, meta ? meta.label : cat, edgeCatHits[cat] + "/" + Math.max(edgeUnlinkedCount, 1) + " port terdeteksi " + (meta ? meta.label : cat));
+        }
+      });
+    }
+
+    // 4. Cek nama VLAN pada booking aktif bila ada
+    if (!result.primaryCategory && typeof classifyNetworkPortDescription_ === "function") {
+      for (var bi = 0; bi < dbk.bookings.length; bi++) {
+        var bv = clean_(dbk.bookings[bi] && dbk.bookings[bi].vlanName);
+        if (!bv) continue;
+        var clsB = classifyNetworkPortDescription_(bv, { isFromSwitch: true });
+        if (clsB && clsB.category !== "CLI_ARTIFACT") {
+          addTag(clsB.category, clsB.label, "Terdeteksi dari booking VLAN '" + bv + "'");
+        }
+      }
+    }
+
+    return result;
+  };
+
   // Helper evaluasi status di dalam 1 domain sub-bucket
   var evaluateSingleDomainBucket = function(dbk) {
     var aKeys = Object.keys(dbk.activeClientKeys);
+    var linkedErpKeys = aKeys.filter(function(k) { return k.indexOf("ID:") === 0; });
     var tKeys = Object.keys(dbk.terminatedClientKeys);
     var aBooked = dbk.bookings.filter(function(b) { return clean_(b.status) === "Booked"; });
+    var usageCls = classifyVlanUsageForDomain(dbk);
 
-    if (aKeys.length > 1) {
-      return { status: "CONFLICT", reason: "Dipakai bersamaan oleh " + aKeys.length + " entitas berbeda di " + dbk.domainLabel + "." };
-    }
+    var buildRes = function(st, reason, conflictType, usageCat, usageLbl, autoReason) {
+      return {
+        status: st,
+        reason: reason || "",
+        conflictType: conflictType || "",
+        usageCategory: usageCat || usageCls.primaryCategory || "",
+        usageCategoryLabel: usageLbl || usageCls.primaryLabel || "",
+        autoCategoryReason: autoReason || usageCls.reason || "",
+        detectedTags: usageCls.tags
+      };
+    };
+
+    // Booking ganda / tabrakan booking tetap menjadi konflik nyata
     if (aBooked.length > 1) {
-      return { status: "CONFLICT", reason: "Lebih dari 1 booking aktif untuk VLAN yang sama di " + dbk.domainLabel + "." };
+      return buildRes("CONFLICT", "Lebih dari 1 booking aktif untuk VLAN yang sama di " + dbk.domainLabel + ".", "BOOKING_CONFLICT", "BOOKING_CONFLICT", "Konflik Booking", "");
     }
     if (aBooked.length === 1 && (aKeys.length >= 1 || dbk.infraBindings.length >= 1)) {
       var b0 = aBooked[0];
       var bKey = b0.customerId ? ("ID:" + b0.customerId) : "";
       var sameEnt = (bKey && dbk.activeClientKeys[bKey]) ||
         (dbk.clientSummaries.length === 1 && typeof computeCompanyMatchScore_ === "function" && computeCompanyMatchScore_(b0.customerName, dbk.clientSummaries[0].customerName) >= 78);
-      if (sameEnt) return { status: "CLIENT_USED", reason: "" };
-      return { status: "CONFLICT", reason: "Booking untuk " + (b0.customerName || "-") + " bertabrakan dengan pemakai di " + dbk.domainLabel + "." };
+      if (sameEnt) return buildRes("CLIENT_USED", "", "", "CLIENT", "Client / Komersial", "");
+      return buildRes("CONFLICT", "Booking untuk " + (b0.customerName || "-") + " bertabrakan dengan pemakai di " + dbk.domainLabel + ".", "BOOKING_CONFLICT", "BOOKING_CONFLICT", "Konflik Booking", "");
     }
-    if (tKeys.length > 0 && aKeys.length === 0) return { status: "ZOMBIE", reason: "" };
-    if (dbk.clientSummaries.length > 0) return { status: "CLIENT_USED", reason: "" };
-    if (dbk.infraBindings.length > 0 && dbk.edgeBindings.length === 0) return { status: "INFRA", reason: "" };
-    if (dbk.edgeBindings.length > 0) return { status: "UNMATCHED_SWITCH", reason: "" };
-    if (aBooked.length > 0) return { status: "BOOKED", reason: "" };
-    if (dbk.switchPolicies.length > 0) return { status: "IDLE_SWITCH", reason: "" };
-    return { status: "AVAILABLE", reason: "" };
+
+    // Konflik NYATA: >= 2 pelanggan komersial ERP berbeda memakai VLAN yang sama di 1 daerah
+    if (linkedErpKeys.length > 1) {
+      return buildRes("CONFLICT", "Dipakai bersamaan oleh " + linkedErpKeys.length + " pelanggan ERP berbeda di " + dbk.domainLabel + ".", "MULTI_CLIENT", "MULTI_CLIENT", "Konflik >1 Client", "");
+    }
+
+    // VLAN Management / OOB (bersama banyak switch/OLT/AP adalah NORMAL, bukan konflik!)
+    if (linkedErpKeys.length === 0 && usageCls.tags.indexOf("MANAGEMENT_OOB") !== -1) {
+      return buildRes("MGMT", "", "", "MGMT", "Management / OOB", usageCls.reason || "VLAN Management / OOB bersama.");
+    }
+
+    // VLAN Server Farm / Virtualisasi / Storage / Internal DC (bersama banyak host/server adalah NORMAL, bukan konflik!)
+    if (linkedErpKeys.length === 0 && usageCls.tags.indexOf("SERVER_FARM") !== -1) {
+      return buildRes("SERVER_FARM", "", "", "SERVER_FARM", "Server Farm / Internal", usageCls.reason || "VLAN Server Farm / Internal DC bersama.");
+    }
+
+    // VLAN Infra / Peering / Transit / CDN / Backbone (tanpa 2 pelanggan ERP berbeda -> NORMAL!)
+    if (linkedErpKeys.length === 0 && usageCls.primaryCategory && usageCls.primaryCategory !== "CLI_ARTIFACT") {
+      var infraLbl = usageCls.primaryLabel || "Infra / Peering";
+      return buildRes("INFRA", "", "", usageCls.primaryCategory, infraLbl, usageCls.reason);
+    }
+
+    // Jika > 1 label port mentah (belum tertaut pelanggan ERP) tanpa kategori Mgmt/Server Farm/Infra -> tandai sebagai Duplikat Belum Taut
+    if (aKeys.length > 1) {
+      if (linkedErpKeys.length === 1) {
+        // 1 pelanggan ERP + label mentah di port switch lain (bisa Mgmt/Server Farm atau port cabang belum tertaut)
+        if (usageCls.tags.indexOf("MANAGEMENT_OOB") !== -1) {
+          return buildRes("MGMT", "", "", "MGMT", "Management / OOB", usageCls.reason);
+        }
+        if (usageCls.tags.indexOf("SERVER_FARM") !== -1) {
+          return buildRes("SERVER_FARM", "", "", "SERVER_FARM", "Server Farm / Internal", usageCls.reason);
+        }
+      }
+      return buildRes("CONFLICT", "Dipakai oleh " + aKeys.length + " entitas/label port berbeda di " + dbk.domainLabel + " (perlu cek apakah Management, Server Farm, atau pelanggan).", "MULTI_PORT_UNMATCHED", "MULTI_PORT_UNMATCHED", "Duplikat Port Belum Taut", "");
+    }
+
+    if (tKeys.length > 0 && aKeys.length === 0) return buildRes("ZOMBIE", "", "", "ZOMBIE", "Zombie (Non-Aktif)", "");
+    if (dbk.clientSummaries.length > 0) return buildRes("CLIENT_USED", "", "", "CLIENT", "Client / Komersial", "");
+    if (dbk.infraBindings.length > 0 && dbk.edgeBindings.length === 0) {
+      var firstInfCat = clean_(dbk.infraBindings[0].category).toUpperCase();
+      if (firstInfCat === "MANAGEMENT_OOB") return buildRes("MGMT", "", "", "MGMT", "Management / OOB", usageCls.reason);
+      if (firstInfCat === "SERVER_FARM") return buildRes("SERVER_FARM", "", "", "SERVER_FARM", "Server Farm / Internal", usageCls.reason);
+      return buildRes("INFRA", "", "", firstInfCat || "INFRA", usageCls.primaryLabel || "Infra / Peering", usageCls.reason);
+    }
+    if (dbk.edgeBindings.length > 0) return buildRes("UNMATCHED_SWITCH", "", "", "UNMATCHED_SWITCH", "Switch Belum Taut", "");
+    if (aBooked.length > 0) return buildRes("BOOKED", "", "", "BOOKED", "Booked", "");
+    if (dbk.switchPolicies.length > 0) return buildRes("IDLE_SWITCH", "", "", "IDLE_SWITCH", "Idle Switch", "");
+    return buildRes("AVAILABLE", "", "", "", "", "");
   };
 
   // 5. Evaluasi status pool 1..4094 berdasarkan Scope Region/Domain
@@ -1246,14 +1385,28 @@ function buildVlanInventoryIndex_(filters) {
     clientUsedCount: 0,
     bookedCount: 0,
     infraCount: 0,
+    mgmtCount: 0,
+    serverFarmCount: 0,
     unmatchedSwitchCount: 0,
     idleSwitchCount: 0,
     conflictCount: 0,
+    realConflictCount: 0,
+    unmatchedConflictCount: 0,
     zombieCount: 0,
     reservedCount: 0,
     switchesSyncedCount: switchesSyncedCount,
     totalSwitchesCount: scopedTotalSwitches,
     lastSnmpSyncAt: latestSnmpAt
+  };
+
+  var categoryCounts = {
+    ALL: 0,
+    MGMT: 0,
+    SERVER_FARM: 0,
+    INFRA: 0,
+    CLIENT: 0,
+    MULTI_CLIENT: 0,
+    MULTI_PORT_UNMATCHED: 0
   };
 
   var compactNonAvailable = {};
@@ -1264,10 +1417,17 @@ function buildVlanInventoryIndex_(filters) {
     var bk = buckets[vid] || null;
     var stKey = "AVAILABLE";
     var conflictReason = "";
+    var conflictType = "";
+    var usageCategory = "";
+    var usageCategoryLabel = "";
+    var autoCategoryReason = "";
+    var detectedTags = [];
     var domainBreakdown = [];
 
     if (reservedSet[vid]) {
       stKey = "RESERVED";
+      usageCategory = "RESERVED";
+      usageCategoryLabel = "Reserved Sistem";
     } else if (bk) {
       var domKeysPresent = Object.keys(bk.byDomain);
       var conflictedDomains = [];
@@ -1285,14 +1445,15 @@ function buildVlanInventoryIndex_(filters) {
           domainKey: dk,
           domainLabel: dbk.domainLabel,
           status: ev.status,
+          usageCategory: ev.usageCategory || "",
           label: sumLabel
         });
         // Jika collectAllDomainsForFocus aktif, domain di luar filter masuk domainBreakdown saja (tidak memblokir status area fokus)
         if (activeScopeSet && !activeScopeSet[dk]) return;
         if (ev.status === "CONFLICT") {
-          conflictedDomains.push(ev.reason);
+          conflictedDomains.push(ev);
         } else if (ev.status !== "AVAILABLE") {
-          nonAvailDomainResults.push({ dk: dk, st: ev.status, label: sumLabel });
+          nonAvailDomainResults.push({ dk: dk, st: ev.status, ev: ev, label: sumLabel });
         }
       });
 
@@ -1302,19 +1463,38 @@ function buildVlanInventoryIndex_(filters) {
       });
 
       if (conflictedDomains.length > 0) {
+        // Prioritaskan MULTI_CLIENT / BOOKING_CONFLICT di atas MULTI_PORT_UNMATCHED
+        conflictedDomains.sort(function(a, b) {
+          var ra = (a.conflictType === "MULTI_CLIENT" || a.conflictType === "BOOKING_CONFLICT") ? 0 : 1;
+          var rb = (b.conflictType === "MULTI_CLIENT" || b.conflictType === "BOOKING_CONFLICT") ? 0 : 1;
+          return ra - rb;
+        });
+        var topConf = conflictedDomains[0];
         stKey = "CONFLICT";
-        conflictReason = conflictedDomains[0];
+        conflictReason = topConf.reason;
+        conflictType = topConf.conflictType;
+        usageCategory = topConf.usageCategory;
+        usageCategoryLabel = topConf.usageCategoryLabel;
+        autoCategoryReason = topConf.autoCategoryReason;
+        detectedTags = topConf.detectedTags || [];
       } else {
         // Prioritas status gabungan tanpa pernah menandai pemakaian valid di daerah berbeda sebagai Konflik!
-        var priorityOrder = ["ZOMBIE", "CLIENT_USED", "UNMATCHED_SWITCH", "INFRA", "BOOKED", "IDLE_SWITCH"];
+        var priorityOrder = ["ZOMBIE", "CLIENT_USED", "UNMATCHED_SWITCH", "MGMT", "SERVER_FARM", "INFRA", "BOOKED", "IDLE_SWITCH"];
         for (var pi = 0; pi < priorityOrder.length; pi++) {
-          if (nonAvailDomainResults.some(function(r) { return r.st === priorityOrder[pi]; })) {
+          var foundR = nonAvailDomainResults.find(function(r) { return r.st === priorityOrder[pi]; });
+          if (foundR) {
             stKey = priorityOrder[pi];
+            usageCategory = foundR.ev.usageCategory || stKey;
+            usageCategoryLabel = foundR.ev.usageCategoryLabel || (VLAN_STATUS_META[stKey] ? VLAN_STATUS_META[stKey].label : stKey);
+            autoCategoryReason = foundR.ev.autoCategoryReason || "";
+            detectedTags = foundR.ev.detectedTags || [];
             break;
           }
         }
         if (stKey === "AVAILABLE" && globalBooked.length > 0) {
           stKey = "BOOKED";
+          usageCategory = "BOOKED";
+          usageCategoryLabel = "Booked";
         }
       }
     }
@@ -1323,15 +1503,32 @@ function buildVlanInventoryIndex_(filters) {
       if (stKey === "AVAILABLE") kpis.availableCount++;
       else if (stKey === "CLIENT_USED") kpis.clientUsedCount++;
       else if (stKey === "BOOKED") kpis.bookedCount++;
+      else if (stKey === "MGMT") kpis.mgmtCount++;
+      else if (stKey === "SERVER_FARM") kpis.serverFarmCount++;
       else if (stKey === "INFRA") kpis.infraCount++;
       else if (stKey === "UNMATCHED_SWITCH") kpis.unmatchedSwitchCount++;
       else if (stKey === "IDLE_SWITCH") kpis.idleSwitchCount++;
-      else if (stKey === "CONFLICT") kpis.conflictCount++;
+      else if (stKey === "CONFLICT") {
+        kpis.conflictCount++;
+        if (conflictType === "MULTI_PORT_UNMATCHED") kpis.unmatchedConflictCount++;
+        else kpis.realConflictCount++;
+      }
       else if (stKey === "ZOMBIE") kpis.zombieCount++;
       else if (stKey === "RESERVED") kpis.reservedCount++;
     }
 
     if (stKey !== "AVAILABLE") {
+      if (vid !== 1) {
+        categoryCounts.ALL++;
+        if (stKey === "MGMT") categoryCounts.MGMT++;
+        else if (stKey === "SERVER_FARM") categoryCounts.SERVER_FARM++;
+        else if (stKey === "INFRA") categoryCounts.INFRA++;
+        else if (stKey === "CLIENT_USED") categoryCounts.CLIENT++;
+        else if (stKey === "CONFLICT") {
+          if (conflictType === "MULTI_PORT_UNMATCHED") categoryCounts.MULTI_PORT_UNMATCHED++;
+          else categoryCounts.MULTI_CLIENT++;
+        }
+      }
       var stMeta = VLAN_STATUS_META[stKey];
       var activeB0 = (bk && bk.bookings && bk.bookings[0]) || null;
       var primaryLbl = "";
@@ -1380,6 +1577,11 @@ function buildVlanInventoryIndex_(filters) {
         status: stKey,
         statusLabel: stMeta.label,
         badgeClass: stMeta.badge,
+        usageCategory: usageCategory || stKey,
+        usageCategoryLabel: usageCategoryLabel || stMeta.label,
+        autoCategoryReason: autoCategoryReason || "",
+        conflictType: conflictType || "",
+        detectedTags: detectedTags || [],
         primaryLabel: primaryLbl || ("VLAN " + vid),
         primarySwitchHostname: primarySwitchHost,
         domainBreakdown: domainBreakdown,
@@ -1403,13 +1605,31 @@ function buildVlanInventoryIndex_(filters) {
   var fDc = clean_(filters.dcId);
   var fSw = clean_(filters.switchId);
   var fSt = clean_(filters.status).toUpperCase();
+  var fCat = clean_(filters.category).toUpperCase();
   var fSearch = clean_(filters.search).toLowerCase();
 
   var items = Object.keys(evaluatedByVlan)
     .map(function(k) { return evaluatedByVlan[k]; })
     .filter(function(item) {
-      if (item.vlanId === 1 && !fSt && !fSearch) return false;
+      if (item.vlanId === 1 && !fSt && !fCat && !fSearch) return false;
       if (fSt && item.status !== fSt) return false;
+      if (fCat) {
+        if (fCat === "MGMT") {
+          if (item.status !== "MGMT" && item.usageCategory !== "MGMT" && (item.detectedTags || []).indexOf("MANAGEMENT_OOB") === -1) return false;
+        } else if (fCat === "SERVER_FARM") {
+          if (item.status !== "SERVER_FARM" && item.usageCategory !== "SERVER_FARM" && (item.detectedTags || []).indexOf("SERVER_FARM") === -1) return false;
+        } else if (fCat === "INFRA") {
+          if (item.status !== "INFRA") return false;
+        } else if (fCat === "CLIENT") {
+          if (item.status !== "CLIENT_USED") return false;
+        } else if (fCat === "MULTI_CLIENT") {
+          if (item.status !== "CONFLICT" || item.conflictType === "MULTI_PORT_UNMATCHED") return false;
+        } else if (fCat === "MULTI_PORT_UNMATCHED") {
+          if (item.status !== "CONFLICT" || item.conflictType !== "MULTI_PORT_UNMATCHED") return false;
+        } else if (item.usageCategory !== fCat) {
+          return false;
+        }
+      }
       if (fDc) {
         var matchDc = item.edgeBindings.some(function(b) { return b.dcId === fDc; }) ||
           item.infraBindings.some(function(b) { return b.dcId === fDc; }) ||
@@ -1444,6 +1664,11 @@ function buildVlanInventoryIndex_(filters) {
     .sort(function(a, b) {
       if (a.status === "CONFLICT" && b.status !== "CONFLICT") return -1;
       if (b.status === "CONFLICT" && a.status !== "CONFLICT") return 1;
+      if (a.status === "CONFLICT" && b.status === "CONFLICT") {
+        var ra = a.conflictType === "MULTI_PORT_UNMATCHED" ? 1 : 0;
+        var rb = b.conflictType === "MULTI_PORT_UNMATCHED" ? 1 : 0;
+        if (ra !== rb) return ra - rb;
+      }
       return a.vlanId - b.vlanId;
     });
 
@@ -1477,6 +1702,7 @@ function buildVlanInventoryIndex_(filters) {
     domains: domainsList,
     dcMappings: dcMappings,
     kpis: kpis,
+    categoryCounts: categoryCounts,
     compactNonAvailable: compactNonAvailable,
     evaluatedByVlan: evaluatedByVlan,
     items: items,
@@ -1612,6 +1838,7 @@ function apiGetVlanDatabaseOverview(sessionToken, filters) {
     domains: idx.domains,
     dcMappings: idx.dcMappings,
     kpis: idx.kpis,
+    categoryCounts: idx.categoryCounts || {},
     compactNonAvailable: idx.compactNonAvailable,
     items: idx.items,
     bookings: idx.bookings,

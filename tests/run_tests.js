@@ -5806,6 +5806,41 @@ function runTests() {
   assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2500', domainKey: 'JKT' }).available, false);
   assert.strictEqual(vlanBox.apiCheckExternalVlanAvailability_(vlanTok, { checkVlan: '2501', domainKey: 'JKT' }).available, true);
 
+  // 35c. Smart VLAN categorization: Management / OOB & Server Farm must NOT trigger false CONFLICT,
+  // while multi-ERP client collision remains MULTI_CLIENT and formatDateTime regression guard passes.
+  vlanBox.apiIngestSnmpPollSnapshot_({
+    switchId: swBdgVlan.switchId, sourceIp: '198.51.100.215', community: 'vln-ro',
+    vlans: [
+      { vlanId: 99, vlanName: 'VLAN-MGMT-OLT' },
+      { vlanId: 200, vlanName: 'SERVER-FARM-PVE' }
+    ],
+    ports: [
+      { ifIndex: '31', portName: 'GE0/0/31', ifType: 6, operStatus: 'Up', speedMbps: 1000, ifAlias: 'SW-AKSES-A', vlanMode: 'Access', pvid: 99, untaggedVlans: [99] },
+      { ifIndex: '32', portName: 'GE0/0/32', ifType: 6, operStatus: 'Up', speedMbps: 1000, ifAlias: 'OLT-GARUT-01', vlanMode: 'Access', pvid: 99, untaggedVlans: [99] },
+      { ifIndex: '33', portName: 'GE0/0/33', ifType: 6, operStatus: 'Up', speedMbps: 1000, ifAlias: 'PROXMOX-NODE-01', vlanMode: 'Access', pvid: 200, untaggedVlans: [200] },
+      { ifIndex: '34', portName: 'GE0/0/34', ifType: 6, operStatus: 'Up', speedMbps: 1000, ifAlias: 'PROXMOX-NODE-02', vlanMode: 'Access', pvid: 200, untaggedVlans: [200] },
+      { ifIndex: '35', portName: 'GE0/0/35', ifType: 6, operStatus: 'Up', speedMbps: 1000, ifAlias: 'UNLINKED-ALPHA', vlanMode: 'Access', pvid: 612, untaggedVlans: [612] },
+      { ifIndex: '36', portName: 'GE0/0/36', ifType: 6, operStatus: 'Up', speedMbps: 1000, ifAlias: 'UNLINKED-BETA', vlanMode: 'Access', pvid: 612, untaggedVlans: [612] }
+    ]
+  }, 'SecretHook42!');
+  const d99Mgmt = vlanBox.apiGetVlanDetail(vlanTok, 99, { domainKey: 'BDG' });
+  assert.strictEqual(d99Mgmt.status, 'MGMT', 'Multi-port VLAN-MGMT-OLT must classify as MGMT, NOT CONFLICT');
+  const d200Farm = vlanBox.apiGetVlanDetail(vlanTok, 200, { domainKey: 'BDG' });
+  assert.strictEqual(d200Farm.status, 'SERVER_FARM', 'Multi-port SERVER-FARM-PVE must classify as SERVER_FARM, NOT CONFLICT');
+  const d612Unm = vlanBox.apiGetVlanDetail(vlanTok, 612, { domainKey: 'BDG' });
+  assert.strictEqual(d612Unm.status, 'CONFLICT', 'Unrelated unmatched labels must remain flagged for review');
+  const ovMgmtCat = vlanBox.apiGetVlanDatabaseOverview(vlanTok, { domainKey: 'BDG', category: 'MGMT' });
+  assert.ok(ovMgmtCat.items.some(it => it.vlanId === 99), 'Category filter MGMT must include VLAN 99');
+  const ovFarmCat = vlanBox.apiGetVlanDatabaseOverview(vlanTok, { domainKey: 'BDG', category: 'SERVER_FARM' });
+  assert.ok(ovFarmCat.items.some(it => it.vlanId === 200), 'Category filter SERVER_FARM must include VLAN 200');
+  const ovRealConf = vlanBox.apiGetVlanDatabaseOverview(vlanTok, { domainKey: 'ALL', category: 'MULTI_CLIENT' });
+  assert.ok(ovRealConf.items.some(it => it.vlanId === 555), 'Category filter MULTI_CLIENT must include VLAN 555');
+  assert.ok(!ovRealConf.items.some(it => it.vlanId === 99 || it.vlanId === 200 || it.vlanId === 612), 'MULTI_CLIENT filter must exclude MGMT/SERVER_FARM/MULTI_PORT_UNMATCHED');
+  const ovUnmConf = vlanBox.apiGetVlanDatabaseOverview(vlanTok, { domainKey: 'BDG', category: 'MULTI_PORT_UNMATCHED' });
+  assert.ok(ovUnmConf.items.some(it => it.vlanId === 612), 'Category filter MULTI_PORT_UNMATCHED must include VLAN 612');
+  const scriptsSrcForDt = fs.readFileSync(path.join(ROOT, 'src/frontend/Scripts.html'), 'utf8');
+  assert.ok(/function\s+formatDateTime\s*\(/.test(scriptsSrcForDt), 'Scripts.html must define formatDateTime() to prevent VLAN DB & Maintenance tooltip crash');
+
   // =========================================================================
   // 36. Platform Hardening: Session Touch Throttle, Secret Settings Masking,
   //     Anti-Flapping Cooldown, Switch Maintenance Mode, Retention & VLAN Export

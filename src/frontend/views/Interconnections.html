@@ -288,12 +288,14 @@
           <select id="vlanDbStatusFilter" class="field" onchange="onVlanDbFilterChange(true)">
             <option value="">Semua Terpakai / Aktif</option>
             <option value="CLIENT_USED">Used · Client</option>
+            <option value="MGMT">Management / OOB</option>
+            <option value="SERVER_FARM">Server Farm / Internal</option>
+            <option value="INFRA">Infra / Peering / Backbone</option>
             <option value="BOOKED">Booked</option>
             <option value="UNMATCHED_SWITCH">Switch (Belum Taut)</option>
-            <option value="INFRA">Infra / Uplink</option>
             <option value="IDLE_SWITCH">Idle Switch</option>
             <option value="ZOMBIE">Zombie (Non-Aktif)</option>
-            <option value="CONFLICT">Konflik / Duplikat</option>
+            <option value="CONFLICT">Konflik / Duplikat (Nyata)</option>
             <option value="RESERVED">Reserved Sistem</option>
           </select>
         </div>
@@ -317,6 +319,7 @@
           </div>
         </div>
       </div>
+      <div id="vlanCategoryBar" class="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100"></div>
       <div id="vlanQuickCheckResult" class="hidden rounded-xl border px-3.5 py-2.5 text-[11.5px]"></div>
     </div>
 
@@ -348,12 +351,14 @@
         <div class="flex flex-wrap items-center gap-3 text-[10.5px] text-slate-500 pt-2 border-t border-slate-100">
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-AVAILABLE"></span>Available (Bebas)</span>
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-CLIENT_USED"></span>Used Client</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-MGMT"></span>Management / OOB</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-SERVER_FARM"></span>Server Farm / Internal</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-INFRA"></span>Infra / Peering</span>
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-BOOKED"></span>Booked</span>
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-UNMATCHED_SWITCH"></span>Switch Belum Taut</span>
-          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-INFRA"></span>Infra / Uplink</span>
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-IDLE_SWITCH"></span>Idle Switch</span>
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-ZOMBIE"></span>Zombie</span>
-          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-CONFLICT"></span>Konflik</span>
+          <span class="inline-flex items-center gap-1"><span class="vlan-dot st-CONFLICT"></span>Konflik Nyata</span>
           <span class="inline-flex items-center gap-1"><span class="vlan-dot st-RESERVED"></span>Reserved</span>
         </div>
         <div id="vlanAvailabilityGrid" class="vlan-grid pt-1"></div>
