@@ -1597,7 +1597,8 @@ function ingestSnmpPollSnapshotInternal_(actor, pollSnapshot) {
       }
       if (clean_(matched.PORT_ROLE) === "Uplink" && uplinkLabelCandidate) {
         var curUpTarget = clean_(matched.UPLINK_TARGET);
-        if (!curUpTarget || (lldpText && curUpTarget.indexOf("[LLDP]") === 0) || (isInfraUplink && curUpTarget.indexOf("[") !== 0)) {
+        var isAutoInfraTag = /^\[(?:IXP\s*\/\s*Peering|Upstream\s*\/\s*IP\s*Transit|Content\s*\/\s*CDN|Uplink\s*\/\s*Downlink\s*\/\s*Backbone|Management\s*\/\s*OOB|Server\s*Farm(?:\s*\/\s*Internal)?)\]/i.test(curUpTarget);
+        if (!curUpTarget || (lldpText && curUpTarget.indexOf("[LLDP]") === 0) || (isInfraUplink && (curUpTarget.indexOf("[") !== 0 || isAutoInfraTag))) {
           var nextUpTarget = uplinkLabelCandidate;
           if (curUpTarget !== nextUpTarget) {
             matched.UPLINK_TARGET = nextUpTarget;
