@@ -552,11 +552,38 @@ function baseEntityKey(rawName, sb) {
   return normalizeSafeName(s, sb);
 }
 
+function diceSimilarity(strA, strB) {
+  const a = String(strA || '').trim();
+  const b = String(strB || '').trim();
+  if (!a || !b) return 0;
+  if (a === b) return 1;
+  if (a.length < 2 || b.length < 2) return 0;
+  const bigrams = new Map();
+  for (let i = 0; i < a.length - 1; i++) {
+    const bg = a.slice(i, i + 2);
+    bigrams.set(bg, (bigrams.get(bg) || 0) + 1);
+  }
+  let hits = 0;
+  for (let i = 0; i < b.length - 1; i++) {
+    const bg = b.slice(i, i + 2);
+    const cnt = bigrams.get(bg) || 0;
+    if (cnt > 0) {
+      hits++;
+      bigrams.set(bg, cnt - 1);
+    }
+  }
+  return (2 * hits) / ((a.length - 1) + (b.length - 1));
+}
+
 function areCompatibleEntityNames(nameA, nameB, sb) {
   const a = baseEntityKey(nameA, sb);
   const b = baseEntityKey(nameB, sb);
   if (!a || !b) return true;
   if (a === b) return true;
+  // Toleransi typo kecil (mis. "Decathlon" vs "Decahtlon", "Kreasitama" vs "Krasitama")
+  if (a.length >= 6 && b.length >= 6 && diceSimilarity(a, b) >= 0.78) {
+    return true;
+  }
   // Izinkan kecocokan prefix/substring jika salah satunya panjang & mewakili induk (mis. "universitas garut" vs "universitas garut fakultas ekonomi")
   const shorter = a.length <= b.length ? a : b;
   const longer = a.length <= b.length ? b : a;
@@ -781,26 +808,37 @@ function compareHash(rec, sb) {
   ]);
 }
 
-function buildExistingIndexes(customers, sb) {
+function buildExistingIndexes(customers, sites, sb) {
+  const byCustId = new Map();
   const bySheetFb = new Map();
+  const bySheetSiteFb = new Map();
   const bySheetSiteId = new Map();
   const bySheetExtId = new Map();
   const byGlobalExtId = new Map();
   const bySheetKey = new Map();
   const bySheetName = new Map();
+  const bySheetBaseName = new Map();
   const byBlankSheetName = new Map();
 
   for (const c of customers) {
     if (sb.isTrue_(c.IS_DELETED)) continue;
+    const cid = sb.clean_(c.CUSTOMER_ID);
+    if (cid) byCustId.set(cid, c);
     const ext = sb.parseExtendedFieldsSafe_(c);
     const sSheet = sb.clean_(c.SOURCE_SHEET).toUpperCase();
     const fb = sb.clean_(ext.NO_FB).toUpperCase();
     const siteId = sb.clean_(ext.SITE_ID).toUpperCase();
     const extId = normalizeValidExtId(c.ID_PELANGGAN, ext, sb);
     const sKey = sb.clean_(c.SOURCE_KEY);
-    const normName = normalizeSafeName(c.COMPANY_NAME || c.CUSTOMER_NAME, sb);
+    const rawNm = c.COMPANY_NAME || c.CUSTOMER_NAME;
+    const normName = normalizeSafeName(rawNm, sb);
+    const baseName = baseEntityKey(rawNm, sb);
 
-    if (sSheet && fb && !bySheetFb.has(`${sSheet}|${fb}`)) bySheetFb.set(`${sSheet}|${fb}`, c);
+    if (sSheet && fb) {
+      const k = `${sSheet}|${fb}`;
+      if (!bySheetFb.has(k)) bySheetFb.set(k, []);
+      bySheetFb.get(k).push(c);
+    }
     if (sSheet && siteId && siteId !== 'COMPLIMENT' && !bySheetSiteId.has(`${sSheet}|${siteId}`)) {
       bySheetSiteId.set(`${sSheet}|${siteId}`, c);
     }
@@ -816,70 +854,124 @@ function buildExistingIndexes(customers, sb) {
     if (sSheet && sKey && !/^ROW_\d+$/.test(sKey) && !bySheetKey.has(`${sSheet}|${sKey}`)) {
       bySheetKey.set(`${sSheet}|${sKey}`, c);
     }
-    if (sSheet && normName && !bySheetName.has(`${sSheet}|${normName}`)) bySheetName.set(`${sSheet}|${normName}`, c);
+    if (sSheet && normName) {
+      const k = `${sSheet}|${normName}`;
+      if (!bySheetName.has(k)) bySheetName.set(k, []);
+      bySheetName.get(k).push(c);
+    }
+    if (sSheet && baseName && baseName.length >= 4) {
+      const k = `${sSheet}|${baseName}`;
+      if (!bySheetBaseName.has(k)) bySheetBaseName.set(k, []);
+      bySheetBaseName.get(k).push(c);
+    }
     if (!sSheet && normName && !byBlankSheetName.has(normName)) byBlankSheetName.set(normName, c);
+    if (!sSheet && baseName && baseName.length >= 4 && !byBlankSheetName.has(baseName)) byBlankSheetName.set(baseName, c);
   }
 
-  return { bySheetFb, bySheetSiteId, bySheetExtId, byGlobalExtId, bySheetKey, bySheetName, byBlankSheetName };
+  // Index NO_FB dari PELANGGAN_SITES agar baris sekunder & baris =AI() (ID kosong) tetap menempel ke induk kanonis
+  for (const s of (sites || [])) {
+    if (sb.isTrue_(s.IS_DELETED)) continue;
+    const cid = sb.clean_(s.CUSTOMER_ID);
+    const parent = cid ? byCustId.get(cid) : null;
+    if (!parent) continue;
+    const siteSh = sb.clean_(s.SOURCE_SHEET).toUpperCase();
+    const parentSh = sb.clean_(parent.SOURCE_SHEET).toUpperCase();
+    const fb = sb.clean_(s.NO_FB).toUpperCase();
+    if (!fb) continue;
+    if (siteSh && !bySheetSiteFb.has(`${siteSh}|${fb}`)) bySheetSiteFb.set(`${siteSh}|${fb}`, parent);
+    if (parentSh && !bySheetSiteFb.has(`${parentSh}|${fb}`)) bySheetSiteFb.set(`${parentSh}|${fb}`, parent);
+  }
+
+  return {
+    byCustId, bySheetFb, bySheetSiteFb, bySheetSiteId,
+    bySheetExtId, byGlobalExtId, bySheetKey,
+    bySheetName, bySheetBaseName, byBlankSheetName
+  };
 }
 
 function findMatchingCustomer(groupRows, idx, sb) {
   const sheet = groupRows[0].sourceSheet.toUpperCase();
   const groupName = sb.clean_(groupRows[0].rec.COMPANY_NAME || groupRows[0].rec.CUSTOMER_NAME);
+  const groupBase = baseEntityKey(groupName, sb);
+  const groupExtId = groupRows.find(r => r.validExtId)?.validExtId || '';
 
-  // 1. Exact SOURCE_SHEET + NO_FB (jika perusahaan tidak bentrok ekstrem)
+  // 1. Exact SOURCE_SHEET + NO_FB di MASTER_PELANGGAN (tahan re-numbering ID_PELANGGAN; tetap cek kompatibilitas nama agar No FB duplikat tidak salah timpa)
   for (const r of groupRows) {
     if (r.noFb && idx.bySheetFb.has(`${sheet}|${r.noFb}`)) {
-      const cand = idx.bySheetFb.get(`${sheet}|${r.noFb}`);
-      const candName = sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME);
-      if (areCompatibleEntityNames(groupName, candName, sb)) return cand;
+      const cands = idx.bySheetFb.get(`${sheet}|${r.noFb}`);
+      const compatible = cands.find(cand => areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb));
+      if (compatible) return { customer: compatible, matchedViaSite: false, matchBy: 'NO_FB' };
     }
   }
-  // 2. Exact SOURCE_SHEET + valid ID_PELANGGAN (wajib kompatibel nama agar typo ID Excel tidak menimpa pelanggan lain)
-  for (const r of groupRows) {
-    if (r.validExtId && idx.bySheetExtId.has(`${sheet}|${r.validExtId}`)) {
-      const candList = idx.bySheetExtId.get(`${sheet}|${r.validExtId}`);
-      const arr = Array.isArray(candList) ? candList : [candList];
-      const compatible = arr.find(cand => areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb));
-      if (compatible) return compatible;
-    }
-  }
-  // 3. Exact SOURCE_SHEET + SITE_ID
+  // 2. Exact SOURCE_SHEET + SITE_ID
   for (const r of groupRows) {
     if (r.siteId && r.siteId !== 'COMPLIMENT' && idx.bySheetSiteId.has(`${sheet}|${r.siteId}`)) {
       const cand = idx.bySheetSiteId.get(`${sheet}|${r.siteId}`);
-      if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) return cand;
+      if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) {
+        return { customer: cand, matchedViaSite: false, matchBy: 'SITE_ID' };
+      }
     }
   }
-  // 4. SOURCE_SHEET + SOURCE_KEY
+  // 3. Exact SOURCE_SHEET + valid ID_PELANGGAN (wajib kompatibel nama / fuzzy >= 0.78 agar ID geser/typo tidak menimpa perusahaan lain)
+  for (const r of groupRows) {
+    if (r.validExtId && idx.bySheetExtId.has(`${sheet}|${r.validExtId}`)) {
+      const cands = idx.bySheetExtId.get(`${sheet}|${r.validExtId}`);
+      const compatible = cands.find(cand => areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb));
+      if (compatible) return { customer: compatible, matchedViaSite: false, matchBy: 'ID_PELANGGAN' };
+    }
+  }
+  // 4. Exact SOURCE_SHEET + Nama Perusahaan (normName / baseEntityKey) — menangani 453+ re-numbering ID_PELANGGAN dari 01_CIFO ke 12_CIFO 2026!
+  const pickByName = (list) => {
+    if (!list || !list.length) return null;
+    if (groupExtId) {
+      const exactId = list.find(c => normalizeValidExtId(c.ID_PELANGGAN, sb.parseExtendedFieldsSafe_(c), sb) === groupExtId);
+      if (exactId) return exactId;
+    }
+    return list[0];
+  };
+  for (const r of groupRows) {
+    if (r.normName && idx.bySheetName.has(`${sheet}|${r.normName}`)) {
+      const cand = pickByName(idx.bySheetName.get(`${sheet}|${r.normName}`));
+      if (cand) return { customer: cand, matchedViaSite: false, matchBy: 'NAME' };
+    }
+  }
+  if (groupBase && groupBase.length >= 4 && idx.bySheetBaseName.has(`${sheet}|${groupBase}`)) {
+    const cand = pickByName(idx.bySheetBaseName.get(`${sheet}|${groupBase}`));
+    if (cand) return { customer: cand, matchedViaSite: false, matchBy: 'BASE_NAME' };
+  }
+  // 5. Exact SOURCE_SHEET + NO_FB di PELANGGAN_SITES (menyelamatkan 65 baris =AI() SIMAYA & 66 baris site CIFO agar tidak membuat CUS ganda!)
+  for (const r of groupRows) {
+    if (r.noFb && idx.bySheetSiteFb.has(`${sheet}|${r.noFb}`)) {
+      const parent = idx.bySheetSiteFb.get(`${sheet}|${r.noFb}`);
+      return { customer: parent, matchedViaSite: true, matchBy: 'SITE_NO_FB' };
+    }
+  }
+  // 6. Global valid ID_PELANGGAN jika SOURCE_SHEET lama kosong atau sama & nama kompatibel
+  for (const r of groupRows) {
+    if (r.validExtId && idx.byGlobalExtId.has(r.validExtId)) {
+      const cands = idx.byGlobalExtId.get(r.validExtId);
+      const compatible = cands.find(cand => {
+        const cs = sb.clean_(cand.SOURCE_SHEET).toUpperCase();
+        return (!cs || cs === sheet) && areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb);
+      });
+      if (compatible) return { customer: compatible, matchedViaSite: false, matchBy: 'GLOBAL_ID' };
+    }
+  }
+  // 7. Blank SOURCE_SHEET (mis. import Local Loop manual) cocok nama
+  for (const r of groupRows) {
+    if (!r.normName) continue;
+    const cand = idx.byBlankSheetName.get(r.normName) || (groupBase.length >= 4 ? idx.byBlankSheetName.get(groupBase) : null);
+    if (cand) return { customer: cand, matchedViaSite: false, matchBy: 'BLANK_SHEET_NAME' };
+  }
+  // 8. SOURCE_SHEET + SOURCE_KEY (dengan cek nama)
   for (const r of groupRows) {
     const sk = sb.clean_(r.rec.SOURCE_KEY);
     if (sk && !/^ROW_\d+$/.test(sk) && idx.bySheetKey.has(`${sheet}|${sk}`)) {
       const cand = idx.bySheetKey.get(`${sheet}|${sk}`);
-      if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) return cand;
+      if (areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb)) {
+        return { customer: cand, matchedViaSite: false, matchBy: 'SOURCE_KEY' };
+      }
     }
-  }
-  // 5. Global valid ID_PELANGGAN jika SOURCE_SHEET lama kosong atau sama & nama kompatibel
-  for (const r of groupRows) {
-    if (r.validExtId && idx.byGlobalExtId.has(r.validExtId)) {
-      const candList = idx.byGlobalExtId.get(r.validExtId);
-      const arr = Array.isArray(candList) ? candList : [candList];
-      const compatible = arr.find(cand => {
-        const cs = sb.clean_(cand.SOURCE_SHEET).toUpperCase();
-        return (!cs || cs === sheet) && areCompatibleEntityNames(groupName, sb.clean_(cand.COMPANY_NAME || cand.CUSTOMER_NAME), sb);
-      });
-      if (compatible) return compatible;
-    }
-  }
-  // 6. Normalized company name (tolak jika keduanya punya ID_PELANGGAN valid yang berbeda)
-  const groupExtId = groupRows.find(r => r.validExtId)?.validExtId || '';
-  for (const r of groupRows) {
-    if (!r.normName) continue;
-    const cand = idx.bySheetName.get(`${sheet}|${r.normName}`) || idx.byBlankSheetName.get(r.normName);
-    if (!cand) continue;
-    const candExtId = normalizeValidExtId(cand.ID_PELANGGAN, sb.parseExtendedFieldsSafe_(cand), sb);
-    if (groupExtId && candExtId && groupExtId !== candExtId) continue;
-    return cand;
   }
   return null;
 }
@@ -1081,6 +1173,10 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
       sitesUpdated: 0,
       splitPaymentAdded: 0,
       groupedCanonicalEntities: 0,
+      idPelangganRenumbered: 0,
+      matchedViaSite: 0,
+      matchBreakdown: {},
+      insertedSamples: [],
       idCollisionsDetected: [],
       off2026Conflicts: [],
       backupFile: '',
@@ -1176,7 +1272,7 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
       return 'SIT-' + String(maxSiteNum).padStart(4, '0');
     };
 
-    const idx = buildExistingIndexes(existingCustomers, sb);
+    const idx = buildExistingIndexes(existingCustomers, existingSites, sb);
     const groups = groupIncomingRows(allIncoming, sb, stats);
     stats.groupedCanonicalEntities = groups.length;
 
@@ -1188,11 +1284,19 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
 
     const registerCustInIndexes = (custObj) => {
       const ext = sb.parseExtendedFieldsSafe_(custObj);
+      const cid = sb.clean_(custObj.CUSTOMER_ID);
+      if (cid) idx.byCustId.set(cid, custObj);
       const sh = sb.clean_(custObj.SOURCE_SHEET).toUpperCase();
       const fb = sb.clean_(ext.NO_FB).toUpperCase();
       const extId = normalizeValidExtId(custObj.ID_PELANGGAN, ext, sb);
-      const nm = normalizeSafeName(custObj.COMPANY_NAME || custObj.CUSTOMER_NAME, sb);
-      if (sh && fb) idx.bySheetFb.set(`${sh}|${fb}`, custObj);
+      const rawNm = custObj.COMPANY_NAME || custObj.CUSTOMER_NAME;
+      const nm = normalizeSafeName(rawNm, sb);
+      const bn = baseEntityKey(rawNm, sb);
+      if (sh && fb) {
+        const k = `${sh}|${fb}`;
+        if (!idx.bySheetFb.has(k)) idx.bySheetFb.set(k, []);
+        idx.bySheetFb.get(k).push(custObj);
+      }
       if (sh && extId) {
         const k = `${sh}|${extId}`;
         if (!idx.bySheetExtId.has(k)) idx.bySheetExtId.set(k, []);
@@ -1202,7 +1306,16 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
         if (!idx.byGlobalExtId.has(extId)) idx.byGlobalExtId.set(extId, []);
         idx.byGlobalExtId.get(extId).push(custObj);
       }
-      if (sh && nm && !idx.bySheetName.has(`${sh}|${nm}`)) idx.bySheetName.set(`${sh}|${nm}`, custObj);
+      if (sh && nm) {
+        const k = `${sh}|${nm}`;
+        if (!idx.bySheetName.has(k)) idx.bySheetName.set(k, []);
+        idx.bySheetName.get(k).push(custObj);
+      }
+      if (sh && bn && bn.length >= 4) {
+        const k = `${sh}|${bn}`;
+        if (!idx.bySheetBaseName.has(k)) idx.bySheetBaseName.set(k, []);
+        idx.bySheetBaseName.get(k).push(custObj);
+      }
     };
 
     // 5. Reconcile per entitas kanonis
@@ -1211,21 +1324,54 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
       const aggregatedStatus = pickAggregatedStatus(groupRows);
       const primaryRecCopy = Object.assign({}, primary.rec, { CUSTOMER_STATUS: aggregatedStatus });
 
-      const matchedExisting = findMatchingCustomer(groupRows, idx, sb);
+      const matchRes = findMatchingCustomer(groupRows, idx, sb);
+      const matchedExisting = matchRes ? matchRes.customer : null;
+      const matchedViaSite = matchRes ? Boolean(matchRes.matchedViaSite) : false;
+      if (matchRes) {
+        stats.matchBreakdown[matchRes.matchBy] = (stats.matchBreakdown[matchRes.matchBy] || 0) + 1;
+        if (matchedViaSite) stats.matchedViaSite++;
+      }
+
       let masterObj = null;
       let masterExt = null;
       let isNewMaster = false;
+      let secondaryStartIdx = 1;
 
       if (matchedExisting) {
-        if (claimedCustObj.has(matchedExisting.CUSTOMER_ID)) {
-          masterObj = claimedCustObj.get(matchedExisting.CUSTOMER_ID);
+        const alreadyClaimed = claimedCustObj.has(matchedExisting.CUSTOMER_ID);
+        if (alreadyClaimed || matchedViaSite) {
+          // Baris sekunder yang menempel ke induk existing (via PELANGGAN_SITES atau grup bentrok):
+          // JANGAN timpa field utama induk! Proses seluruh baris grup ini sebagai site/split sekunder.
+          masterObj = alreadyClaimed ? claimedCustObj.get(matchedExisting.CUSTOMER_ID) : matchedExisting;
           masterExt = sb.parseExtendedFieldsSafe_(masterObj);
+          secondaryStartIdx = 0;
+          // Naikkan status induk hanya jika ada baris sekunder berperingkat lebih tinggi (Active > Suspended > Inactive)
+          const oldRank = STATUS_RANK[sb.clean_(masterObj.CUSTOMER_STATUS)] || 0;
+          const incRank = STATUS_RANK[aggregatedStatus] || 0;
+          if (incRank > oldRank) {
+            masterObj.CUSTOMER_STATUS = aggregatedStatus;
+            masterObj.UPDATED_AT = now;
+            masterObj.UPDATED_BY = actor;
+            masterObj.LAST_SYNCED_AT = nowIso;
+            if (masterObj._row && !toUpdateCustMap.has(masterObj.CUSTOMER_ID)) {
+              toUpdateCustMap.set(masterObj.CUSTOMER_ID, masterObj);
+              stats.customersUpdated++;
+            }
+          }
+          if (!alreadyClaimed) {
+            claimedCustObj.set(masterObj.CUSTOMER_ID, masterObj);
+          }
         } else {
+          const oldExtIdClean = normalizeValidExtId(matchedExisting.ID_PELANGGAN, sb.parseExtendedFieldsSafe_(matchedExisting), sb);
+          const newExtIdClean = normalizeValidExtId(primaryRecCopy.ID_PELANGGAN, primary.ext, sb);
           const beforeH = compareHash(matchedExisting, sb);
           const merged = mergeSafeRecords(matchedExisting, primaryRecCopy, primary.ext, sb, stats);
           masterObj = merged.record;
           masterExt = merged.ext;
           claimedCustObj.set(masterObj.CUSTOMER_ID, masterObj);
+          if (oldExtIdClean && newExtIdClean && oldExtIdClean !== newExtIdClean) {
+            stats.idPelangganRenumbered++;
+          }
           const afterH = compareHash(masterObj, sb);
           if (beforeH !== afterH) {
             masterObj.UPDATED_AT = now;
@@ -1257,13 +1403,22 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
         claimedCustObj.set(newId, masterObj);
         registerCustInIndexes(masterObj);
         stats.customersInserted++;
+        if (stats.insertedSamples.length < 25) {
+          stats.insertedSamples.push({
+            sheet: primary.sourceSheet,
+            id: primary.validExtId || '(kosong)',
+            noFb: primary.noFb || '-',
+            name: sb.clean_(primary.rec.COMPANY_NAME || primary.rec.CUSTOMER_NAME),
+            status: aggregatedStatus
+          });
+        }
       }
 
       const compDisplay = sb.clean_(masterObj.COMPANY_NAME || masterObj.CUSTOMER_NAME);
       const cid = sb.clean_(masterObj.CUSTOMER_ID);
 
       // Pastikan jika ada site existing untuk NO_FB baris utama, statusnya ikut terbarui
-      if (primary.noFb && siteByCustFb.has(`${cid}|${primary.noFb}`)) {
+      if (secondaryStartIdx === 1 && primary.noFb && siteByCustFb.has(`${cid}|${primary.noFb}`)) {
         const existingPrimarySite = siteByCustFb.get(`${cid}|${primary.noFb}`);
         if (sb.clean_(existingPrimarySite.SITE_STATUS) !== primary.rec.CUSTOMER_STATUS) {
           existingPrimarySite.SITE_STATUS = primary.rec.CUSTOMER_STATUS;
@@ -1275,7 +1430,7 @@ async function syncCustomers2026WithRuntime(runtime, opts = {}) {
       }
 
       // 6. Rekonsiliasi baris sekunder (Split Payment vs Multi-Site Bundling)
-      for (let i = 1; i < groupRows.length; i++) {
+      for (let i = secondaryStartIdx; i < groupRows.length; i++) {
         const sec = groupRows[i];
         const samePhysical = typeof sb.isSamePhysicalSiteRecords_ === 'function'
           ? sb.isSamePhysicalSiteRecords_(masterObj, sec.rec, compDisplay)
@@ -1403,8 +1558,12 @@ function printHumanReport(out) {
   console.log(`Entitas kanonis (grup)     : ${out.groupedCanonicalEntities}`);
   console.log(`Pelanggan di DB sebelum    : ${out.customersBefore}`);
   console.log(`Pelanggan BARU (+insert)   : ${out.customersInserted}`);
-  console.log(`Pelanggan UPDATE           : ${out.customersUpdated}`);
+  console.log(`Pelanggan UPDATE           : ${out.customersUpdated} (ID_PELANGGAN di-renumber: ${out.idPelangganRenumbered || 0})`);
   console.log(`Pelanggan tidak berubah    : ${out.customersUnchanged}`);
+  console.log(`Cocok via PELANGGAN_SITES  : ${out.matchedViaSite || 0}`);
+  if (out.matchBreakdown && Object.keys(out.matchBreakdown).length > 0) {
+    console.log(`Rincian kecocokan          : ${JSON.stringify(out.matchBreakdown)}`);
+  }
   console.log(`Site existing sebelum      : ${out.sitesBefore}`);
   console.log(`Site BARU (+insert)        : ${out.sitesInserted}`);
   console.log(`Site UPDATE                : ${out.sitesUpdated}`);
@@ -1421,6 +1580,13 @@ function printHumanReport(out) {
     console.log('\nRincian kolom korup yang dibersihkan:');
     for (const [k, n] of Object.entries(out.cleanedByColumn)) {
       console.log(`  - ${k}: ${n} sel`);
+    }
+  }
+
+  if (out.insertedSamples && out.insertedSamples.length > 0) {
+    console.log(`\n[INFO] Sampel pelanggan BARU (+insert, max 25):`);
+    for (const s of out.insertedSamples) {
+      console.log(`  - ${s.sheet} | ${s.id} | ${s.noFb} | ${s.status} | ${s.name}`);
     }
   }
 
