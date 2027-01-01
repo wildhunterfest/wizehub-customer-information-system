@@ -172,6 +172,15 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
 - **Changes:** Removed `#btnDashSyncSheets` and the `Live Sync Spreadsheet` strip from `Dashboard.html`, `#btnCustSyncSheets` from `Customers.html`, `Sync CIFO / SIMAYA / FORTIVA` button from `Settings.html`, plus `renderSyncStrip`/`openCustomersFromSheet`/`syncSheetsNow` and legacy spreadsheet copy strings from `Scripts.html`. Backend `SheetSyncService.js` (`apiGetSyncStatus` / `sheetSchema` / `apiSyncSourceSheets`) and `All Customers` entity tabs remain intact.
 - **Verification:** `node tests/run_tests.js` (**39/39**), `node tests/test_nodejs_mysql.js` (**22/22**).
 
+### 2027-01-01 — Fix `formatDateTime` Crash & Smart VLAN Categorization (`MGMT` / `SERVER_FARM`)
+- **Goal / Context:** Fixed `ReferenceError: formatDateTime is not defined` crashing the VLAN Database tab (stuck on `Memuat...` with empty region bar) and switch maintenance tooltips, and categorized shared VLANs so legitimate Management/OOB and Server Farm/Internal VLANs are no longer mislabeled as `CONFLICT`.
+- **Changes:**
+  - `src/frontend/Scripts.html`: Added `formatDateTime(val)` delegating to `formatDate(val)`, added `#vlanCategoryBar` filter chips + `selectVlanDbCategory()`, updated KPI cards and directory badges/reasons to break down `MGMT`, `SERVER_FARM`, `INFRA`, `MULTI_CLIENT`, and `MULTI_PORT_UNMATCHED`.
+  - `src/backend/NetworkInfraClassifier.js`: Added `SERVER_FARM` (`badge-indigo`, moving `ESXI|PROXMOX|VMWARE` from `MANAGEMENT_OOB`), expanded `MANAGEMENT_OOB` (`MGT`, `V-MGMT`, `VLAN-MGMT`, `INBAND`, `MANAJEMEN`), and extended switch VLAN-name hints.
+  - `src/backend/VlanService.js`: Added `MGMT` & `SERVER_FARM` statuses to `VLAN_STATUS_META`, added `classifyVlanUsageForDomain` inspecting VLAN names + infra bindings + unlinked port descriptions + booking VLAN names, separated `CONFLICT` into `MULTI_CLIENT` / `BOOKING_CONFLICT` vs `MULTI_PORT_UNMATCHED`, added `categoryCounts` + `filters.category`, and added Stage 35c regression tests in `tests/run_tests.js`.
+  - `src/frontend/views/Interconnections.html` & `src/frontend/Styles.html`: Added `MGMT` & `SERVER_FARM` filter options, `#vlanCategoryBar`, map legend dots, and light/dark CSS for `.badge-cyan`, `.badge-indigo`, `.st-MGMT`, `.st-SERVER_FARM`.
+- **Verification:** `node tests/run_tests.js` (**39/39**), `node tests/test_nodejs_mysql.js` (**22/22**).
+
 ---
 
 ## 7. Entry Template for Future AI Sessions

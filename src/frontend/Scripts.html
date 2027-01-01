@@ -325,6 +325,10 @@ function formatDate(val) {
   return d.toLocaleString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 }
 
+function formatDateTime(val) {
+  return formatDate(val);
+}
+
 function showToast(msg, type = 'success') {
   const t = document.getElementById('toast');
   t.textContent = msg;
@@ -17545,9 +17549,15 @@ function getVlanDbFilterPayload() {
     autoSelectDefaultDomain: !state.vlanDbDomainInitialized,
     search: document.getElementById('vlanDbSearch')?.value || '',
     status: document.getElementById('vlanDbStatusFilter')?.value || '',
+    category: state.vlanDbCategoryFilter || '',
     dcId: document.getElementById('vlanDbDcFilter')?.value || '',
     switchId: document.getElementById('vlanDbSwFilter')?.value || ''
   };
+}
+
+function selectVlanDbCategory(catKey) {
+  state.vlanDbCategoryFilter = catKey || '';
+  loadVlanDatabaseView();
 }
 
 function selectVlanRegion(domainKey) {
@@ -17668,18 +17678,36 @@ function renderVlanDbView() {
     if (prevSw && [...swSel.options].some(o => o.value === prevSw)) swSel.value = prevSw;
   }
 
+  const catBar = document.getElementById('vlanCategoryBar');
+  if (catBar) {
+    const cc = data.categoryCounts || {};
+    const curCat = state.vlanDbCategoryFilter || '';
+    const chips = [
+      { key: '', label: 'Semua Kategori', count: cc.ALL || 0, cls: '' },
+      { key: 'MGMT', label: 'Management / OOB', count: cc.MGMT || 0, cls: 'text-cyan-700' },
+      { key: 'SERVER_FARM', label: 'Server Farm / Internal', count: cc.SERVER_FARM || 0, cls: 'text-indigo-700' },
+      { key: 'INFRA', label: 'Infra / Peering / Backbone', count: cc.INFRA || 0, cls: 'text-violet-700' },
+      { key: 'MULTI_CLIENT', label: 'Konflik >1 Client', count: cc.MULTI_CLIENT || 0, cls: (cc.MULTI_CLIENT || 0) > 0 ? 'text-rose-700' : '' },
+      { key: 'MULTI_PORT_UNMATCHED', label: 'Duplikat Port Belum Taut', count: cc.MULTI_PORT_UNMATCHED || 0, cls: (cc.MULTI_PORT_UNMATCHED || 0) > 0 ? 'text-amber-700' : '' }
+    ];
+    catBar.innerHTML = `<span class="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">Kategori:</span>` +
+      chips.map(ch => `<button type="button" class="tab-pill !py-1 !px-2.5 !text-[10.5px] ${curCat === ch.key ? 'active' : ''}" onclick="selectVlanDbCategory('${ch.key}')"><span class="${curCat === ch.key ? '' : ch.cls}">${escapeHtml(ch.label)}</span> <span class="opacity-75 font-mono">(${ch.count})</span></button>`).join('');
+  }
+
   const kpiWrap = document.getElementById('vlanKpiStrip');
   if (kpiWrap) {
     const usedTotal = (k.clientUsedCount || 0) + (k.unmatchedSwitchCount || 0);
-    const infraIdleTotal = (k.infraCount || 0) + (k.idleSwitchCount || 0) + (k.reservedCount || 0);
+    const infraIdleTotal = (k.mgmtCount || 0) + (k.serverFarmCount || 0) + (k.infraCount || 0) + (k.idleSwitchCount || 0) + (k.reservedCount || 0);
     const issueTotal = (k.conflictCount || 0) + (k.zombieCount || 0);
+    const realConf = k.realConflictCount !== undefined ? k.realConflictCount : (k.conflictCount || 0);
+    const unmConf = k.unmatchedConflictCount || 0;
     kpiWrap.innerHTML = `
       <div class="card p-3.5"><div class="eyebrow">Pool ${escapeHtml(activeLabel)}</div><div class="font-display text-[22px] font-extrabold mt-1">${k.totalPool || 4093}</div><div class="text-[10px] text-slate-400">Range VLAN 2–4094</div></div>
       <div class="card p-3.5"><div class="eyebrow text-emerald-700">Available</div><div class="font-display text-[22px] font-extrabold text-emerald-700 mt-1">${k.availableCount || 0}</div><div class="text-[10px] text-slate-400">Bebas di ${escapeHtml(activeLabel)}</div></div>
       <div class="card p-3.5"><div class="eyebrow text-blue-700">Dipakai Client</div><div class="font-display text-[22px] font-extrabold text-blue-700 mt-1">${usedTotal}</div><div class="text-[10px] text-slate-400">${k.clientUsedCount || 0} tertaut · ${k.unmatchedSwitchCount || 0} switch raw</div></div>
       <div class="card p-3.5"><div class="eyebrow text-amber-700">Booking Aktif</div><div class="font-display text-[22px] font-extrabold text-amber-600 mt-1">${k.bookedCount || 0}</div><div class="text-[10px] text-slate-400">Auto-aktif saat SNMP terbaca</div></div>
-      <div class="card p-3.5"><div class="eyebrow text-violet-700">Infra / Idle / Res</div><div class="font-display text-[22px] font-extrabold text-violet-700 mt-1">${infraIdleTotal}</div><div class="text-[10px] text-slate-400">${k.infraCount || 0} infra · ${k.idleSwitchCount || 0} idle · ${k.reservedCount || 0} res</div></div>
-      <div class="card p-3.5"><div class="eyebrow ${issueTotal > 0 ? 'text-rose-700' : 'text-slate-500'}">Konflik / Zombie</div><div class="font-display text-[22px] font-extrabold ${issueTotal > 0 ? 'text-rose-700' : 'text-slate-500'} mt-1">${issueTotal}</div><div class="text-[10px] text-slate-400">${k.conflictCount || 0} konflik · ${k.zombieCount || 0} zombie</div></div>
+      <div class="card p-3.5"><div class="eyebrow text-cyan-700">Mgmt / Farm / Infra</div><div class="font-display text-[22px] font-extrabold text-cyan-700 mt-1">${infraIdleTotal}</div><div class="text-[10px] text-slate-400">${k.mgmtCount || 0} mgmt · ${k.serverFarmCount || 0} farm · ${k.infraCount || 0} infra · ${(k.idleSwitchCount || 0) + (k.reservedCount || 0)} idle/res</div></div>
+      <div class="card p-3.5"><div class="eyebrow ${realConf > 0 ? 'text-rose-700' : (issueTotal > 0 ? 'text-amber-700' : 'text-slate-500')}">Konflik / Zombie</div><div class="font-display text-[22px] font-extrabold ${realConf > 0 ? 'text-rose-700' : (issueTotal > 0 ? 'text-amber-600' : 'text-slate-500')} mt-1">${issueTotal}</div><div class="text-[10px] text-slate-400">${realConf} client ganda · ${unmConf} port raw · ${k.zombieCount || 0} zombie</div></div>
     `;
   }
 
@@ -17750,11 +17778,14 @@ function renderVlanDirectoryTable() {
           }
 
           const firstUnlinked = (it.edgeBindings || []).find(eb => !eb.customerId);
+          const catSubBadge = (it.status === 'CONFLICT' && it.usageCategoryLabel)
+            ? `<div class="mt-0.5"><span class="badge ${it.conflictType === 'MULTI_PORT_UNMATCHED' ? 'badge-amber' : 'badge-red'} !text-[9px]">${escapeHtml(it.usageCategoryLabel)}</span></div>`
+            : (it.autoCategoryReason ? `<div class="text-[9.5px] text-slate-400 mt-0.5">${escapeHtml(it.autoCategoryReason)}</div>` : '');
           return `
             <tr>
               <td><button type="button" class="font-mono font-extrabold text-[13px] text-brand hover:underline" onclick="openVlanDetailModal(${it.vlanId})">${it.vlanId}</button></td>
-              <td><span class="badge ${escapeHtml(it.badgeClass || 'badge-gray')}">${escapeHtml(it.statusLabel)}</span></td>
-              <td>${clientBits.join('')}${swNameHtml}${it.conflictReason ? `<div class="text-[10px] text-rose-600 mt-0.5">${escapeHtml(it.conflictReason)}</div>` : ''}</td>
+              <td><span class="badge ${escapeHtml(it.badgeClass || 'badge-gray')}">${escapeHtml(it.statusLabel)}</span>${catSubBadge}</td>
+              <td>${clientBits.join('')}${swNameHtml}${it.conflictReason ? `<div class="text-[10px] ${it.conflictType === 'MULTI_PORT_UNMATCHED' ? 'text-amber-700' : 'text-rose-600'} mt-0.5">${escapeHtml(it.conflictReason)}</div>` : ''}</td>
               <td class="space-y-0.5">${portRows.join('') || '<span class="text-slate-400 text-[11px]">—</span>'}</td>
               <td class="text-[11px] text-slate-500">
                 ${it.carryUplinkCount ? `<div class="font-mono text-[10.5px]">${it.carryUplinkCount} uplink carry</div>` : '<div>0 carry</div>'}

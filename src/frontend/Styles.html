@@ -309,6 +309,8 @@
   .badge-red { color: #B42318; background: #FEF3F2; border: 1px solid #FECDCA; }
   .badge-blue { color: #C23B17; background: #FFF1EC; border: 1px solid #FBC7B6; }
   .badge-purple { color: #6941C6; background: #F9F5FF; border: 1px solid #E9D7FE; }
+  .badge-cyan { color: #0E7490; background: #ECFEFF; border: 1px solid #A5F3FC; }
+  .badge-indigo { color: #4338CA; background: #EEF2FF; border: 1px solid #C7D2FE; }
   .badge-gray { color: #475467; background: #EFECE6; border: 1px solid #DFDCD4; }
 
   .icon-box { width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; border-radius: 10px; background: var(--brand-soft); color: var(--brand); font-weight: 700; }
@@ -1383,6 +1385,8 @@
   html[data-theme="dark"] .badge-red { color: #FDA4AF; background: rgba(244, 63, 94, .18); border-color: rgba(244, 63, 94, .36); }
   html[data-theme="dark"] .badge-blue { color: #FF9477; background: rgba(255, 93, 52, .16); border-color: rgba(255, 93, 52, .36); }
   html[data-theme="dark"] .badge-purple { color: #C4B5FD; background: rgba(139, 92, 246, .18); border-color: rgba(139, 92, 246, .38); }
+  html[data-theme="dark"] .badge-cyan { color: #67E8F9; background: rgba(8, 145, 178, .20); border-color: rgba(103, 232, 249, .38); }
+  html[data-theme="dark"] .badge-indigo { color: #A5B4FC; background: rgba(79, 70, 229, .22); border-color: rgba(165, 180, 252, .40); }
   html[data-theme="dark"] .badge-gray { color: #C4C9D4; background: #232732; border-color: #343A48; }
 
   html[data-theme="dark"] .port-role-pill.client { background: rgba(255, 93, 52, .20); color: #FFA28A; }
@@ -1621,6 +1625,8 @@
   .vlan-tile.st-BOOKED { background: #FFFBEB; border-color: #FBBF24; color: #B45309; border-style: dashed; }
   .vlan-tile.st-UNMATCHED_SWITCH { background: #FEFCE8; border-color: #FACC15; color: #A16207; }
   .vlan-tile.st-INFRA { background: #F5F3FF; border-color: #C4B5FD; color: #6D28D9; }
+  .vlan-tile.st-MGMT { background: #ECFEFF; border-color: #67E8F9; color: #0E7490; }
+  .vlan-tile.st-SERVER_FARM { background: #EEF2FF; border-color: #A5B4FC; color: #4338CA; }
   .vlan-tile.st-IDLE_SWITCH { background: #FFF7ED; border-color: #FDBA74; color: #C2410C; }
   .vlan-tile.st-ZOMBIE { background: #FDF2F8; border-color: #F472B6; color: #BE185D; }
   .vlan-tile.st-CONFLICT { background: #FFF1F2; border-color: #FB7185; color: #BE123C; }
@@ -1631,6 +1637,8 @@
   .vlan-dot.st-BOOKED { background: #F59E0B; }
   .vlan-dot.st-UNMATCHED_SWITCH { background: #EAB308; }
   .vlan-dot.st-INFRA { background: #7C3AED; }
+  .vlan-dot.st-MGMT { background: #0891B2; }
+  .vlan-dot.st-SERVER_FARM { background: #4F46E5; }
   .vlan-dot.st-IDLE_SWITCH { background: #F97316; }
   .vlan-dot.st-ZOMBIE { background: #EC4899; }
   .vlan-dot.st-CONFLICT { background: #E11D48; }
@@ -1640,6 +1648,8 @@
   html[data-theme="dark"] .vlan-tile.st-BOOKED { background: rgba(245, 158, 11, .18); border-color: rgba(251, 191, 36, .52); color: #FCD34D; }
   html[data-theme="dark"] .vlan-tile.st-UNMATCHED_SWITCH { background: rgba(234, 179, 8, .18); border-color: rgba(250, 204, 21, .45); color: #FDE047; }
   html[data-theme="dark"] .vlan-tile.st-INFRA { background: rgba(139, 92, 246, .22); border-color: rgba(196, 181, 253, .48); color: #DDD6FE; }
+  html[data-theme="dark"] .vlan-tile.st-MGMT { background: rgba(8, 145, 178, .22); border-color: rgba(103, 232, 249, .48); color: #A5F3FC; }
+  html[data-theme="dark"] .vlan-tile.st-SERVER_FARM { background: rgba(79, 70, 229, .24); border-color: rgba(165, 180, 252, .50); color: #C7D2FE; }
   html[data-theme="dark"] .vlan-tile.st-IDLE_SWITCH { background: rgba(249, 115, 22, .18); border-color: rgba(251, 146, 60, .45); color: #FDBA74; }
   html[data-theme="dark"] .vlan-tile.st-ZOMBIE { background: rgba(236, 72, 153, .20); border-color: rgba(244, 114, 182, .48); color: #F9A8D4; }
   html[data-theme="dark"] .vlan-tile.st-CONFLICT { background: rgba(225, 29, 72, .22); border-color: rgba(251, 113, 133, .52); color: #FDA4AF; }

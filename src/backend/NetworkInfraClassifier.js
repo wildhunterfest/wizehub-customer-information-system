@@ -41,7 +41,14 @@ var INFRA_PORT_CATEGORIES = {
     label: "Management / OOB",
     portRole: "Uplink",
     ipamRole: "Management",
-    badgeClass: "badge-gray"
+    badgeClass: "badge-cyan"
+  },
+  SERVER_FARM: {
+    code: "SERVER_FARM",
+    label: "Server Farm / Internal",
+    portRole: "Uplink",
+    ipamRole: "Infrastructure",
+    badgeClass: "badge-indigo"
   },
   CLI_ARTIFACT: {
     code: "CLI_ARTIFACT",
@@ -65,7 +72,7 @@ function getInternalEntityTokens_() {
 function parseExplicitInfraTag_(text) {
   var s = clean_(text);
   if (!s) return null;
-  var mTag = s.match(/\[INFRA:\s*(IXP_PEERING|UPSTREAM_TRANSIT|CONTENT_CDN|UPLINK_DOWNLINK_BACKBONE|MANAGEMENT_OOB|CLI_ARTIFACT|CLIENT_SERVICE)\]/i);
+  var mTag = s.match(/\[INFRA:\s*(IXP_PEERING|UPSTREAM_TRANSIT|CONTENT_CDN|UPLINK_DOWNLINK_BACKBONE|MANAGEMENT_OOB|SERVER_FARM|CLI_ARTIFACT|CLIENT_SERVICE)\]/i);
   if (mTag) {
     var code = mTag[1].toUpperCase();
     if (code === "CLIENT_SERVICE") return { isInfra: false, explicitClient: true, category: "CLIENT_SERVICE", label: "Port Arah Client" };
@@ -83,13 +90,14 @@ function parseExplicitInfraTag_(text) {
       };
     }
   }
-  var mLbl = s.match(/^\[(IXP\s*\/\s*Peering|Upstream\s*\/\s*IP\s*Transit|Content\s*\/\s*CDN|Uplink\s*\/\s*Downlink\s*\/\s*Backbone|Management\s*\/\s*OOB)\]/i);
+  var mLbl = s.match(/^\[(IXP\s*\/\s*Peering|Upstream\s*\/\s*IP\s*Transit|Content\s*\/\s*CDN|Uplink\s*\/\s*Downlink\s*\/\s*Backbone|Management\s*\/\s*OOB|Server\s*Farm(?:\s*\/\s*Internal)?)\]/i);
   if (mLbl) {
     var low = mLbl[1].toLowerCase().replace(/\s+/g, "");
     var mapCode = low.indexOf("ixp") !== -1 ? "IXP_PEERING"
       : low.indexOf("upstream") !== -1 ? "UPSTREAM_TRANSIT"
       : low.indexOf("content") !== -1 ? "CONTENT_CDN"
       : low.indexOf("management") !== -1 ? "MANAGEMENT_OOB"
+      : low.indexOf("serverfarm") !== -1 ? "SERVER_FARM"
       : "UPLINK_DOWNLINK_BACKBONE";
     var mMeta = INFRA_PORT_CATEGORIES[mapCode];
     return {
@@ -154,15 +162,24 @@ function classifyNetworkPortDescription_(rawNameOrDesc, opts) {
 
   // 2. MANAGEMENT_OOB — port manajemen jaringan, OOB, NMS, monitoring, console
   // Catatan: kata "MANAGEMENT" utuh BUKAN OOB jika merupakan nama bisnis (Hospitality/Hotel/Property/Asset Management, dll.)
-  var hasStrongMgmtToken = /(?:^|[\s_\-\/])(?:MGMT|OOB|OUT[\s_-]?OF[\s_-]?BAND|IPMI|IDRAC|ILO|BMC|CONSOLE|NMS|ZABBIX|LIBRENMS|GRAFANA|CACTI|PRTG|SYSLOG|SNMP|TACACS|RADIUS|BASTION|JUMPBOX|NETFLOW|SFLOW|PORT[\s_-]?MIRROR)(?:$|[\s_\-\/\d])/i.test(text) ||
-    (opts.isFromSwitch && /(?:^|[\s_\-\/])(?:MONITORING|MIRROR|SPAN|ESXI|PROXMOX|VMWARE|KVM)(?:$|[\s_\-\/\d])/i.test(text));
+  var hasStrongMgmtToken = /(?:^|[\s_\-\/])(?:MGMT|MGT|OOB|OUT[\s_-]?OF[\s_-]?BAND|IN[\s_-]?BAND|IPMI|IDRAC|ILO|BMC|CONSOLE|NMS|ZABBIX|LIBRENMS|GRAFANA|CACTI|PRTG|SYSLOG|SNMP|TACACS|RADIUS|BASTION|JUMPBOX|NETFLOW|SFLOW|PORT[\s_-]?MIRROR|V[\s_-]?MGMT|VLAN[\s_-]?MGMT|MGMT[\s_-]?VLAN)(?:$|[\s_\-\/\d])/i.test(text) ||
+    (opts.isFromSwitch && /(?:^|[\s_\-\/])(?:MONITORING|MIRROR|SPAN|KVM)(?:$|[\s_\-\/\d])/i.test(text));
   var hasNetMgmtPhrase = !isBusinessFalsePositive && (
-    /^MANAGEMENT$/i.test(text) ||
-    /(?:NETWORK|NET|SWITCH|SW|ROUTER|RTR|PORT|VLAN|IP|LINK|SERVER|INFRA|CORE|DIST|OLT|DC|POP|MIKROTIK|MKT)[\s_-]+MANAGEMENT\b/i.test(text) ||
-    /\bMANAGEMENT[\s_-]+(?:PORT|VLAN|IP|LINK|SWITCH|SW|ROUTER|RTR|NETWORK|NET|OOB|ACCESS|TRAFFIC|TO|MIKROTIK|MKT)\b/i.test(text)
+    /^(?:MANAGEMENT|MANAJEMEN)$/i.test(text) ||
+    /(?:NETWORK|NET|SWITCH|SW|ROUTER|RTR|PORT|VLAN|IP|LINK|SERVER|INFRA|CORE|DIST|OLT|DC|POP|AP|MIKROTIK|MKT)[\s_-]+(?:MANAGEMENT|MANAJEMEN)\b/i.test(text) ||
+    /\b(?:MANAGEMENT|MANAJEMEN)[\s_-]+(?:PORT|VLAN|IP|LINK|SWITCH|SW|ROUTER|RTR|NETWORK|NET|OOB|ACCESS|TRAFFIC|TO|OLT|AP|MIKROTIK|MKT)\b/i.test(text)
   );
   if (hasStrongMgmtToken || hasNetMgmtPhrase) {
     return makeResult("MANAGEMENT_OOB", "Teridentifikasi sebagai jalur Management / Out-of-Band / Monitoring jaringan.", "HIGH", true);
+  }
+
+  // 2b. SERVER_FARM — server farm internal, virtualisasi, storage, cluster, layanan infra DC
+  // Dijaga agar nama perusahaan komersial (mis. "PT Cloud Media", "Hotel Serverindo") tidak salah terklasifikasi.
+  var hasStrongServerFarmToken = /(?:^|[\s_\-\/])(?:SERVER[\s_-]?FARM|SRV[\s_-]?FARM|PROXMOX|PVE|VMWARE|ESXI|VCENTER|HYPER[\s_-]?V|XCP[\s_-]?NG|HYPERVISOR|OPENSTACK|CEPH|ISCSI|NFS|NAS|SAN|VEEAM|PBS|MINIO|KUBERNETES|K8S|DOCKER|GITLAB|JENKINS|PROMETHEUS|ELASTIC|WEB[\s_-]?SRV|APP[\s_-]?SRV|DB[\s_-]?SRV|MAIL[\s_-]?SRV|ZIMBRA|INTERNAL[\s_-]?(?:SERVER|SRV|LAN|APP|DB|NET|VLAN|INFRA)|NODE[\s_-]?\d{1,3}|VM[\s_-]?\d{1,4})(?:$|[\s_\-\/\d])/i.test(text);
+  var hasSwitchServerFarmToken = (opts.isFromSwitch || !opts.hasCommercialErpIdentity) && !isBusinessFalsePositive &&
+    /(?:^|[\s_\-\/])(?:SERVER|SRV|FARM|HOSTING|VPS|STORAGE|BACKUP|CLUSTER|COMPUTE|DATABASE|COLO|COLOCATION|DMZ|VOIP|PBX|CCTV|NVR|DNS|DHCP|NTP|LDAP|OFFICE[\s_-]?LAN|INTERNAL)(?:$|[\s_\-\/\d])/i.test(text);
+  if (!opts.hasCommercialErpIdentity && (hasStrongServerFarmToken || hasSwitchServerFarmToken)) {
+    return makeResult("SERVER_FARM", "Teridentifikasi sebagai VLAN / port Server Farm, Virtualisasi, Storage, atau Layanan Internal DC.", "HIGH", hasStrongServerFarmToken || !!opts.isFromSwitch);
   }
 
   // 3. CONTENT_CDN — peering konten, CDN, local cache
@@ -232,10 +249,10 @@ function classifyNetworkPortDescription_(rawNameOrDesc, opts) {
     return makeResult("UPLINK_DOWNLINK_BACKBONE", "Memuat nama entitas internal sendiri (" + internalTokens.join("/") + ") tanpa identitas pelanggan ERP — terindikasi link Inter-DC / Internal Backbone.", "HIGH", true);
   }
 
-  // Cek juga nama VLAN jika mengindikasikan IXP/Transit/Mgmt/Backbone (hanya bila opts.isFromSwitch)
+  // Cek juga nama VLAN jika mengindikasikan IXP/Transit/Mgmt/Server Farm/Backbone (hanya bila opts.isFromSwitch)
   if (opts.isFromSwitch && vlanName && combinedUpper !== upper) {
-    if (/(?:^|[\s_\-])(?:MGMT|OOB|APJII|IIX|OPENIXP|IP[\s_-]?TRANSIT|UPSTREAM|BACKBONE|CORE)(?:$|[\s_\-])/i.test(vlanName)) {
-      var subRes = classifyNetworkPortDescription_(vlanName, { isFromSwitch: false });
+    if (/(?:^|[\s_\-])(?:MGMT|MGT|OOB|SERVER|SRV|FARM|SERVERFARM|HOSTING|PROXMOX|VMWARE|ESXI|STORAGE|BACKUP|INTERNAL|DMZ|VOIP|CCTV|COLO|APJII|IIX|OPENIXP|IP[\s_-]?TRANSIT|UPSTREAM|BACKBONE|CORE)(?:$|[\s_\-\d])/i.test(vlanName)) {
+      var subRes = classifyNetworkPortDescription_(vlanName, { isFromSwitch: true });
       if (subRes) {
         subRes.reason = "Nama VLAN port (" + vlanName + ") mengindikasikan " + subRes.label + ".";
         return subRes;
@@ -251,7 +268,7 @@ function buildInfraUplinkLabel_(classification, rawDesc) {
   if (classification.category === "CLI_ARTIFACT") return "";
   var desc = clean_(rawDesc);
   // Bersihkan tag kategori lama jika ada agar tidak ganda
-  desc = desc.replace(/^\[(?:IXP\s*\/\s*Peering|Upstream\s*\/\s*IP\s*Transit|Content\s*\/\s*CDN|Uplink\s*\/\s*Downlink\s*\/\s*Backbone|Management\s*\/\s*OOB)\]\s*/i, "").trim();
+  desc = desc.replace(/^\[(?:IXP\s*\/\s*Peering|Upstream\s*\/\s*IP\s*Transit|Content\s*\/\s*CDN|Uplink\s*\/\s*Downlink\s*\/\s*Backbone|Management\s*\/\s*OOB|Server\s*Farm(?:\s*\/\s*Internal)?)\]\s*/i, "").trim();
   var tag = "[" + classification.label + "]";
   if (!desc) return tag;
   return tag + " " + desc;
