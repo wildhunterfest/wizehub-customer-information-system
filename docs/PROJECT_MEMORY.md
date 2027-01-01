@@ -153,7 +153,17 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
   - Added `apiGetPendingDiscoveryItems` & `apiIgnoreDiscoveryItem` (`OperationsInsightsService.js`) + hidden setting key `DISCOVERY_IGNORED_JSON` (`ReportService.js`).
   - Added compact 8-bit square popup stack (`#discoveryPopupStack` in `Index.html`, `.px-disc-*` styles in `Styles.html`, max 2 stacked cards with `+N` overflow badge, 5.5s stepped pixel countdown bar with hover-pause) that **always shows on every login or page reload** (`forceShow: true`) plus 2-hour `localStorage` background reminder loop and Notification Center pending bar (`#discoveryPendingBar`) in `Scripts.html`.
   - Wired SSE `discovery_alert` event on `nodejs-sql` (`lib/gasRuntime.js`, `lib/ipamScanner.js`) when SNMP poller discovers new VLANs (`createdVlans > 0`) or Router Gateway SNMP sync discovers unregistered subnets.
-- **Verification:** `node tests/run_tests.js` (**39/39 passed**); `node tests/test_nodejs_mysql.js` (**22/22 passed**).
+- **Verification:** `tests/run_tests.js` (**39/39 passed**); `tests/test_nodejs_mysql.js` (**22/22 passed**).
+
+### 2027-01-01 — 2026 Customer CSV Dataset Audit & Safe MySQL Upsert Script (`nodejs-sql`)
+- **Goal / Context:** Audited `Database_Pelanggan_2026_akhir_CSV.zip` (25 CSV sheets, PII untracked locally) and built a zero-dependency MySQL CLI sync tool (`scripts/sync-customers-2026.js` on `nodejs-sql`) so the operator can safely update the live production server (`/var/www/CustomerApp`).
+- **Key Findings:** 3 canonical 2026 sheets (`12_CIFO 2026.csv` 1,320 rows, `10_SIMAYA 2026.csv` 630 rows, `11_FORTIVA 2026.csv` 66 rows); `01_CIFO.csv` holds 1 missing `No FB` (`FB/0526/039` Sadam), 198 lost `SITE_ID` values, and 70 boolean flag rows; `10_SIMAYA 2026.csv` had 100 corrupted formula cells (`65` `ID Pelanggan` `=AI(...)`, `35` `CUSTOMER ID` `SMY-t")`/`=AI(...)`); `12_CIFO 2026.csv` had 6 `#ERROR!` phone cells; 25 copy-paste `ID_PELANGGAN` collisions across unrelated companies (`4` CIFO, `21` SIMAYA after entity-name grouping, e.g., `20250513609` shared by Era Blu + Melvar + Langkaplancar); 10 read-only `09_OFF 2026.csv` active/suspended warnings (not auto-closed).
+- **Changes (`scripts/sync-customers-2026.js` on `nodejs-sql`):** Pure-Node ZIP (`zlib`) + CSV loader (`--zip`/`--dir`, `--dry-run`/`--apply`, `--backup-dir`, `--json`), header auto-detection (handles blank leading rows in `01_CIFO.csv`), 2026 alias map (preserving `PAYMENT_METHOD`, `SWITCH_REF`, `VLAN_REF`, `MODE_VLAN_REF`, `PORT_REF`, `INTERKONEKSI_REF`, `PERIODE_KONTRAK`, `FILE_KONTRAK`, dismantle fields), formula/`#ERROR!` scrubber with existing-CIS fallback, `Off Sementara` → `Suspended` status override, entity-name compatibility guard preventing `ID_PELANGGAN` collision merges, Split Payment (`PAYMENT_SPLITS` + combined `MRR_AFTER_TAX`) & `MERGED_FROM_IDS` & `PROVINCE` & internal `NOTES` preservation, automatic timestamped JSON backup in `scratch/backups/` before writes.
+- **Gotchas / Guardrails Added:**
+  - `UtilityService.js` `normalizeSubscriptionStatus_` does not map `"Off Sementara"` to `"Suspended"` (it falls through to `"Active"`); `sync-customers-2026.js` explicitly maps it to `"Suspended"`.
+  - Split Payment array key in `PaymentSchemeService.js` is `ext.PAYMENT_SPLITS` (not `PAYMENT_SPLITS_JSON`), and dedup alias key in `CustomerDeduplicationService.js` is `ext.MERGED_FROM_IDS`.
+  - Never commit `Database_Pelanggan_2026_akhir_CSV.zip` or `scratch/` PII backups to git.
+- **Verification:** End-to-end sandbox suite (`--dry-run`, `--apply`, strict 2nd-run idempotency `0 insert / 0 update / 1,387 unchanged`, fallback & split preservation) passed; `tests/run_tests.js` (**39/39**), `tests/test_nodejs_mysql.js` (**22/22**).
 
 ---
 
