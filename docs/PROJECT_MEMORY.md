@@ -162,6 +162,7 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
 - **Gotchas / Guardrails Added:**
   - `UtilityService.js` `normalizeSubscriptionStatus_` does not map `"Off Sementara"` to `"Suspended"` (it falls through to `"Active"`); `sync-customers-2026.js` explicitly maps it to `"Suspended"`.
   - Split Payment array key in `PaymentSchemeService.js` is `ext.PAYMENT_SPLITS` (not `PAYMENT_SPLITS_JSON`), and dedup alias key in `CustomerDeduplicationService.js` is `ext.MERGED_FROM_IDS`.
+  - **2026 `ID_PELANGGAN` Re-numbering Discovery (`e163d12`):** `12_CIFO 2026.csv` re-numbered **453 rows** vs `01_CIFO.csv` / live `customer_app` (shifted ID ladder such as `ID20250952`→`ID20250950`→`ID20250946`→`ID20250947`), while `NO_FB` + company name stayed invariant; also **130 rows** (66 CIFO + 64 SIMAYA, incl. `=AI(...)` rows) live under `PELANGGAN_SITES.NO_FB`. Updated `sync-customers-2026.js` to match in order `NO_FB` (with Dice bigram >= 0.78 typo guard) → `SITE_ID` → `ID_PELANGGAN` (name-guarded) → `NAME`/`BASE_NAME` → `PELANGGAN_SITES.NO_FB` (attaches as secondary without overwriting parent fields), dropping live dry-run false inserts from `502` down to `~14` truly new customers.
   - Never commit `Database_Pelanggan_2026_akhir_CSV.zip` or `scratch/` PII backups to git.
 - **Verification:** End-to-end sandbox suite (`--dry-run`, `--apply`, strict 2nd-run idempotency `0 insert / 0 update / 1,387 unchanged`, fallback & split preservation) passed; `tests/run_tests.js` (**39/39**), `tests/test_nodejs_mysql.js` (**22/22**).
 
