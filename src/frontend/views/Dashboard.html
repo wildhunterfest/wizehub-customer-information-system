@@ -7,25 +7,9 @@
     </div>
     <div class="flex flex-wrap gap-2">
       <button class="btn-secondary" onclick="refreshAll()"><span class="ui-ico ui-ico-sm" data-ui-icon="refresh-cw"></span><span>Refresh</span></button>
-      <button id="btnDashSyncSheets" class="btn-secondary permission-customer-edit" onclick="syncSheetsNow()"><span class="ui-ico ui-ico-sm" data-ui-icon="repeat"></span><span>Sync Sheets</span></button>
       <button id="btnDashValidate" class="btn-secondary permission-issue-manage" onclick="triggerFullValidation()"><span class="ui-ico ui-ico-sm" data-ui-icon="shield-check"></span><span>Scan Data Quality</span></button>
       <button id="btnDashExportExcel" class="btn-secondary permission-report-export" onclick="exportCompleteExcel('btnDashExportExcel')"><span class="icon-excel inline-flex items-center shrink-0" aria-hidden="true"></span><span>Export Excel</span></button>
       <button class="btn-primary permission-customer-create" onclick="openCustomerModal()"><span class="ui-ico ui-ico-sm" data-ui-icon="plus"></span><span>Add Customer</span></button>
-    </div>
-  </div>
-
-  <!-- MULTI-SHEET SYNC STATUS STRIP -->
-  <div class="card px-4 py-3 mb-4 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-gradient-to-r from-indigo-50/60 via-white to-emerald-50/40">
-    <div class="flex flex-wrap items-center gap-2 text-[11px]">
-      <span class="font-bold text-slate-700">Live Sync Spreadsheet:</span>
-      <button type="button" class="badge badge-blue cursor-pointer hover:opacity-80" onclick="openCustomersFromSheet('CIFO')">CIFO: <b id="syncCountCifo" class="ml-1">0</b></button>
-      <button type="button" class="badge badge-purple cursor-pointer hover:opacity-80" onclick="openCustomersFromSheet('SIMAYA')">SIMAYA: <b id="syncCountSimaya" class="ml-1">0</b></button>
-      <button type="button" class="badge badge-green cursor-pointer hover:opacity-80" onclick="openCustomersFromSheet('FORTIVA')">FORTIVA: <b id="syncCountFortiva" class="ml-1">0</b></button>
-      <span class="badge badge-gray">Lainnya: <b id="syncCountOther" class="ml-1">0</b></span>
-    </div>
-    <div class="text-[11px] text-slate-500 flex items-center gap-2">
-      <span>Sync terakhir: <b id="dashLastSyncAt" class="text-slate-700">Belum pernah</b></span>
-      <span id="dashLastSyncSummary" class="hidden xl:inline text-slate-400 truncate max-w-[320px]"></span>
     </div>
   </div>
 

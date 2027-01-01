@@ -167,6 +167,11 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
   - Never commit `Database_Pelanggan_2026_akhir_CSV.zip` or `scratch/` PII backups to git.
 - **Verification:** End-to-end sandbox suite (`--dry-run`, `--apply`, strict 2nd-run idempotency `0 insert / 0 update / 1,387 unchanged`, fallback & split preservation) passed; `tests/run_tests.js` (**39/39**), `tests/test_nodejs_mysql.js` (**22/22**).
 
+### 2027-01-01 — Remove Legacy Spreadsheet Sync UI Strip & Buttons
+- **Goal / Context:** Removed remaining Google Apps Script "Live Sync Spreadsheet" / "Sync Sheets" UI elements now that WizeHub CIS runs live on-premises on Node.js + MySQL (after completing the live 2026 CSV update: `1,339` → `1,355` customers, `CIFO: 829`, `SIMAYA: 414`, `FORTIVA: 45`, `Lainnya: 67`).
+- **Changes:** Removed `#btnDashSyncSheets` and the `Live Sync Spreadsheet` strip from `Dashboard.html`, `#btnCustSyncSheets` from `Customers.html`, `Sync CIFO / SIMAYA / FORTIVA` button from `Settings.html`, plus `renderSyncStrip`/`openCustomersFromSheet`/`syncSheetsNow` and legacy spreadsheet copy strings from `Scripts.html`. Backend `SheetSyncService.js` (`apiGetSyncStatus` / `sheetSchema` / `apiSyncSourceSheets`) and `All Customers` entity tabs remain intact.
+- **Verification:** `node tests/run_tests.js` (**39/39**), `node tests/test_nodejs_mysql.js` (**22/22**).
+
 ---
 
 ## 7. Entry Template for Future AI Sessions

@@ -1248,36 +1248,6 @@ function openSettingsSub(sub) {
   highlightSubNav('settings', sub);
 }
 
-function openCustomersFromSheet(sheetName) {
-  state.customerTab = sheetName;
-  state.customerPage = 1;
-  switchView('customers');
-  setCustomerTab(sheetName);
-}
-
-async function syncSheetsNow() {
-  setBtnLoading('btnDashSyncSheets', true, 'Menyinkronkan...');
-  setBtnLoading('btnCustSyncSheets', true, 'Menyinkronkan...');
-  try {
-    const res = await apiCall('apiSyncSourceSheets');
-    showToast(res.summaryText ? `Sync selesai (${res.summaryText})` : 'Sinkronisasi sheet CIFO, SIMAYA & FORTIVA selesai.');
-    await Promise.allSettled([
-      loadDashboard(),
-      state.currentView === 'customers' ? loadCustomers() : Promise.resolve(),
-      state.currentView === 'customer-detail' && state.detailData?.customer
-        ? viewCustomerDetail(state.detailData.customer.CUSTOMER_ID)
-        : Promise.resolve(),
-      loadNotifications()
-    ]);
-  } catch (err) {
-    showToast(err.message, 'error');
-    await refreshAfterMasterSave().catch(() => {});
-  } finally {
-    setBtnLoading('btnDashSyncSheets', false, '⇄ Sync Sheets');
-    setBtnLoading('btnCustSyncSheets', false, '⇄ Sync Sheets');
-  }
-}
-
 async function preloadLookups() {
   try {
     const [bundle, users, refs, syncInfo] = await Promise.all([
@@ -1293,7 +1263,6 @@ async function preloadLookups() {
       state.syncStatus = syncInfo;
       if (Array.isArray(syncInfo.sheetGroups) && syncInfo.sheetGroups.length) state.sheetGroups = syncInfo.sheetGroups;
       if (Array.isArray(syncInfo.sheetSchema) && syncInfo.sheetSchema.length) state.sheetSchema = syncInfo.sheetSchema;
-      renderSyncStrip(syncInfo);
     }
     populateReferenceDatalists();
     populateDcFilterDropdowns();
@@ -1358,31 +1327,12 @@ function severityBadge(sev) {
 
 /**************** DASHBOARD & CHARTS ****************/
 
-function renderSyncStrip(sync) {
-  if (!sync) return;
-  const counts = sync.counts || {};
-  const setTxt = (id, v) => {
-    const el = document.getElementById(id);
-    if (el) el.textContent = v;
-  };
-  setTxt('syncCountCifo', counts.CIFO ?? 0);
-  setTxt('syncCountSimaya', counts.SIMAYA ?? 0);
-  setTxt('syncCountFortiva', counts.FORTIVA ?? 0);
-  setTxt('syncCountOther', counts.OTHER ?? 0);
-  setTxt('dashLastSyncAt', sync.lastSyncAt ? formatDate(sync.lastSyncAt) : 'Belum pernah');
-  const sumEl = document.getElementById('dashLastSyncSummary');
-  if (sumEl) {
-    sumEl.textContent = sync.lastSyncSummary ? `· ${sync.lastSyncSummary}` : '';
-  }
-}
-
 async function loadDashboard() {
   try {
     const data = await apiCall('apiGetDashboardData');
     const s = data.summary || {};
     if (data.syncStatus) {
       state.syncStatus = data.syncStatus;
-      renderSyncStrip(data.syncStatus);
     }
 
     document.getElementById('statCustomers').textContent = s.totalCustomers ?? 0;
@@ -1669,7 +1619,7 @@ function renderCustomerTable() {
   document.getElementById('customerResultCount').textContent = `${total} pelanggan ditemukan`;
 
   if (!list.length) {
-    document.getElementById('customerTable').innerHTML = '<div class="empty-state"><div class="symbol">⌕</div><div class="text-[12px] font-semibold">Tidak ada data pelanggan</div><div class="text-[11px] mt-1">Ubah filter, klik Sync Sheets, atau tambahkan pelanggan baru.</div></div>';
+    document.getElementById('customerTable').innerHTML = '<div class="empty-state"><div class="symbol">⌕</div><div class="text-[12px] font-semibold">Tidak ada data pelanggan</div><div class="text-[11px] mt-1">Ubah filter atau tambahkan pelanggan baru.</div></div>';
   } else {
     const selSet = state.selectedCustomerIds || new Set();
     const showBulkCol = !archived && canEdit;
@@ -2295,7 +2245,7 @@ function renderCustomerSheetFormBody() {
   const activeGroup = state.activeSheetFormTab || (state.sheetGroups && state.sheetGroups[0]) || '';
   const items = schema.filter(s => s.group === activeGroup);
   if (!items.length) {
-    host.innerHTML = '<div class="text-[11px] text-slate-400">Memuat definisi 80 kolom spreadsheet...</div>';
+    host.innerHTML = '<div class="text-[11px] text-slate-400">Memuat definisi 80 kolom data pelanggan...</div>';
     return;
   }
 
