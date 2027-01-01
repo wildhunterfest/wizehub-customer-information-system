@@ -179,6 +179,7 @@ Used by `classifyTopologyGeoCorridor_` (`OperationsInsightsService.js`) and Topo
   - `src/backend/NetworkInfraClassifier.js`: Added `SERVER_FARM` (`badge-indigo`, moving `ESXI|PROXMOX|VMWARE` from `MANAGEMENT_OOB`), expanded `MANAGEMENT_OOB` (`MGT`, `V-MGMT`, `VLAN-MGMT`, `INBAND`, `MANAJEMEN`), and extended switch VLAN-name hints.
   - `src/backend/VlanService.js`: Added `MGMT` & `SERVER_FARM` statuses to `VLAN_STATUS_META`, added `classifyVlanUsageForDomain` inspecting VLAN names + infra bindings + unlinked port descriptions + booking VLAN names, separated `CONFLICT` into `MULTI_CLIENT` / `BOOKING_CONFLICT` vs `MULTI_PORT_UNMATCHED`, added `categoryCounts` + `filters.category`, and added Stage 35c regression tests in `tests/run_tests.js`.
   - `src/frontend/views/Interconnections.html` & `src/frontend/Styles.html`: Added `MGMT` & `SERVER_FARM` filter options, `#vlanCategoryBar`, map legend dots, and light/dark CSS for `.badge-cyan`, `.badge-indigo`, `.st-MGMT`, `.st-SERVER_FARM`.
+  - `src/backend/SnmpService.js`: Allowed periodic SNMP polls (60s fast / 10m slow) to auto-refresh stale auto-bracketed infra tags (e.g. `[Management / OOB]` → `[Server Farm / Internal]` for `PROXMOX`/`VMWARE`/`ESXI`) while preserving manual `[INFRA: ...]` and `[LLDP]` tags.
 - **Verification:** `node tests/run_tests.js` (**39/39**), `node tests/test_nodejs_mysql.js` (**22/22**).
 
 ---
